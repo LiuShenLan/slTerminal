@@ -830,9 +830,7 @@ mod shell_event_tests {
             events,
             |writer_paths| {
                 // 故障在维护完成后注入，真实 WorkspaceWriter::start 打开时才发现结构损坏。
-                let fault = rusqlite::Connection::open(writer_paths.workspace_db_path()).unwrap();
-                fault.execute("DROP TABLE window_geometry", []).unwrap();
-                drop(fault);
+                crate::persistence::workspace::test_faults::fail_next_open();
                 WorkspaceWriter::start(writer_paths)
             },
             |_, _| -> std::io::Result<std::thread::JoinHandle<()>> {
@@ -857,15 +855,14 @@ mod shell_event_tests {
             "实际错误: {error:?}"
         );
         assert!(cleanup_called.get());
-        let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        let clean_shutdown = raw
-            .query_row(
-                "SELECT clean_shutdown FROM workspace_meta WHERE singleton = 1",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap();
-        assert_eq!(clean_shutdown, 0);
+        assert!(
+            !WorkspaceDatabase::open(&paths)
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .unwrap()
+                .clean_shutdown
+        );
     }
 
     /// 最终冲刷成功后才登记正常退出，且项目快照使用同一运行标记。
@@ -876,8 +873,7 @@ mod shell_event_tests {
         let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
         let client = runtime.client();
-        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-        let started = observer.metadata().unwrap();
+        let started = WorkspaceDatabase::open(&paths).unwrap().metadata().unwrap();
         assert!(started.is_some(), "启动必须登记运行标记");
         let started = started.unwrap();
         assert!(!started.clean_shutdown);
@@ -887,6 +883,7 @@ mod shell_event_tests {
             .unwrap();
         runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 
+        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
         let finished = observer.metadata().unwrap().unwrap();
         assert_eq!(finished.run.run_id, started.run.run_id);
         assert!(finished.clean_shutdown);

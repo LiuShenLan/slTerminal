@@ -863,9 +863,7 @@ mod tests {
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let registry =
             std::sync::Arc::new(ViewStateRegistry::new(&document_view_state_schemas()).unwrap());
-        let observer = WorkspaceDatabase::open(&paths).unwrap();
-        let locker = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        let writer = WorkspaceWriter::start(paths).unwrap();
+        let writer = WorkspaceWriter::start(paths.clone()).unwrap();
         let client = writer.client();
         let key = key();
         let initial = ViewState::new(
@@ -875,8 +873,8 @@ mod tests {
         )
         .unwrap();
 
-        // 用真实 SQLite 写锁停住写线程，再填满普通命令队列。
-        locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        // 阻塞真实写线程的落盘，再填满普通命令队列。
+        let block = crate::persistence::workspace::test_faults::WriteBlock::engage();
         client.save_view_state(&key, &initial).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(600));
         let mut responses = Vec::new();
@@ -894,7 +892,7 @@ mod tests {
         store.checkpoint(&lease, EditorViewState::new(3, 4));
         assert_eq!(store.shared.borrow().pending_final.len(), 1);
 
-        locker.execute_batch("ROLLBACK").unwrap();
+        drop(block);
         for response in responses {
             response
                 .recv_timeout(std::time::Duration::from_secs(3))
@@ -913,6 +911,7 @@ mod tests {
         store.final_submitted(&key);
         writer.flush().unwrap();
 
+        let observer = WorkspaceDatabase::open(&paths).unwrap();
         let persisted = observer.view_state(&key, &registry).unwrap().unwrap();
         let decoded =
             serde_json::from_value::<EditorViewState>(persisted.state.into_state()).unwrap();

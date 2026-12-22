@@ -67,14 +67,14 @@ impl AppPaths {
         self.config_root.join("settings.json")
     }
 
-    /// `workspace.db` 的完整路径。
-    pub fn workspace_db_path(&self) -> PathBuf {
-        self.local_root.join("workspace.db")
+    /// 工作区状态的完整路径。
+    pub fn workspace_state_path(&self) -> PathBuf {
+        self.local_root.join("workspace-state.json")
     }
 
     /// 工作区灾难副本的完整路径。
     pub fn workspace_disaster_copy_path(&self) -> PathBuf {
-        self.local_root.join("workspace.backup.db")
+        self.local_root.join("workspace-state.backup.json")
     }
 }
 
@@ -99,10 +99,13 @@ mod app_paths_tests {
         assert_eq!(paths.config_root(), config.as_path());
         assert_eq!(paths.local_root(), local.as_path());
         assert_eq!(paths.settings_path(), config.join("settings.json"));
-        assert_eq!(paths.workspace_db_path(), local.join("workspace.db"));
+        assert_eq!(
+            paths.workspace_state_path(),
+            local.join("workspace-state.json")
+        );
         assert_eq!(
             paths.workspace_disaster_copy_path(),
-            local.join("workspace.backup.db")
+            local.join("workspace-state.backup.json")
         );
     }
 

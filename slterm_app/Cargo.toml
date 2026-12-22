@@ -62,7 +62,6 @@ slterm_document = { path = "../slterm_document" }
 slterm_agents = { path = "../slterm_agents" }
 slterm_hooks = { path = "../slterm_hooks" }
 # SQLite 仅由 application 持久化适配持有；bundled 固定内嵌实现，backup 用于灾难副本。
-rusqlite = { version = "=0.41.0", features = ["bundled", "backup"] }
 ropey = { version = "=2.0.0-beta.1", default-features = false }
 # 项目根真实路径解析：Windows canonicalize 的设备前缀经 dunce 规范化。
 dunce = "=1.0.5"
@@ -152,7 +151,6 @@ comrak = "=0.57.0"
 # 不引入全局 subscriber(生产仍走 tracing→log 单栈桥接)。
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 # 并发恢复测试经 SQLite trace 建立确定交错；生产依赖不启用该特性。
-rusqlite = { version = "=0.41.0", features = ["trace"] }
 
 [build-dependencies]
 # i18n 静态生成器:目录遍历由语言注册表驱动,故构建期依赖设置 crate。

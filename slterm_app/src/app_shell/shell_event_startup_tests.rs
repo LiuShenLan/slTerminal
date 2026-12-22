@@ -23,16 +23,36 @@ fn workspace_startup_advances_committed_project_close_through_writer() {
         .save_project_snapshot(&project_snapshot("work"))
         .unwrap();
     let epoch = store.metadata().unwrap().unwrap().store_epoch;
-    drop(store);
-    rusqlite::Connection::open(paths.workspace_db_path())
-        .unwrap()
-        .execute(
-            "INSERT INTO close_intents \
-             (close_id, scope, project_id, store_epoch, commit_fingerprint, commit_status) \
-             VALUES ('startup-close', 'project', ?1, ?2, zeroblob(32), 'pty_stopped')",
-            rusqlite::params![PROJECT, epoch],
+    let project_id = slterm_workspace::ProjectId::from_str(PROJECT).unwrap();
+    let intent = crate::persistence::close::PersistedCloseIntent {
+        save_completed: false,
+        close_id: "startup-close".into(),
+        scope: slterm_workspace::CloseScope::Project { project_id },
+        store_epoch: epoch.clone(),
+        intent: slterm_workspace::CloseIntent::new(Vec::new(), [0; 32]).unwrap(),
+        commit_status: crate::persistence::close::CloseCommitStatus::Collected,
+    };
+    store.register_close_intent(&intent).unwrap();
+    let fingerprint = *intent.intent.fingerprint();
+    store
+        .advance_close_intent(
+            "startup-close",
+            crate::persistence::close::CloseCommitStatus::Collected,
+            crate::persistence::close::CloseCommitStatus::StateCommitted,
+            &fingerprint,
+            &epoch,
         )
         .unwrap();
+    store
+        .advance_close_intent(
+            "startup-close",
+            crate::persistence::close::CloseCommitStatus::StateCommitted,
+            crate::persistence::close::CloseCommitStatus::PtyStopped,
+            &fingerprint,
+            &epoch,
+        )
+        .unwrap();
+    drop(store);
     let (events, _event_rx) = mpsc::sync_channel(64);
 
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
@@ -55,24 +75,22 @@ fn workspace_startup_advances_committed_project_close_through_writer() {
         .unwrap();
     assert_eq!(outcome.advanced, 1, "{outcome:?}");
     assert_eq!(outcome.pending, 0, "{outcome:?}");
-    let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
+    let mut store = WorkspaceDatabase::open(&paths).unwrap();
     assert_eq!(
-        raw.query_row(
-            "SELECT commit_status FROM close_intents WHERE close_id = 'startup-close'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .unwrap(),
-        "completed"
+        store
+            .load_close_intent("startup-close")
+            .unwrap()
+            .unwrap()
+            .commit_status,
+        crate::persistence::close::CloseCommitStatus::Completed
     );
-    assert_eq!(
-        raw.query_row(
-            "SELECT COUNT(*) FROM projects WHERE project_id = ?1",
-            [PROJECT],
-            |row| row.get::<_, i64>(0),
-        )
-        .unwrap(),
-        0
+    assert!(
+        store
+            .load_project_snapshot()
+            .unwrap()
+            .registry()
+            .project(project_id)
+            .is_none()
     );
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

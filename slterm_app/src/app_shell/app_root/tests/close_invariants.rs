@@ -164,11 +164,7 @@ fn update_install_guard_is_cancelled_when_close_commit_fails(cx: &mut TestAppCon
         crate::app_shell::app_root::update_install::UpdateInstallStart::NeedsDecision
     );
     assert!(updates.join("install-pending.json").exists());
-    let fault = workspace_sql(
-        fixture.paths.workspace_db_path(),
-        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
-             BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-    );
+    crate::persistence::workspace::test_faults::fail_next_close_commit();
     entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
         root.resolve_close_decision(CloseDecisionChoice::Discard, window, cx)
             .unwrap();
@@ -186,8 +182,5 @@ fn update_install_guard_is_cancelled_when_close_commit_fails(cx: &mut TestAppCon
         "关闭失败必须撤销待定预约"
     );
     assert!(!updates.join("install-next.json").exists());
-    fault
-        .execute_batch("DROP TRIGGER reject_close_insert")
-        .unwrap();
     fixture.shutdown(cx);
 }

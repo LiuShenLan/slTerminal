@@ -33,11 +33,13 @@ fn reauthorize_diff_without_valid_view_state(cx: &mut TestAppContext, corrupt: b
     let document = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e3a").unwrap();
     if corrupt {
         persist_diff_layout(&paths, &repository, document, location, &binding);
-        let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        let updated = connection
-            .execute("UPDATE view_states SET state_json = '{'", [])
-            .unwrap();
-        assert_eq!(updated, 1, "必须构造损坏的 Diff ViewState 记录");
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        store.test_corrupt_all_view_states("{");
+        assert_eq!(
+            store.all_view_states().unwrap().len(),
+            1,
+            "必须构造损坏的 Diff ViewState 记录"
+        );
     } else {
         let mut projects = slterm_workspace::ProjectRegistry::new();
         projects

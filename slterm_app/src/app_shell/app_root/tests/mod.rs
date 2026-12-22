@@ -550,26 +550,16 @@ fn project_recovery_failure_blocks_snapshot_overwrite(cx: &mut TestAppContext) {
         .edit_registry(|registry| registry.add_project(project_id(PROJECT_A), path("D:/work/a")))
         .unwrap();
     save_terminal_recovery_snapshot(&paths, &original);
-    let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    let valid_layout = raw.query_row(
-        "SELECT layout_json FROM project_layouts WHERE project_id = ?1",
-        [PROJECT_A],
-        |row| row.get::<_, String>(0),
-    );
-    let valid_layout = valid_layout.unwrap();
-    raw.execute(
-        "UPDATE project_layouts SET layout_json = 'not-json' WHERE project_id = ?1",
-        [PROJECT_A],
-    )
-    .unwrap();
+    let mut raw = WorkspaceDatabase::open(&paths).unwrap();
+    let valid_snapshot = raw.test_snapshot_json().unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(&valid_snapshot).unwrap();
+    value["projects"][0]["layout_json"] = serde_json::Value::String("not-json".into());
+    raw.test_set_snapshot_json(Some(value.to_string()));
     let writer = WorkspaceWriter::start(paths.clone()).unwrap();
     let persistence = AppRootPersistence::load(&paths, Some(writer.client()));
     assert!(persistence.project_snapshot_recovery_failed());
-    raw.execute(
-        "UPDATE project_layouts SET layout_json = ?2 WHERE project_id = ?1",
-        rusqlite::params![PROJECT_A, valid_layout],
-    )
-    .unwrap();
+    let mut raw = WorkspaceDatabase::open(&paths).unwrap();
+    raw.test_set_snapshot_json(Some(valid_snapshot));
     let (root, mut window, _) = open_root_with_persistence(cx, persistence);
 
     open_generated_project(&root, &mut window, "D:/work/b");

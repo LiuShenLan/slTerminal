@@ -178,11 +178,11 @@ pub(crate) fn open_workspace_with_recovery(
     {
         let temporary = paths
             .local_root()
-            .join(format!(".workspace-restored-{}.db", uuid::Uuid::now_v7()));
+            .join(format!(".workspace-restored-{}.json", uuid::Uuid::now_v7()));
         let result = (|| {
             backup.backup_to_new(&temporary)?;
             let quarantine_path = preserve_files(paths)?;
-            crate::atomic_file::replace(&temporary, &paths.workspace_db_path())?;
+            crate::atomic_file::replace(&temporary, &paths.workspace_state_path())?;
             Ok(RecoveredWorkspace {
                 store: WorkspaceDatabase::open(paths)?,
                 disposition: WorkspaceOpenDisposition::RestoredFromBackup,
@@ -209,20 +209,10 @@ pub(crate) fn open_workspace_with_recovery(
 const ISOLATION_MARKER: &str = ".incomplete";
 
 fn workspace_sources(paths: &AppPaths) -> Vec<PathBuf> {
-    let mut sources = vec![paths.workspace_db_path()];
-    sources.extend(
-        ["-wal", "-shm"]
-            .into_iter()
-            .map(|suffix| sidecar_path(&paths.workspace_db_path(), suffix)),
-    );
-    let backup = paths.workspace_disaster_copy_path();
-    sources.push(backup.clone());
-    sources.extend(
-        ["-wal", "-shm"]
-            .into_iter()
-            .map(|suffix| sidecar_path(&backup, suffix)),
-    );
-    sources
+    vec![
+        paths.workspace_state_path(),
+        paths.workspace_disaster_copy_path(),
+    ]
 }
 
 /// 完成上次崩溃遗留的隔离改名；返回仍需收尾的隔离目录。
@@ -289,11 +279,10 @@ fn quarantine_directory(paths: &AppPaths) -> Result<PathBuf, WorkspaceOpenError>
     Ok(directory)
 }
 
-/// 有效副本恢复前隔离原现场：主库复制留证，旧 WAL/SHM 移离活动路径，
-/// 避免恢复库打开时误配旧侧车；替换失败时原损坏主库仍留在原路径。
+/// 有效副本恢复前隔离原现场：损坏状态文件复制留证，替换失败时原件仍在原路径。
 fn preserve_files(paths: &AppPaths) -> Result<PathBuf, WorkspaceOpenError> {
     let directory = quarantine_directory(paths)?;
-    let main = paths.workspace_db_path();
+    let main = paths.workspace_state_path();
     match std::fs::metadata(&main) {
         Ok(_) => {
             let file_name = main
@@ -309,25 +298,11 @@ fn preserve_files(paths: &AppPaths) -> Result<PathBuf, WorkspaceOpenError> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(WorkspaceOpenError::Isolation(error)),
     }
-    for suffix in ["-wal", "-shm"] {
-        let source = sidecar_path(&main, suffix);
-        match std::fs::metadata(&source) {
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(WorkspaceOpenError::Isolation(error)),
-        }
-        let file_name = source
-            .file_name()
-            .ok_or_else(|| WorkspaceOpenError::Isolation(io::Error::other("隔离文件名无效")))?;
-        std::fs::rename(&source, directory.join(file_name))?;
-    }
     Ok(directory)
 }
 
 fn remove_temporary_database(path: &Path) {
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(sidecar_path(path, suffix));
-    }
+    let _ = std::fs::remove_file(path);
 }
 
 /// 同一本地卷内改名保留原始字节；任一步失败均不得继续建立空工作区。
@@ -354,15 +329,8 @@ fn quarantine_files(paths: &AppPaths) -> Result<PathBuf, WorkspaceOpenError> {
     Ok(directory)
 }
 
-fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
-    let mut value = path.as_os_str().to_owned();
-    value.push(suffix);
-    PathBuf::from(value)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
     use std::str::FromStr;
 
     use slterm_path::{AppPaths, CanonicalPath};
@@ -475,40 +443,27 @@ mod tests {
         assert_eq!(snapshots.observed.len(), 1);
     }
 
-    /// 主库损坏但灾难副本带有效 WAL 时，必须先经副本恢复而不是隔离为双损。
+    /// 主文件损坏时灾难副本必须先恢复，并完整保留损坏现场。
     #[test]
-    fn workspace_valid_wal_backup_is_restored_after_main_corruption() {
+    fn workspace_valid_backup_is_restored_after_main_corruption() {
         let temp = tempfile::tempdir().unwrap();
         let paths = paths(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        let connection = &store.database.connection;
-        connection
-            .pragma_update(None, "journal_mode", "wal")
-            .unwrap();
-        connection
-            .pragma_update(None, "wal_autocheckpoint", 0)
-            .unwrap();
-        let schema_version = crate::persistence::workspace::WORKSPACE_SCHEMA_VERSION;
-        connection
-            .execute(
-                &format!(
-                    "INSERT INTO workspace_meta \
-                     (singleton, store_epoch, run_id, clean_shutdown, schema_version, process_id, process_created_at_ms) \
-                     VALUES (1, 'epoch-wal', 'run-wal', 1, {schema_version}, 7, 8)"
-                ),
-                [],
+        let mut store = WorkspaceDatabase::open(&paths).unwrap();
+        store
+            .begin_run(
+                "epoch-backup",
+                crate::persistence::metadata::RunMarker {
+                    run_id: "run-backup".into(),
+                    process_id: 7,
+                    process_created_at_ms: 8,
+                },
             )
             .unwrap();
-        // 连接保持打开时复制主库与 WAL：副本必须包含尚未 checkpoint 的提交。
-        let backup = paths.workspace_disaster_copy_path();
-        let wal = |path: &Path| PathBuf::from(format!("{}-wal", path.display()));
-        std::fs::copy(paths.workspace_db_path(), &backup).unwrap();
-        if wal(&paths.workspace_db_path()).exists() {
-            std::fs::copy(wal(&paths.workspace_db_path()), wal(&backup)).unwrap();
-        }
+        store.mark_clean_shutdown("run-backup").unwrap();
+        store.refresh_disaster_copy(&paths).unwrap();
         drop(store);
         let corrupt = b"corrupt-main-workspace";
-        std::fs::write(paths.workspace_db_path(), corrupt).unwrap();
+        std::fs::write(paths.workspace_state_path(), corrupt).unwrap();
 
         let opened = open_workspace_with_recovery(&paths).unwrap();
 
@@ -518,11 +473,16 @@ mod tests {
         );
         assert_eq!(
             opened.store.metadata().unwrap().unwrap().store_epoch,
-            "epoch-wal",
-            "副本 WAL 中的提交必须被恢复"
+            "epoch-backup"
         );
         assert_eq!(
-            std::fs::read(opened.quarantine_path().unwrap().join("workspace.db")).unwrap(),
+            std::fs::read(
+                opened
+                    .quarantine_path()
+                    .unwrap()
+                    .join("workspace-state.json")
+            )
+            .unwrap(),
             corrupt,
             "损坏现场必须完整保留"
         );
@@ -533,7 +493,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let paths = paths(&temp);
         std::fs::create_dir_all(paths.local_root()).unwrap();
-        std::fs::write(paths.workspace_db_path(), b"corrupt-main").unwrap();
+        std::fs::write(paths.workspace_state_path(), b"corrupt-main").unwrap();
 
         let opened = open_workspace_with_recovery(&paths).unwrap();
 

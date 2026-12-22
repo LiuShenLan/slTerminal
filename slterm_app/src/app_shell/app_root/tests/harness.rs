@@ -64,12 +64,6 @@ pub(super) fn park_both(window: &mut VisualTestContext, cx: &TestAppContext) {
     cx.run_until_parked();
 }
 
-pub(super) fn workspace_sql(path: impl AsRef<std::path::Path>, sql: &str) -> rusqlite::Connection {
-    let connection = rusqlite::Connection::open(path).unwrap();
-    connection.execute_batch(sql).unwrap();
-    connection
-}
-
 pub(super) fn temp_paths() -> (tempfile::TempDir, AppPaths) {
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();

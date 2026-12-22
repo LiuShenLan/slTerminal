@@ -31,7 +31,9 @@ impl AppRoot {
         let writer = self
             .project_writer
             .clone()
-            .ok_or_else(|| AppRootError::SideViewStateReset(WorkspaceWriterError::Stopped))?;
+            .ok_or(AppRootError::SideViewStateReset(
+                WorkspaceWriterError::Stopped,
+            ))?;
         let response = writer
             .delete_side_view_state(id)
             .map_err(AppRootError::SideViewStateReset)?;

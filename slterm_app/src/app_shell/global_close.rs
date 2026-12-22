@@ -370,27 +370,17 @@ mod tests {
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_final_write BEFORE INSERT ON app_state \
-                 BEGIN SELECT RAISE(ABORT, 'injected final write failure'); END;",
-            )
-            .unwrap();
+        crate::persistence::workspace::test_faults::set_write_failure(true);
         runtime
             .client()
             .save_sidebar_state(&slterm_sidebar::SidebarState::default())
             .unwrap();
-        let repair_paths = paths.clone();
         let global = GlobalCloseRuntime::start_with_endpoint(
             runtime,
             || SingleInstanceCleanup::Succeeded,
-            move || {
+            || {
                 // 第一次冲刷失败后解除注入；重试必须由同一 writer 真实落盘。
-                let repair = rusqlite::Connection::open(repair_paths.workspace_db_path()).unwrap();
-                repair
-                    .execute_batch("DROP TRIGGER reject_final_write")
-                    .unwrap();
+                crate::persistence::workspace::test_faults::set_write_failure(false);
                 FinalCommitDecision::Retry
             },
         )
@@ -425,13 +415,7 @@ mod tests {
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
         let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
         let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_final_write BEFORE INSERT ON app_state \
-                 BEGIN SELECT RAISE(ABORT, 'injected final write failure'); END;",
-            )
-            .unwrap();
+        crate::persistence::workspace::test_faults::set_write_failure(true);
         runtime
             .client()
             .save_sidebar_state(&slterm_sidebar::SidebarState::default())
@@ -439,7 +423,10 @@ mod tests {
         let global = GlobalCloseRuntime::start_with_endpoint(
             runtime,
             || SingleInstanceCleanup::Succeeded,
-            || FinalCommitDecision::Abandon,
+            || {
+                crate::persistence::workspace::test_faults::set_write_failure(false);
+                FinalCommitDecision::Abandon
+            },
         )
         .unwrap();
         let client = global.client();
@@ -454,9 +441,7 @@ mod tests {
         );
         drop(client);
         assert_eq!(global.join().unwrap(), GlobalCloseSummary::Abandoned);
-        fault
-            .execute_batch("DROP TRIGGER reject_final_write")
-            .unwrap();
+        crate::persistence::workspace::test_faults::set_write_failure(false);
         assert!(
             !WorkspaceDatabase::open(&paths)
                 .unwrap()

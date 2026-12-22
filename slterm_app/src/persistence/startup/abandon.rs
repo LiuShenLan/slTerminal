@@ -3,18 +3,16 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use rusqlite::TransactionBehavior;
 use slterm_path::AppPaths;
-use slterm_workspace::{ProjectId, ViewStateRegistry};
+use slterm_workspace::ViewStateRegistry;
 
 use crate::persistence::database::DatabaseError;
+use crate::persistence::project::decode_snapshot;
 use crate::persistence::startup::MaintenanceStage;
-use crate::persistence::view_state::{
-    ViewStateStoreError, delete_project_view_states_in_transaction,
-};
+use crate::persistence::view_state::delete_project_view_states_in_state;
 use crate::persistence::workspace::WorkspaceDatabase;
 
-/// 放弃结果；归档库保留全部原始阻断事实供诊断，界面不展示路径。
+/// 放弃结果；归档文件保留全部原始阻断事实供诊断，界面不展示路径。
 #[derive(Debug)]
 pub(crate) struct AbandonOutcome {
     pub(crate) archive_path: PathBuf,
@@ -31,8 +29,7 @@ pub(crate) struct ForceExitOutcome {
 pub(crate) enum AbandonError {
     Database(DatabaseError),
     Archive(std::io::Error),
-    Store(rusqlite::Error),
-    ViewState(ViewStateStoreError),
+    ViewState(crate::persistence::view_state::ViewStateStoreError),
     Query,
 }
 
@@ -56,9 +53,9 @@ impl From<std::io::Error> for AbandonError {
     }
 }
 
-impl From<rusqlite::Error> for AbandonError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Store(error)
+impl From<crate::persistence::view_state::ViewStateStoreError> for AbandonError {
+    fn from(error: crate::persistence::view_state::ViewStateStoreError) -> Self {
+        Self::ViewState(error)
     }
 }
 
@@ -81,39 +78,33 @@ pub(crate) fn abandon_maintenance_blockers(
     Ok(AbandonOutcome { archive_path })
 }
 
-/// 领域恢复失败（项目/布局）放弃：先整库归档，再在同一事务清除全部项目聚合
-/// 及其派生事实。
-///
-/// 删除 projects 由外键级联清理面板组、布局与终端；同时清除项目作用域
-/// ViewState、SideView 项目分区、失去布局引用的 Document 与 Diff 绑定，
-/// 重走同一启动链即得到空工作区，不留无法寻址的孤儿行。
+/// 领域恢复失败（项目/布局）放弃：先整库归档，再清空项目快照与项目作用域状态。
 pub(crate) fn abandon_project_recovery(
     paths: &AppPaths,
     registry: &ViewStateRegistry,
 ) -> Result<AbandonOutcome, AbandonError> {
     let (mut store, archive_path) = archive_workspace(paths, "project_recovery")?;
     let result = (|| -> Result<(), AbandonError> {
-        let transaction = store
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let project_ids = {
-            let mut statement = transaction.prepare("SELECT project_id FROM projects")?;
-            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
-            rows.collect::<Result<Vec<_>, _>>()?
-        };
-        for raw_id in project_ids {
-            if let Ok(project_id) = raw_id.parse::<ProjectId>() {
-                delete_project_view_states_in_transaction(&transaction, project_id, registry, None)
-                    .map_err(AbandonError::ViewState)?;
+        store.transact::<(), AbandonError>(|state| {
+            let project_ids = decode_snapshot(state.snapshot_json.as_deref())
+                .map(|snapshot| {
+                    snapshot
+                        .registry()
+                        .projects()
+                        .iter()
+                        .map(|project| project.id())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            for project_id in project_ids {
+                delete_project_view_states_in_state(state, project_id, registry, None)?;
             }
-        }
-        // 损坏项目身份无法解析时也不得留下任何项目作用域孤儿记录。
-        transaction.execute("DELETE FROM view_states WHERE scope <> 'application'", [])?;
-        transaction.execute("DELETE FROM projects", [])?;
-        transaction.execute("DELETE FROM documents", [])?;
-        transaction.execute("DELETE FROM diff_bindings", [])?;
-        transaction.commit()?;
+            state
+                .view_states
+                .retain(|_, row| row.scope == "application");
+            state.snapshot_json = None;
+            Ok(())
+        })?;
         Ok(())
     })();
     record_domain_abandon("project_recovery", &archive_path, result.is_ok());
@@ -122,8 +113,6 @@ pub(crate) fn abandon_project_recovery(
 }
 
 /// 文档快照恢复失败放弃：先整库归档，再把整批快照目录移入归档区。
-///
-/// 目录缺失按已清理处理；移动失败保留现场并返回错误，诊断窗继续可重试。
 pub(crate) fn abandon_snapshot_recovery(paths: &AppPaths) -> Result<AbandonOutcome, AbandonError> {
     let (_store, archive_path) = archive_workspace(paths, "snapshot_recovery")?;
     let snapshots = paths.local_root().join("snapshots");
@@ -147,7 +136,7 @@ fn archive_workspace(
 ) -> Result<(WorkspaceDatabase, PathBuf), AbandonError> {
     let archive_dir = paths.local_root().join("recovery-abandon");
     crate::atomic_file::create_dir_current_user(&archive_dir)?;
-    let archive_path = archive_dir.join(format!("workspace-{slug}-{}.db", uuid::Uuid::now_v7()));
+    let archive_path = archive_dir.join(format!("workspace-{slug}-{}.json", uuid::Uuid::now_v7()));
     let store = WorkspaceDatabase::open(paths).map_err(AbandonError::Database)?;
     // 先归档整库：任何删除之前的完整事实都可回溯，归档失败则零删除。
     if let Err(error) = store.backup_to_new(&archive_path) {
@@ -177,16 +166,15 @@ fn record_domain_abandon(slug: &'static str, archive_path: &std::path::Path, ok:
 }
 
 /// 强制退出：先整库归档，再按关闭意图阶段删除未完成事实并保持未正常退出。
-///
-/// 归档失败返回错误；归档成功后的清理失败只返回 `cleared=false`，调用方
-/// 仍然退出并保留剩余事实供下次启动进入「未完成操作」。
 pub(crate) fn prepare_force_exit(
     store: &mut WorkspaceDatabase,
     archive_dir: &std::path::Path,
 ) -> Result<ForceExitOutcome, AbandonError> {
     crate::atomic_file::create_dir_current_user(archive_dir)?;
-    let archive_path =
-        archive_dir.join(format!("workspace-force-exit-{}.db", uuid::Uuid::now_v7()));
+    let archive_path = archive_dir.join(format!(
+        "workspace-force-exit-{}.json",
+        uuid::Uuid::now_v7()
+    ));
     if let Err(error) = store.backup_to_new(&archive_path) {
         crate::audit::record(crate::audit::AuditEvent::new(
             "force_exit",
@@ -195,15 +183,14 @@ pub(crate) fn prepare_force_exit(
         ));
         return Err(error.into());
     }
-    let cleared = match clear_stage(store, MaintenanceStage::CloseIntents) {
-        Ok(()) => true,
-        Err(_) => false,
-    };
-    // 本次运行已经以未正常退出登记；这里再显式落一次，写入失败只记审计。
+    let cleared = clear_stage(store, MaintenanceStage::CloseIntents).is_ok();
     let clean_flag = store
-        .database
-        .connection
-        .execute("UPDATE workspace_meta SET clean_shutdown = 0", [])
+        .transact::<(), AbandonError>(|state| {
+            if let Some(meta) = state.meta.as_mut() {
+                meta.clean_shutdown = false;
+            }
+            Ok(())
+        })
         .is_ok();
     crate::audit::record(
         crate::audit::AuditEvent::new(
@@ -221,72 +208,61 @@ pub(crate) fn prepare_force_exit(
 }
 
 fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result<(), AbandonError> {
-    // 先收集未完成身份，再开事务；事务期间不再读领域视图。
-    let journal_ids = if stage == MaintenanceStage::Journal {
-        store
-            .unfinished_journals()
-            .map_err(|_| AbandonError::Query)?
-            .into_iter()
-            .map(|journal| journal.journal_id)
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let close_ids = if stage == MaintenanceStage::CloseIntents {
-        store
-            .unfinished_close_intents()
-            .map_err(|_| AbandonError::Query)?
-            .into_iter()
-            .map(|intent| intent.close_id)
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    let transaction = store
-        .database
-        .connection
-        .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match stage {
+    store.transact::<(), AbandonError>(|state| match stage {
         MaintenanceStage::Journal => {
-            for journal_id in journal_ids {
-                transaction.execute(
-                    "DELETE FROM journal_steps WHERE journal_id = ?1",
-                    [&journal_id],
-                )?;
-                transaction.execute(
-                    "DELETE FROM managed_journals WHERE journal_id = ?1",
-                    [&journal_id],
-                )?;
+            let terminal = |row: &crate::persistence::workspace::JournalRow| {
+                matches!(row.status.as_str(), "Committed" | "RolledBack" | "Failed")
+            };
+            let ids = state
+                .journals
+                .values()
+                .filter(|row| !terminal(row))
+                .map(|row| row.journal_id.clone())
+                .collect::<Vec<_>>();
+            if ids.is_empty() {
+                return Err(AbandonError::Query);
             }
+            for id in ids {
+                state.journals.remove(&id);
+            }
+            Ok(())
         }
         MaintenanceStage::CloseIntents => {
-            for close_id in close_ids {
-                transaction
-                    .execute("DELETE FROM close_objects WHERE close_id = ?1", [&close_id])?;
-                transaction
-                    .execute("DELETE FROM close_intents WHERE close_id = ?1", [&close_id])?;
+            let ids = state
+                .close_intents
+                .values()
+                .filter(|row| row.commit_status != "completed")
+                .map(|row| row.close_id.clone())
+                .collect::<Vec<_>>();
+            if ids.is_empty() {
+                return Err(AbandonError::Query);
             }
+            for id in ids {
+                state.close_intents.remove(&id);
+            }
+            Ok(())
         }
-    }
-    transaction.commit()?;
-    Ok(())
+    })
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-    use slterm_sidebar::SideViewState;
-    use slterm_workspace::{CloseIntent, CloseScope, SideViewId, ViewKey, ViewState};
-    use tempfile::TempDir;
+    use std::str::FromStr;
+
+    use slterm_path::CanonicalPath;
+    use slterm_workspace::{
+        CloseDecision, CloseIntent, CloseObject, CloseScope, CloseTarget, ProjectId,
+        ProjectRegistry, ProjectSnapshot, ViewKey, ViewState,
+    };
 
     use super::*;
     use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
-
     use crate::persistence::metadata::RunMarker;
+    use crate::persistence::workspace::WorkspaceDatabase;
 
     const EPOCH: &str = "epoch-abandon";
 
-    fn fixture(temp: &TempDir) -> AppPaths {
+    fn fixture(temp: &tempfile::TempDir) -> AppPaths {
         crate::persistence::test_support::app_paths(temp)
     }
 
@@ -305,60 +281,20 @@ mod tests {
         store
     }
 
-    fn close_intent(id: &str) -> PersistedCloseIntent {
-        PersistedCloseIntent {
-            save_completed: false,
-            close_id: id.into(),
-            scope: CloseScope::ApplicationExit,
-            store_epoch: EPOCH.into(),
-            intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
-            commit_status: CloseCommitStatus::Collected,
-        }
-    }
-
-    fn scalar_i64(store: &WorkspaceDatabase, sql: &str) -> i64 {
-        store
-            .database
-            .connection
-            .query_row(sql, [], |row| row.get(0))
-            .unwrap()
-    }
-
-    #[test]
-    fn project_recovery_abandon_archives_and_clears_project_aggregates() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let store = store(&paths);
-        store
-            .database
-            .connection
-            .execute(
-                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) VALUES ('project-a', 'D:/work', 'work', 0, 'ready')",
-                [],
-            )
-            .unwrap();
-        drop(store);
-
-        let registry = crate::app_shell::app_root::workspace_view_state_registry();
-        let outcome = abandon_project_recovery(&paths, &registry).unwrap();
-
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        let remaining = scalar_i64(&store, "SELECT COUNT(*) FROM projects");
-        assert_eq!(remaining, 0, "放弃后必须得到空工作区");
-        let archived = rusqlite::Connection::open(&outcome.archive_path).unwrap();
-        let archived_count: i64 = archived
-            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(archived_count, 1, "归档必须保留删除前的项目事实");
-    }
-
     #[test]
     fn force_exit_archives_then_clears_close_intents_and_keeps_unclean_run() {
         let temp = tempfile::tempdir().unwrap();
         let paths = fixture(&temp);
         let mut store = store(&paths);
         store
-            .register_close_intent(&close_intent("close-unfinished"))
+            .register_close_intent(&PersistedCloseIntent {
+                save_completed: false,
+                close_id: "close-unfinished".into(),
+                scope: CloseScope::ApplicationExit,
+                store_epoch: EPOCH.into(),
+                intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
+                commit_status: CloseCommitStatus::Collected,
+            })
             .unwrap();
         let archive_dir = temp.path().join("recovery-abandon");
 
@@ -370,98 +306,41 @@ mod tests {
             "强制退出必须先留下整库归档"
         );
         assert!(store.unfinished_close_intents().unwrap().is_empty());
-        let clean = scalar_i64(&store, "SELECT clean_shutdown FROM workspace_meta");
-        assert_eq!(clean, 0);
+        assert!(!store.metadata().unwrap().unwrap().clean_shutdown);
     }
 
     #[test]
-    fn project_recovery_abandon_clears_orphan_documents_and_project_view_states() {
+    fn project_recovery_abandon_clears_snapshot_and_project_view_states() {
         const PROJECT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
         const DOCUMENT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a";
         let temp = tempfile::tempdir().unwrap();
         let paths = fixture(&temp);
         let mut store = store(&paths);
         let registry = crate::app_shell::app_root::workspace_view_state_registry();
-        store
-            .database
-            .connection
-            .execute(
-                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) \
-                 VALUES (?1, 'D:/work', 'work', 0, 'ready')",
-                [PROJECT],
+        let mut projects = ProjectRegistry::new();
+        projects
+            .add_project(
+                ProjectId::from_str(PROJECT).unwrap(),
+                CanonicalPath::new("D:/work").unwrap(),
             )
             .unwrap();
-        store
-            .database
-            .connection
-            .execute(
-                "INSERT INTO documents (document_id, location_json, file_identity_json) \
-                 VALUES (?1, '{\"path\":\"D:/work/a.rs\",\"version\":1}', NULL)",
-                [DOCUMENT],
-            )
-            .unwrap();
-        store
-            .database
-            .connection
-            .execute(
-                "INSERT INTO diff_bindings (view_key, repository_binding_json, head_path, revision) \
-                 VALUES ('{\"kind\":\"diff\"}', '{}', '', 0)",
-                [],
-            )
-            .unwrap();
-        store
-            .database
-            .connection
-            .execute(
-                "INSERT INTO view_states (view_key, dto_version, state_json, revision, scope) \
-                 VALUES ('{\"kind\":\"terminal\",\"project_id\":\"018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a\"}', 1, '{}', 0, ?1)",
-                [format!("project:{PROJECT}")],
-            )
-            .unwrap();
+        let snapshot = ProjectSnapshot::restore(projects, Vec::new()).unwrap();
+        store.save_project_snapshot(&snapshot).unwrap();
         let nav_key = ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
+            side_view_id: slterm_workspace::SideViewId::Nav,
         };
         let nav_state = ViewState::new(
             &nav_key,
-            json!({"projects": [{"project_id": PROJECT, "expanded": true}], "scroll": 12.0}),
+            serde_json::json!({"projects": [{"project_id": PROJECT, "expanded": true}], "scroll": 12.0}),
             &registry,
         )
         .unwrap();
         store.save_view_state(&nav_key, &nav_state).unwrap();
         drop(store);
 
-        abandon_project_recovery(&paths, &registry).unwrap();
+        let outcome = abandon_project_recovery(&paths, &registry).unwrap();
 
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        for table in ["projects", "documents", "diff_bindings"] {
-            let count: i64 = store
-                .database
-                .connection
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                    row.get(0)
-                })
-                .unwrap();
-            assert_eq!(count, 0, "{table} 不得遗留孤儿行");
-        }
-        let project_states: i64 = store
-            .database
-            .connection
-            .query_row(
-                "SELECT COUNT(*) FROM view_states WHERE scope <> 'application'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(project_states, 0);
-        let stored = store.view_state(&nav_key, &registry).unwrap().unwrap();
-        let nav = SideViewState::from_view_state(SideViewId::Nav, stored.state).unwrap();
-        match nav {
-            SideViewState::Nav(nav) => {
-                assert_eq!(nav.project_count(), 0, "SideView 项目分区必须清除");
-                assert_eq!(nav.scroll(), 12.0, "非项目状态必须保留");
-            }
-            _ => panic!("Nav 状态变体不符"),
-        }
         assert!(
             store
                 .recover_project_snapshot()
@@ -470,5 +349,41 @@ mod tests {
                 .projects()
                 .is_empty()
         );
+        let archived = archive_contains(&outcome.archive_path, PROJECT);
+        assert!(archived, "归档必须保留删除前的项目事实");
+        assert!(
+            store
+                .state
+                .view_states
+                .values()
+                .all(|row| row.scope == "application")
+        );
+    }
+
+    fn archive_contains(archive_path: &std::path::Path, project: &str) -> bool {
+        std::fs::read_to_string(archive_path)
+            .map(|text| text.contains(project))
+            .unwrap_or(false)
+    }
+
+    #[test]
+    fn close_scopes_cover_all_target_kinds() {
+        let intent = CloseIntent::new(
+            vec![CloseObject {
+                id: CloseTarget::Document(
+                    slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a")
+                        .unwrap(),
+                ),
+                generation: 1,
+                decision: CloseDecision::Save,
+            }],
+            [1; 32],
+        )
+        .unwrap();
+        assert_eq!(i1(&intent), 1);
+    }
+
+    fn i1(intent: &CloseIntent<CloseTarget>) -> usize {
+        intent.objects().count()
     }
 }

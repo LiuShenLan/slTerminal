@@ -1,29 +1,23 @@
-//! 项目聚合、活跃项与规范布局的唯一 SQLite 存取通道。
+//! 项目聚合、活跃项与规范布局的单点存取；快照整体编码为规范 JSON。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 use slterm_agents::AgentSession;
 use slterm_document::DocumentId;
-use slterm_path::{CanonicalPath, ResolvedPath};
+use slterm_path::{CanonicalPath, FileIdentity, ResolvedPath};
 use slterm_workspace::{
-    LayoutDtoError, PROJECT_LAYOUT_DTO_VERSION, PanelGroupId, Project, ProjectId, ProjectLayout,
-    ProjectRegistry, ProjectRegistryError, ProjectRootStatus, ProjectSnapshot,
-    ProjectSnapshotError, RunIntent, TerminalId, TerminalMetadata, TerminalRecord,
+    LayoutDtoError, Project, ProjectId, ProjectLayout, ProjectRegistry, ProjectRegistryError,
+    ProjectRootStatus, ProjectSnapshot, ProjectSnapshotError, RunIntent, TerminalId,
+    TerminalMetadata, TerminalRecord, ViewKey,
 };
 
-#[path = "project_documents.rs"]
-mod documents;
-
-pub(super) use documents::delete_project_documents_in_transaction;
-use documents::{EncodedDocument, load_document_records};
-
 use super::database::DatabaseError;
-use super::workspace::WorkspaceDatabase;
+use super::workspace::{WorkspaceDatabase, WorkspaceState};
 
-/// 项目聚合读写失败；不向展示层暴露 SQL、路径或布局正文。
+/// 项目聚合读写失败；不向展示层暴露路径或布局正文。
 #[derive(Debug)]
 pub(crate) enum ProjectStoreError {
     Project(ProjectRegistryError),
@@ -82,367 +76,463 @@ impl From<DatabaseError> for ProjectStoreError {
     }
 }
 
-impl From<rusqlite::Error> for ProjectStoreError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Database(DatabaseError::from(error))
-    }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SnapshotDto {
+    version: u64,
+    active: Option<String>,
+    projects: Vec<ProjectDto>,
+    terminals: Vec<TerminalDto>,
+    documents: Vec<DocumentDto>,
 }
 
-impl WorkspaceDatabase {
-    /// 在一个事务内保存项目顺序、活跃项、规范布局与逻辑终端元数据。
-    pub(crate) fn save_project_snapshot(
-        &mut self,
-        snapshot: &ProjectSnapshot,
-    ) -> Result<(), ProjectStoreError> {
-        let prepared = PreparedProjectSnapshot::new(snapshot)?;
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::save_project_snapshot_in_transaction(&transaction, &prepared, None)?;
-        transaction.commit()?;
-        Ok(())
-    }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectDto {
+    id: String,
+    root: String,
+    display_name: String,
+    root_status: String,
+    layout_json: String,
+}
 
-    /// 在调用方事务内完成项目快照预检与写入；不自行提交。
-    pub(super) fn save_project_snapshot_in_connection(
-        connection: &Connection,
-        snapshot: &ProjectSnapshot,
-    ) -> Result<(), ProjectStoreError> {
-        let prepared = PreparedProjectSnapshot::new(snapshot)?;
-        Self::save_project_snapshot_in_transaction(connection, &prepared, None)
-    }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TerminalDto {
+    id: String,
+    project_id: String,
+    cwd: String,
+    shell: String,
+    custom_title: Option<String>,
+    agent: Option<AgentDto>,
+    run_intent: String,
+}
 
-    /// 在调用方事务内保存已完成纯校验与编码的项目快照；本函数不自行提交。
-    pub(super) fn save_project_snapshot_in_transaction(
-        transaction: &Connection,
-        prepared: &PreparedProjectSnapshot<'_>,
-        retained_project: Option<ProjectId>,
-    ) -> Result<(), ProjectStoreError> {
-        let snapshot = prepared.snapshot;
-        let encoded = &prepared.projects;
-        let active = &prepared.active;
-        let terminals = &prepared.terminals;
-        let documents = &prepared.documents;
-        let dto_version = prepared.dto_version;
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentDto {
+    source: String,
+    session_id: Option<String>,
+    session_file: Option<String>,
+}
 
-        // 启动已归一的跨记录引用使用同一规则恢复；其他损坏仍阻止保存。
-        let (stored_registry, stored_terminals, stored_documents) =
-            decode_project_snapshot_from(transaction)?;
-        let stored_snapshot = ProjectSnapshot::recover_with_documents(
-            stored_registry,
-            stored_terminals,
-            stored_documents,
-        )?;
-        let mut raw_terminal_projects = BTreeMap::new();
-        {
-            let mut statement =
-                transaction.prepare("SELECT terminal_id, project_id FROM terminals")?;
-            let rows = statement.query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-            })?;
-            for row in rows {
-                let (terminal_id, project_id) = row?;
-                raw_terminal_projects.insert(terminal_id, project_id);
-            }
-        }
-        for terminal in snapshot.terminals() {
-            if let Some(stored_project) = raw_terminal_projects.get(&terminal.id().to_string())
-                && stored_project != &terminal.project_id().to_string()
-            {
-                return Err(ProjectStoreError::CorruptRecord);
-            }
-            if let Some(stored) = stored_snapshot.terminal(terminal.id())
-                && stored.project_id() != terminal.project_id()
-            {
-                return Err(ProjectStoreError::CorruptRecord);
-            }
-        }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentDto {
+    id: String,
+    location_json: String,
+    identity_json: Option<String>,
+}
 
-        let mut statement = transaction.prepare("SELECT project_id FROM projects")?;
-        let stored_ids = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        drop(statement);
-        let desired_ids = encoded
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentLocationDto {
+    version: u64,
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentIdentityDto {
+    version: u64,
+    volume: u64,
+    file: String,
+}
+
+/// 事务前完成全部输入校验与无损编码，写盘阶段只消费已准备数据。
+pub(super) struct PreparedProjectSnapshot {
+    snapshot_json: String,
+}
+
+impl PreparedProjectSnapshot {
+    pub(super) fn new(snapshot: &ProjectSnapshot) -> Result<Self, ProjectStoreError> {
+        snapshot.validate()?;
+        let registry = snapshot.registry();
+        let projects = registry
+            .projects()
             .iter()
-            .map(|project| project.id.as_str())
-            .collect::<BTreeSet<_>>();
-        // 未完成关闭事实的项目必须保留到显式清理或知情放弃；
-        // 初始关闭提交的目标尚未登记，由 retained_project 额外并入。
-        let mut retained_projects = unfinished_project_close_ids(transaction)?;
-        if let Some(project_id) = retained_project {
-            retained_projects.insert(project_id);
-        }
-        if desired_ids.iter().any(|id| {
-            retained_projects
-                .iter()
-                .any(|project_id| project_id.to_string() == *id)
-        }) {
-            return Err(ProjectStoreError::CorruptRecord);
-        }
-        for stale_id in stored_ids
-            .iter()
-            .filter(|id| !desired_ids.contains(id.as_str()))
-        {
-            if retained_projects
-                .iter()
-                .any(|project_id| project_id.to_string() == *stale_id)
-            {
-                continue;
-            }
-            transaction.execute("DELETE FROM projects WHERE project_id = ?1", [stale_id])?;
-        }
-
-        // 合法根均为绝对路径；事务内先换成不可能与之冲突的临时值，支持项目间交换根。
-        for project in encoded
-            .iter()
-            .filter(|project| stored_ids.contains(project.id.as_str()))
-        {
-            transaction.execute(
-                "UPDATE projects SET root = ?2 WHERE project_id = ?1",
-                params![
-                    &project.id,
-                    format!("slterm-pending-project-root:{}", project.id)
-                ],
-            )?;
-        }
-
-        for project in encoded {
-            let stored_layout = transaction
-                .query_row(
-                    "SELECT dto_version, layout_json, revision FROM project_layouts \
-                     WHERE project_id = ?1",
-                    [&project.id],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, i64>(2)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let revision = match stored_layout {
-                Some((version, json, revision)) => {
-                    let version =
-                        u64::try_from(version).map_err(|_| ProjectStoreError::CorruptRecord)?;
-                    if version != PROJECT_LAYOUT_DTO_VERSION {
-                        return Err(LayoutDtoError::UnsupportedVersion.into());
-                    }
-                    // 保留项目的旧记录必须完整且自洽，保存不得借目标快照修复损坏。
-                    let stored = ProjectLayout::from_canonical_json(&json)?;
-                    let project_id = ProjectId::from_str(&project.id)
-                        .map_err(|_| ProjectStoreError::CorruptRecord)?;
-                    if stored.project_id() != project_id {
-                        return Err(ProjectRegistryError::LayoutProjectMismatch.into());
-                    }
-                    let stored_groups = stored_group_ids(transaction, project_id)?;
-                    if stored_groups != stored.group_ids().into_iter().collect() {
-                        return Err(ProjectStoreError::CorruptRecord);
-                    }
-                    if json == project.layout_json {
-                        revision
-                    } else {
-                        revision
-                            .checked_add(1)
-                            .ok_or(ProjectStoreError::RevisionExhausted)?
-                    }
-                }
-                None if stored_ids.contains(project.id.as_str()) => {
-                    return Err(ProjectStoreError::CorruptRecord);
-                }
-                None => 0,
-            };
-            transaction.execute(
-                "INSERT INTO projects \
-                 (project_id, root, display_name, sort_order, root_status) \
-                 VALUES (?1, ?2, ?3, ?4, ?5) \
-                 ON CONFLICT(project_id) DO UPDATE SET \
-                 root = excluded.root, display_name = excluded.display_name, \
-                 sort_order = excluded.sort_order, root_status = excluded.root_status",
-                params![
-                    &project.id,
-                    &project.root,
-                    &project.display_name,
-                    project.sort_order,
-                    project.root_status,
-                ],
-            )?;
-            transaction.execute(
-                "INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
-                 VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(project_id) DO UPDATE SET \
-                 dto_version = excluded.dto_version, layout_json = excluded.layout_json, \
-                 revision = excluded.revision",
-                params![&project.id, dto_version, &project.layout_json, revision],
-            )?;
-            transaction.execute(
-                "DELETE FROM panel_groups WHERE project_id = ?1",
-                [&project.id],
-            )?;
-            for group_id in &project.group_ids {
-                transaction.execute(
-                    "INSERT INTO panel_groups (panel_group_id, project_id) VALUES (?1, ?2)",
-                    params![group_id, &project.id],
-                )?;
-            }
-        }
-        let desired_terminal_ids = terminals
-            .iter()
-            .map(|terminal| terminal.id.as_str())
-            .collect::<BTreeSet<_>>();
-        let retained_terminal_ids = stored_snapshot
+            .map(encode_project)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut terminals = snapshot
             .terminals()
-            .filter(|terminal| retained_projects.contains(&terminal.project_id()))
-            .map(|terminal| terminal.id().to_string())
-            .collect::<BTreeSet<_>>();
-        let mut statement = transaction.prepare("SELECT terminal_id FROM terminals")?;
-        let stored_terminal_ids = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        drop(statement);
-        for stale_id in stored_terminal_ids
-            .iter()
-            .filter(|id| !desired_terminal_ids.contains(id.as_str()))
-        {
-            // 保留项目下的终端同样不能在初始关闭提交中提前删除。
-            if retained_terminal_ids.contains(stale_id) {
-                continue;
-            }
-            transaction.execute("DELETE FROM terminals WHERE terminal_id = ?1", [stale_id])?;
-        }
-        for terminal in terminals {
-            transaction.execute(
-                "INSERT INTO terminals \
-                 (terminal_id, project_id, cwd, shell, custom_title, agent_source, agent_session_id, agent_session_file, run_intent) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
-                 ON CONFLICT(terminal_id) DO UPDATE SET \
-                 cwd = excluded.cwd, shell = excluded.shell, \
-                 custom_title = excluded.custom_title, agent_source = excluded.agent_source, \
-                 agent_session_id = excluded.agent_session_id, \
-                 agent_session_file = excluded.agent_session_file, run_intent = excluded.run_intent",
-                params![
-                    &terminal.id,
-                    &terminal.project_id,
-                    &terminal.cwd,
-                    &terminal.shell,
-                    &terminal.custom_title,
-                    &terminal.agent_source,
-                    &terminal.agent_session_id,
-                    &terminal.agent_session_file,
-                    terminal.run_intent,
-                ],
-            )?;
-        }
-        let desired_document_ids = snapshot
+            .map(encode_terminal)
+            .collect::<Result<Vec<_>, _>>()?;
+        terminals.sort_by(|left, right| left.id.cmp(&right.id));
+        let mut documents = snapshot
             .documents()
-            .map(|(id, _)| id)
-            .collect::<BTreeSet<_>>();
-        let retained_document_ids = retained_projects
-            .iter()
-            .filter_map(|project_id| stored_snapshot.registry().project(*project_id))
-            .flat_map(|project| project.layout().view_keys())
-            .filter_map(|view| match view {
-                slterm_workspace::ViewKey::Editor { document_id, .. }
-                | slterm_workspace::ViewKey::Markdown { document_id, .. }
-                | slterm_workspace::ViewKey::Diff { document_id, .. } => Some(document_id),
-                _ => None,
-            })
-            .collect::<BTreeSet<_>>();
-        let retained_document_ids: BTreeSet<String> = retained_document_ids
-            .iter()
-            .map(|id| id.to_string())
-            .collect();
-        let mut statement = transaction.prepare("SELECT document_id FROM documents")?;
-        let raw_document_ids = statement
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<BTreeSet<_>, _>>()?;
-        drop(statement);
-        let desired_document_ids: BTreeSet<String> = desired_document_ids
-            .iter()
-            .map(|id| id.to_string())
-            .collect();
-        for stored_id in raw_document_ids {
-            if !desired_document_ids.contains(&stored_id)
-                && !retained_document_ids.contains(&stored_id)
-            {
-                transaction
-                    .execute("DELETE FROM documents WHERE document_id = ?1", [&stored_id])?;
-            }
-        }
-        for document in documents {
-            transaction.execute(
-                "INSERT INTO documents (document_id, location_json, file_identity_json) \
-                 VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(document_id) DO UPDATE SET \
-                 location_json = excluded.location_json, \
-                 file_identity_json = excluded.file_identity_json",
-                params![document.id, document.location_json, document.identity_json],
-            )?;
-        }
-        transaction.execute(
-            "INSERT INTO app_state (singleton, active_project_id) VALUES (1, ?1) \
-             ON CONFLICT(singleton) DO UPDATE SET active_project_id = excluded.active_project_id",
-            [active],
-        )?;
-        Ok(())
+            .map(|(id, location)| encode_document(id, location))
+            .collect::<Result<Vec<_>, _>>()?;
+        documents.sort_by(|left, right| left.id.cmp(&right.id));
+        let dto = SnapshotDto {
+            version: 1,
+            active: registry.active().map(|id| id.to_string()),
+            projects,
+            terminals,
+            documents,
+        };
+        let snapshot_json =
+            serde_json::to_string(&dto).map_err(|_| ProjectStoreError::CorruptRecord)?;
+        Ok(Self { snapshot_json })
     }
 
-    /// 在同一 Immediate 事务恢复项目、布局与逻辑终端，不混合并发提交世代。
-    pub(crate) fn load_project_snapshot(&mut self) -> Result<ProjectSnapshot, ProjectStoreError> {
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (registry, terminals, documents) = decode_project_snapshot_from(&transaction)?;
-        let excluded = unfinished_project_close_ids(&transaction)?;
-        let snapshot = exclude_unfinished_projects(registry, terminals, documents, &excluded)?;
-        transaction.commit()?;
-        Ok(snapshot)
-    }
-    /// 启动恢复在同一事务读取完整布局，再确定性归一失效终端引用。
-    pub(crate) fn recover_project_snapshot(
-        &mut self,
-    ) -> Result<ProjectSnapshot, ProjectStoreError> {
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let (registry, terminals, documents) = decode_project_snapshot_from(&transaction)?;
-        let excluded = unfinished_project_close_ids(&transaction)?;
-        let (registry, terminals, documents) =
-            exclude_unfinished_project_facts(registry, terminals, documents, &excluded)?;
-        let snapshot = ProjectSnapshot::recover_with_documents(registry, terminals, documents)?;
-        transaction.commit()?;
-        Ok(snapshot)
+    pub(super) fn json(&self) -> &str {
+        &self.snapshot_json
     }
 }
 
-fn load_project_snapshot_from(
-    connection: &rusqlite::Connection,
-) -> Result<ProjectSnapshot, ProjectStoreError> {
-    let (registry, terminals, documents) = decode_project_snapshot_from(connection)?;
+fn encode_project(project: &Project) -> Result<ProjectDto, ProjectStoreError> {
+    Ok(ProjectDto {
+        id: project.id().to_string(),
+        root: project
+            .root()
+            .as_path()
+            .to_str()
+            .ok_or(ProjectStoreError::CorruptRecord)?
+            .to_owned(),
+        display_name: project.display_name().to_owned(),
+        root_status: encode_root_status(project.root_status()).to_owned(),
+        layout_json: project.layout().to_canonical_json()?,
+    })
+}
+
+fn encode_terminal(record: &TerminalRecord) -> Result<TerminalDto, ProjectStoreError> {
+    Ok(TerminalDto {
+        id: record.id().to_string(),
+        project_id: record.project_id().to_string(),
+        cwd: record
+            .cwd()
+            .as_path()
+            .to_str()
+            .ok_or(ProjectStoreError::CorruptRecord)?
+            .to_owned(),
+        shell: record
+            .shell()
+            .as_path()
+            .to_str()
+            .ok_or(ProjectStoreError::CorruptRecord)?
+            .to_owned(),
+        custom_title: record.custom_title().map(str::to_owned),
+        agent: record.agent().map(|agent| AgentDto {
+            source: agent.source.clone(),
+            session_id: agent.session_id.clone(),
+            session_file: agent.session_file.clone(),
+        }),
+        run_intent: match record.run_intent() {
+            RunIntent::Launch => "launch".to_owned(),
+            RunIntent::Exited => "exited".to_owned(),
+        },
+    })
+}
+
+fn encode_document(
+    id: DocumentId,
+    location: &ResolvedPath,
+) -> Result<DocumentDto, ProjectStoreError> {
+    let path = location
+        .canonical_path()
+        .as_path()
+        .to_str()
+        .ok_or(ProjectStoreError::CorruptRecord)?;
+    let location_json = serde_json::to_string(&BTreeMap::from([
+        ("path", serde_json::Value::String(path.to_owned())),
+        ("version", serde_json::Value::from(1)),
+    ]))
+    .map_err(|_| ProjectStoreError::CorruptRecord)?;
+    let identity_json = location
+        .file_identity()
+        .map(|identity| {
+            serde_json::to_string(&BTreeMap::from([
+                ("file", serde_json::Value::String(identity.file.to_string())),
+                ("version", serde_json::Value::from(1)),
+                ("volume", serde_json::Value::from(identity.volume)),
+            ]))
+            .map_err(|_| ProjectStoreError::CorruptRecord)
+        })
+        .transpose()?;
+    Ok(DocumentDto {
+        id: id.to_string(),
+        location_json,
+        identity_json,
+    })
+}
+
+pub(super) fn decode_snapshot(json: Option<&str>) -> Result<ProjectSnapshot, ProjectStoreError> {
+    let (registry, terminals, documents) = decode_snapshot_parts(json)?;
     Ok(ProjectSnapshot::restore_with_documents(
         registry, terminals, documents,
     )?)
 }
 
-/// 未完成项目关闭事实的目标身份；提交前意图不属于重启排除面。
-fn unfinished_project_close_ids(
-    connection: &Connection,
-) -> Result<BTreeSet<ProjectId>, ProjectStoreError> {
-    let mut statement = connection.prepare(
-        "SELECT project_id FROM close_intents \
-         WHERE scope = 'project' AND project_id IS NOT NULL \
-         AND commit_status NOT IN ('collected', 'completed')",
-    )?;
-    let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
+pub(super) fn decode_snapshot_parts(
+    json: Option<&str>,
+) -> Result<DecodedProjectSnapshot, ProjectStoreError> {
+    let Some(json) = json else {
+        return Ok((ProjectRegistry::new(), Vec::new(), Vec::new()));
+    };
+    let dto: SnapshotDto =
+        serde_json::from_str(json).map_err(|_| ProjectStoreError::CorruptRecord)?;
+    if dto.version != 1 {
+        return Err(ProjectStoreError::CorruptRecord);
+    }
+    let mut projects = Vec::with_capacity(dto.projects.len());
+    for project in dto.projects {
+        let id = ProjectId::from_str(&project.id).map_err(|_| ProjectStoreError::CorruptRecord)?;
+        let layout = ProjectLayout::from_canonical_json_lossy(&project.layout_json)?;
+        let root =
+            CanonicalPath::new(project.root).map_err(|_| ProjectStoreError::CorruptRecord)?;
+        projects.push(Project::restore(
+            id,
+            root,
+            project.display_name,
+            layout,
+            decode_root_status(&project.root_status)?,
+        )?);
+    }
+    let active = dto
+        .active
         .map(|id| ProjectId::from_str(&id).map_err(|_| ProjectStoreError::CorruptRecord))
+        .transpose()?
+        .or_else(|| projects.first().map(Project::id));
+    let registry = ProjectRegistry::restore(projects, active)?;
+    let terminals = dto
+        .terminals
+        .into_iter()
+        .map(decode_terminal)
+        .collect::<Result<Vec<_>, _>>()?;
+    let documents = dto
+        .documents
+        .into_iter()
+        .map(decode_document)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((registry, terminals, documents))
+}
+
+fn decode_terminal(dto: TerminalDto) -> Result<TerminalRecord, ProjectStoreError> {
+    let id = TerminalId::from_str(&dto.id).map_err(|_| ProjectStoreError::CorruptRecord)?;
+    let project_id =
+        ProjectId::from_str(&dto.project_id).map_err(|_| ProjectStoreError::CorruptRecord)?;
+    let cwd = CanonicalPath::new(dto.cwd).map_err(|_| ProjectStoreError::CorruptRecord)?;
+    let shell = CanonicalPath::new(dto.shell).map_err(|_| ProjectStoreError::CorruptRecord)?;
+    let run_intent = match dto.run_intent.as_str() {
+        "launch" => RunIntent::Launch,
+        "exited" => RunIntent::Exited,
+        _ => return Err(ProjectStoreError::CorruptRecord),
+    };
+    let agent = dto.agent.map(|agent| AgentSession {
+        source: agent.source,
+        session_id: agent.session_id,
+        session_file: agent.session_file,
+    });
+    TerminalRecord::new(
+        id,
+        project_id,
+        cwd,
+        shell,
+        TerminalMetadata::new(dto.custom_title, agent),
+        run_intent,
+    )
+    .map_err(|_| ProjectStoreError::CorruptRecord)
+}
+
+fn decode_document(dto: DocumentDto) -> Result<(DocumentId, ResolvedPath), ProjectStoreError> {
+    let id = DocumentId::from_str(&dto.id).map_err(|_| ProjectStoreError::CorruptRecord)?;
+    let location: DocumentLocationDto =
+        serde_json::from_str(&dto.location_json).map_err(|_| ProjectStoreError::CorruptRecord)?;
+    if location.version != 1 {
+        return Err(ProjectStoreError::CorruptRecord);
+    }
+    let path = CanonicalPath::new(location.path).map_err(|_| ProjectStoreError::CorruptRecord)?;
+    let identity = dto
+        .identity_json
+        .map(|text| {
+            let identity: DocumentIdentityDto =
+                serde_json::from_str(&text).map_err(|_| ProjectStoreError::CorruptRecord)?;
+            if identity.version != 1 {
+                return Err(ProjectStoreError::CorruptRecord);
+            }
+            let file = identity
+                .file
+                .parse::<u128>()
+                .map_err(|_| ProjectStoreError::CorruptRecord)?;
+            if identity.file != file.to_string() {
+                return Err(ProjectStoreError::CorruptRecord);
+            }
+            Ok(FileIdentity {
+                volume: identity.volume,
+                file,
+            })
+        })
+        .transpose()?;
+    Ok((id, ResolvedPath::new(path, identity)))
+}
+
+impl WorkspaceDatabase {
+    /// 保存格式校验后的完整项目快照；未完成关闭项目的既有事实继续保留。
+    pub(crate) fn save_project_snapshot(
+        &mut self,
+        snapshot: &ProjectSnapshot,
+    ) -> Result<(), ProjectStoreError> {
+        let prepared = PreparedProjectSnapshot::new(snapshot)?;
+        self.transact(|state| save_snapshot_in_state(state, snapshot, &prepared, None))
+    }
+
+    /// 读取普通项目快照；未完成关闭的目标项目不进入运行布局。
+    pub(crate) fn load_project_snapshot(&mut self) -> Result<ProjectSnapshot, ProjectStoreError> {
+        let (registry, terminals, documents) =
+            decode_snapshot_parts(self.state.snapshot_json.as_deref())?;
+        let excluded = unfinished_project_close_ids(&self.state)?;
+        exclude_unfinished_projects(registry, terminals, documents, &excluded)
+    }
+
+    /// 启动恢复读取完整快照，再确定性归一失效引用。
+    pub(crate) fn recover_project_snapshot(
+        &mut self,
+    ) -> Result<ProjectSnapshot, ProjectStoreError> {
+        let (registry, terminals, documents) =
+            decode_snapshot_parts(self.state.snapshot_json.as_deref())?;
+        let excluded = unfinished_project_close_ids(&self.state)?;
+        let (registry, terminals, documents) =
+            exclude_unfinished_project_facts(registry, terminals, documents, &excluded)?;
+        Ok(ProjectSnapshot::recover_with_documents(
+            registry, terminals, documents,
+        )?)
+    }
+}
+
+/// 存储态中的完整快照；测试与关闭清理共享同一解码。
+pub(super) fn stored_snapshot(
+    state: &WorkspaceState,
+) -> Result<ProjectSnapshot, ProjectStoreError> {
+    let (registry, terminals, documents) = decode_snapshot_parts(state.snapshot_json.as_deref())?;
+    Ok(ProjectSnapshot::recover_with_documents(
+        registry, terminals, documents,
+    )?)
+}
+
+/// 在事务内保存快照并保留未完成关闭项目及显式指定项目。
+pub(super) fn save_snapshot_in_state(
+    state: &mut WorkspaceState,
+    snapshot: &ProjectSnapshot,
+    prepared: &PreparedProjectSnapshot,
+    retained_project: Option<ProjectId>,
+) -> Result<(), ProjectStoreError> {
+    let (_, stored_terminals, _) = decode_snapshot_parts(state.snapshot_json.as_deref())?;
+    for terminal in snapshot.terminals() {
+        if let Some(previous) = stored_terminals
+            .iter()
+            .find(|previous| previous.id() == terminal.id())
+            && previous.project_id() != terminal.project_id()
+        {
+            return Err(ProjectStoreError::CorruptRecord);
+        }
+    }
+    let mut retained_projects = unfinished_project_close_ids(state)?;
+    if let Some(project_id) = retained_project {
+        retained_projects.insert(project_id);
+    }
+    if snapshot
+        .registry()
+        .projects()
+        .iter()
+        .any(|project| retained_projects.contains(&project.id()))
+    {
+        return Err(ProjectStoreError::CorruptRecord);
+    }
+    if retained_projects.is_empty() {
+        state.snapshot_json = Some(prepared.json().to_owned());
+        return Ok(());
+    }
+    let stored = stored_snapshot(state)?;
+    let merged = merge_retained_projects(snapshot, &stored, &retained_projects)?;
+    state.snapshot_json = Some(PreparedProjectSnapshot::new(&merged)?.snapshot_json);
+    Ok(())
+}
+
+fn merge_retained_projects(
+    snapshot: &ProjectSnapshot,
+    stored: &ProjectSnapshot,
+    retained: &BTreeSet<ProjectId>,
+) -> Result<ProjectSnapshot, ProjectStoreError> {
+    let mut projects = snapshot.registry().projects().to_vec();
+    let mut retained_terminals = Vec::new();
+    let mut retained_documents = BTreeSet::new();
+    for project in stored.registry().projects() {
+        if !retained.contains(&project.id()) {
+            continue;
+        }
+        retained_documents.extend(document_ids_for(project.layout()));
+        retained_terminals.extend(
+            stored
+                .terminals()
+                .filter(|terminal| terminal.project_id() == project.id())
+                .cloned(),
+        );
+        projects.push(project.clone());
+    }
+    let active = snapshot.registry().active().or_else(|| {
+        stored
+            .registry()
+            .active()
+            .filter(|id| retained.contains(id))
+            .or_else(|| projects.first().map(Project::id))
+    });
+    let registry = ProjectRegistry::restore(projects, active)?;
+    let mut terminals = snapshot.terminals().cloned().collect::<Vec<_>>();
+    let existing = terminals
+        .iter()
+        .map(|terminal| terminal.id())
+        .collect::<BTreeSet<_>>();
+    terminals.extend(
+        retained_terminals
+            .into_iter()
+            .filter(|terminal| !existing.contains(&terminal.id())),
+    );
+    let mut documents = snapshot
+        .documents()
+        .map(|(id, location)| (id, location.clone()))
+        .collect::<Vec<_>>();
+    let existing_documents = documents.iter().map(|(id, _)| *id).collect::<BTreeSet<_>>();
+    documents.extend(
+        stored
+            .documents()
+            .filter(|(id, _)| retained_documents.contains(id) && !existing_documents.contains(id))
+            .map(|(id, location)| (id, location.clone())),
+    );
+    Ok(ProjectSnapshot::restore_with_documents(
+        registry, terminals, documents,
+    )?)
+}
+
+fn document_ids_for(layout: &ProjectLayout) -> BTreeSet<DocumentId> {
+    layout
+        .view_keys()
+        .into_iter()
+        .filter_map(|view| match view {
+            ViewKey::Editor { document_id, .. }
+            | ViewKey::Markdown { document_id, .. }
+            | ViewKey::Diff { document_id, .. } => Some(document_id),
+            _ => None,
+        })
         .collect()
+}
+
+fn unfinished_project_close_ids(
+    state: &WorkspaceState,
+) -> Result<BTreeSet<ProjectId>, ProjectStoreError> {
+    let mut ids = BTreeSet::new();
+    for intent in state.close_intents.values() {
+        if intent.scope != "project"
+            || matches!(intent.commit_status.as_str(), "collected" | "completed")
+        {
+            continue;
+        }
+        let id = intent
+            .project_id
+            .as_deref()
+            .ok_or(ProjectStoreError::CorruptRecord)?;
+        ids.insert(ProjectId::from_str(id).map_err(|_| ProjectStoreError::CorruptRecord)?);
+    }
+    Ok(ids)
 }
 
 fn exclude_unfinished_projects(
@@ -484,7 +574,7 @@ fn exclude_unfinished_project_facts(
     let active = registry
         .active()
         .filter(|id| kept.iter().any(|project| project.id() == *id))
-        .or_else(|| kept.first().map(slterm_workspace::Project::id));
+        .or_else(|| kept.first().map(Project::id));
     let registry = ProjectRegistry::restore(kept, active)?;
     let terminals = terminals
         .into_iter()
@@ -497,291 +587,11 @@ fn exclude_unfinished_project_facts(
     Ok((registry, terminals, documents))
 }
 
-fn document_ids_for(layout: &ProjectLayout) -> BTreeSet<DocumentId> {
-    layout
-        .view_keys()
-        .into_iter()
-        .filter_map(|view| match view {
-            slterm_workspace::ViewKey::Editor { document_id, .. }
-            | slterm_workspace::ViewKey::Markdown { document_id, .. }
-            | slterm_workspace::ViewKey::Diff { document_id, .. } => Some(document_id),
-            _ => None,
-        })
-        .collect()
-}
-
 type DecodedProjectSnapshot = (
     ProjectRegistry,
     Vec<TerminalRecord>,
     Vec<(DocumentId, ResolvedPath)>,
 );
-
-fn decode_project_snapshot_from(
-    connection: &rusqlite::Connection,
-) -> Result<DecodedProjectSnapshot, ProjectStoreError> {
-    let mut statement = connection.prepare(
-        "SELECT p.project_id, p.root, p.display_name, p.root_status, \
-         l.dto_version, l.layout_json \
-         FROM projects p \
-         LEFT JOIN project_layouts l ON l.project_id = p.project_id \
-         ORDER BY p.sort_order, p.project_id",
-    )?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<i64>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(statement);
-
-    let mut projects = Vec::with_capacity(rows.len());
-    for (id, root, name, status, version, layout_json) in rows {
-        let id = ProjectId::from_str(&id).map_err(|_| ProjectStoreError::CorruptRecord)?;
-        let version = version.ok_or(ProjectStoreError::CorruptRecord)?;
-        let layout_json = layout_json.ok_or(ProjectStoreError::CorruptRecord)?;
-        let version = u64::try_from(version).map_err(|_| ProjectStoreError::CorruptRecord)?;
-        if version != PROJECT_LAYOUT_DTO_VERSION {
-            return Err(LayoutDtoError::UnsupportedVersion.into());
-        }
-        // 恢复宽容解码：未知视图类型剔除、重复视图保留首个；
-        // 信封、版本与其余结构损坏仍整体失败。
-        let layout = ProjectLayout::from_canonical_json_lossy(&layout_json)?;
-        let stored_groups = stored_group_ids(connection, id)?;
-        let layout_groups = layout.group_ids().into_iter().collect::<BTreeSet<_>>();
-        if stored_groups != layout_groups {
-            return Err(ProjectStoreError::CorruptRecord);
-        }
-        let root = CanonicalPath::new(root).map_err(|_| ProjectStoreError::CorruptRecord)?;
-        projects.push(Project::restore(
-            id,
-            root,
-            name,
-            layout,
-            decode_root_status(&status)?,
-        )?);
-    }
-    let active = connection
-        .query_row(
-            "SELECT active_project_id FROM app_state WHERE singleton = 1",
-            [],
-            |row| row.get::<_, Option<String>>(0),
-        )
-        .optional()?
-        .flatten()
-        .map(|id| ProjectId::from_str(&id).map_err(|_| ProjectStoreError::CorruptRecord))
-        .transpose()?
-        .or_else(|| projects.first().map(Project::id));
-    let registry = ProjectRegistry::restore(projects, active)?;
-    let terminals = load_terminal_records(connection)?;
-    let documents = load_document_records(connection)?;
-    Ok((registry, terminals, documents))
-}
-
-/// 事务前完成全部输入校验与无损编码，写锁内只消费已准备数据。
-pub(super) struct PreparedProjectSnapshot<'a> {
-    snapshot: &'a ProjectSnapshot,
-    projects: Vec<EncodedProject>,
-    terminals: Vec<EncodedTerminal>,
-    documents: Vec<EncodedDocument>,
-    active: Option<String>,
-    dto_version: i64,
-}
-
-impl<'a> PreparedProjectSnapshot<'a> {
-    pub(super) fn new(snapshot: &'a ProjectSnapshot) -> Result<Self, ProjectStoreError> {
-        snapshot.validate()?;
-        let registry = snapshot.registry();
-        let projects = registry
-            .projects()
-            .iter()
-            .enumerate()
-            .map(|(index, project)| EncodedProject::new(index, project))
-            .collect::<Result<Vec<_>, _>>()?;
-        let terminals = snapshot
-            .terminals()
-            .map(EncodedTerminal::new)
-            .collect::<Result<Vec<_>, _>>()?;
-        let documents = snapshot
-            .documents()
-            .map(|(id, location)| EncodedDocument::new(id, location))
-            .collect::<Result<Vec<_>, _>>()?;
-        let active = registry.active().map(|id| id.to_string());
-        let dto_version = i64::try_from(PROJECT_LAYOUT_DTO_VERSION)
-            .map_err(|_| ProjectStoreError::CorruptRecord)?;
-        Ok(Self {
-            snapshot,
-            projects,
-            terminals,
-            documents,
-            active,
-            dto_version,
-        })
-    }
-}
-
-struct EncodedTerminal {
-    id: String,
-    project_id: String,
-    cwd: String,
-    shell: String,
-    custom_title: Option<String>,
-    agent_source: Option<String>,
-    agent_session_id: Option<String>,
-    agent_session_file: Option<String>,
-    run_intent: &'static str,
-}
-
-impl EncodedTerminal {
-    fn new(record: &TerminalRecord) -> Result<Self, ProjectStoreError> {
-        Ok(Self {
-            id: record.id().to_string(),
-            project_id: record.project_id().to_string(),
-            cwd: record
-                .cwd()
-                .as_path()
-                .to_str()
-                .ok_or(ProjectStoreError::CorruptRecord)?
-                .to_owned(),
-            shell: record
-                .shell()
-                .as_path()
-                .to_str()
-                .ok_or(ProjectStoreError::CorruptRecord)?
-                .to_owned(),
-            custom_title: record.custom_title().map(str::to_owned),
-            agent_source: record.agent().map(|agent| agent.source.clone()),
-            agent_session_id: record.agent().and_then(|agent| agent.session_id.clone()),
-            agent_session_file: record.agent().and_then(|agent| agent.session_file.clone()),
-            run_intent: match record.run_intent() {
-                RunIntent::Launch => "launch",
-                RunIntent::Exited => "exited",
-            },
-        })
-    }
-}
-
-struct EncodedProject {
-    id: String,
-    root: String,
-    display_name: String,
-    sort_order: i64,
-    root_status: &'static str,
-    layout_json: String,
-    group_ids: Vec<String>,
-}
-
-impl EncodedProject {
-    fn new(index: usize, project: &Project) -> Result<Self, ProjectStoreError> {
-        Ok(Self {
-            id: project.id().to_string(),
-            root: project
-                .root()
-                .as_path()
-                .to_str()
-                .ok_or(ProjectStoreError::CorruptRecord)?
-                .to_owned(),
-            display_name: project.display_name().to_owned(),
-            sort_order: i64::try_from(index).map_err(|_| ProjectStoreError::CorruptRecord)?,
-            root_status: encode_root_status(project.root_status()),
-            layout_json: project.layout().to_canonical_json()?,
-            group_ids: project
-                .layout()
-                .group_ids()
-                .into_iter()
-                .map(|id| id.to_string())
-                .collect(),
-        })
-    }
-}
-
-fn load_terminal_records(
-    connection: &rusqlite::Connection,
-) -> Result<Vec<TerminalRecord>, ProjectStoreError> {
-    let mut statement = connection.prepare(
-        "SELECT terminal_id, project_id, cwd, shell, custom_title, \
-         agent_source, agent_session_id, agent_session_file, run_intent \
-         FROM terminals ORDER BY terminal_id",
-    )?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-                row.get::<_, Option<String>>(7)?,
-                row.get::<_, String>(8)?,
-            ))
-        })?
-        .collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
-        .map(
-            |(
-                id,
-                project_id,
-                cwd,
-                shell,
-                custom_title,
-                agent_source,
-                agent_session_id,
-                agent_session_file,
-                run_intent,
-            )| {
-                let id = TerminalId::from_str(&id).map_err(|_| ProjectStoreError::CorruptRecord)?;
-                let project_id = ProjectId::from_str(&project_id)
-                    .map_err(|_| ProjectStoreError::CorruptRecord)?;
-                let cwd = CanonicalPath::new(cwd).map_err(|_| ProjectStoreError::CorruptRecord)?;
-                let shell =
-                    CanonicalPath::new(shell).map_err(|_| ProjectStoreError::CorruptRecord)?;
-                let run_intent = match run_intent.as_str() {
-                    "launch" => RunIntent::Launch,
-                    "exited" => RunIntent::Exited,
-                    _ => return Err(ProjectStoreError::CorruptRecord),
-                };
-                let agent = agent_source.map(|source| AgentSession {
-                    source,
-                    session_id: agent_session_id,
-                    session_file: agent_session_file,
-                });
-                TerminalRecord::new(
-                    id,
-                    project_id,
-                    cwd,
-                    shell,
-                    TerminalMetadata::new(custom_title, agent),
-                    run_intent,
-                )
-                .map_err(|_| ProjectStoreError::CorruptRecord)
-            },
-        )
-        .collect()
-}
-
-fn stored_group_ids(
-    connection: &rusqlite::Connection,
-    project_id: ProjectId,
-) -> Result<BTreeSet<PanelGroupId>, ProjectStoreError> {
-    let mut statement = connection.prepare(
-        "SELECT panel_group_id FROM panel_groups WHERE project_id = ?1 ORDER BY panel_group_id",
-    )?;
-    let ids = statement
-        .query_map([project_id.to_string()], |row| row.get::<_, String>(0))?
-        .map(|id| {
-            let id = id?;
-            PanelGroupId::from_str(&id).map_err(|_| ProjectStoreError::CorruptRecord)
-        })
-        .collect::<Result<BTreeSet<_>, _>>()?;
-    Ok(ids)
-}
 
 const fn encode_root_status(status: ProjectRootStatus) -> &'static str {
     match status {

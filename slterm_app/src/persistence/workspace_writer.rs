@@ -1205,9 +1205,5 @@ pub(crate) fn spawn_workspace_failure_forwarder(
 }
 
 #[cfg(test)]
-#[path = "workspace_writer_close_advance_tests.rs"]
-mod workspace_writer_close_advance_tests;
-
-#[cfg(test)]
 #[path = "workspace_writer_tests.rs"]
 mod workspace_writer_tests;

@@ -815,16 +815,21 @@ mod tests {
         window.run_until_parked();
 
         assert_eq!(outcome.get(), ShellRunOutcome::RetryStartup);
-        let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        let remaining: i64 = raw
-            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(remaining, 0, "放弃后必须以空工作区重走启动链");
+        let mut store = crate::persistence::workspace::WorkspaceDatabase::open(&paths).unwrap();
+        assert!(
+            store
+                .recover_project_snapshot()
+                .unwrap()
+                .registry()
+                .projects()
+                .is_empty(),
+            "放弃后必须以空工作区重走启动链"
+        );
         assert!(
             std::fs::read_dir(paths.local_root().join("recovery-abandon"))
                 .unwrap()
                 .filter_map(Result::ok)
-                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "db")),
+                .any(|entry| entry.path().extension().is_some_and(|ext| ext == "json")),
             "删除前必须留有整库归档"
         );
         drop(view);

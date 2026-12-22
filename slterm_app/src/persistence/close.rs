@@ -4,8 +4,6 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use rusqlite::types::FromSql;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use slterm_document::DocumentId;
 use slterm_workspace::{
     CloseDecision, CloseIntent, CloseObject, CloseScope, CloseTarget, ProjectId, ProjectSnapshot,
@@ -15,10 +13,11 @@ use slterm_workspace::{
 use super::database::DatabaseError;
 use super::metadata::store_epoch_is_current;
 use super::project::{
-    PreparedProjectSnapshot, ProjectStoreError, delete_project_documents_in_transaction,
+    PreparedProjectSnapshot, ProjectStoreError, decode_snapshot, decode_snapshot_parts,
+    save_snapshot_in_state,
 };
-use super::view_state::{ViewStateStoreError, delete_project_view_states_in_transaction};
-use super::workspace::WorkspaceDatabase;
+use super::view_state::{ViewStateStoreError, delete_project_view_states_in_state};
+use super::workspace::{CloseIntentRow, CloseObjectRow, WorkspaceDatabase, WorkspaceState};
 
 /// 关闭事实的提交进度；只允许按声明顺序推进一步。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +53,7 @@ impl CloseCommitStatus {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PersistedCloseIntent {
     pub(crate) close_id: String,
-    /// 含 Save 决定的关闭事实必须携带真实保存成功证据后才允许登记/推进。
+    /// 含保存决定的关闭事实必须携带真实保存成功证据后才允许登记/推进。
     pub(crate) save_completed: bool,
     pub(crate) scope: CloseScope,
     pub(crate) store_epoch: String,
@@ -70,7 +69,7 @@ impl PersistedCloseIntent {
     }
 }
 
-/// 关闭意图读写失败；错误展示不携带对象、路径、SQL 或指纹正文。
+/// 关闭意图读写失败；错误展示不携带对象、路径、存储或指纹正文。
 #[derive(Debug)]
 pub(crate) enum CloseStoreError {
     InvalidRegistration,
@@ -93,7 +92,7 @@ impl fmt::Display for CloseStoreError {
             Self::InvalidTransition => "关闭意图状态转换无效",
             Self::StoreEpochConflict => "关闭意图世代不是当前工作区世代",
             Self::CorruptRecord => "关闭意图持久记录损坏",
-            Self::Database(_) => "关闭意图数据库操作失败",
+            Self::Database(_) => "关闭意图存储操作失败",
         })
     }
 }
@@ -107,7 +106,7 @@ impl std::error::Error for CloseStoreError {
     }
 }
 
-/// 项目快照与关闭意图组合提交失败；展示文本不携带快照、对象或 SQLite 细节。
+/// 项目快照与关闭意图组合提交失败；展示文本不携带快照、对象或底层细节。
 #[derive(Debug)]
 pub(crate) enum CloseCommitError {
     Project(ProjectStoreError),
@@ -120,7 +119,7 @@ impl fmt::Display for CloseCommitError {
         formatter.write_str(match self {
             Self::Project(_) => "关闭提交的项目快照保存失败",
             Self::Close(_) => "关闭提交的意图登记或状态推进失败",
-            Self::Database(_) => "关闭提交数据库事务失败",
+            Self::Database(_) => "关闭提交存储事务失败",
         })
     }
 }
@@ -201,7 +200,7 @@ impl fmt::Display for ProjectCleanupError {
             Self::ViewState(_) => "项目关闭的 ViewState 清理失败",
             Self::Project(_) => "项目关闭的 Document 清理失败",
             Self::Close(_) => "项目关闭的意图状态推进失败",
-            Self::Database(_) => "项目关闭清理数据库事务失败",
+            Self::Database(_) => "项目关闭清理事务失败",
         })
     }
 }
@@ -223,9 +222,33 @@ impl From<DatabaseError> for ProjectCleanupError {
     }
 }
 
-impl From<rusqlite::Error> for ProjectCleanupError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Database(DatabaseError::from(error))
+impl From<ProjectStoreError> for ProjectCleanupError {
+    fn from(error: ProjectStoreError) -> Self {
+        Self::Project(error)
+    }
+}
+
+impl From<ViewStateStoreError> for ProjectCleanupError {
+    fn from(error: ViewStateStoreError) -> Self {
+        Self::ViewState(error)
+    }
+}
+
+impl From<CloseStoreError> for ProjectCleanupError {
+    fn from(error: CloseStoreError) -> Self {
+        Self::Close(error)
+    }
+}
+
+impl From<CloseStoreError> for CloseCommitError {
+    fn from(error: CloseStoreError) -> Self {
+        Self::Close(error)
+    }
+}
+
+impl From<ProjectStoreError> for CloseCommitError {
+    fn from(error: ProjectStoreError) -> Self {
+        Self::Project(error)
     }
 }
 
@@ -235,85 +258,98 @@ impl From<DatabaseError> for CloseCommitError {
     }
 }
 
-impl From<rusqlite::Error> for CloseCommitError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Database(DatabaseError::from(error))
-    }
-}
-
 impl From<DatabaseError> for CloseStoreError {
     fn from(error: DatabaseError) -> Self {
         Self::Database(error)
     }
 }
 
-impl From<rusqlite::Error> for CloseStoreError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Database(DatabaseError::from(error))
+struct EncodedRegistration<'a> {
+    close_id: &'a str,
+    store_epoch: &'a str,
+    fingerprint: &'a [u8; 32],
+    scope: &'static str,
+    project_id: Option<String>,
+    objects: Vec<EncodedCloseObject>,
+}
+
+struct EncodedCloseObject {
+    key: String,
+    generation: u64,
+    decision: &'static str,
+}
+
+impl<'a> EncodedRegistration<'a> {
+    fn new(registration: &'a PersistedCloseIntent) -> Result<Self, CloseStoreError> {
+        if registration.close_id.is_empty()
+            || registration.store_epoch.is_empty()
+            || registration.commit_status != CloseCommitStatus::Collected
+        {
+            return Err(CloseStoreError::InvalidRegistration);
+        }
+        if registration.requires_save() && !registration.save_completed {
+            return Err(CloseStoreError::InvalidRegistration);
+        }
+        let (scope, project_id) = encode_scope(&registration.scope);
+        let objects = registration
+            .intent
+            .objects()
+            .map(|object| {
+                Ok::<EncodedCloseObject, CloseStoreError>(EncodedCloseObject {
+                    key: encode_close_target(object.id),
+                    generation: object.generation,
+                    decision: decision_name(object.decision),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            close_id: &registration.close_id,
+            store_epoch: &registration.store_epoch,
+            fingerprint: registration.intent.fingerprint(),
+            scope,
+            project_id,
+            objects,
+        })
+    }
+
+    fn to_row(&self) -> CloseIntentRow {
+        let objects = self
+            .objects
+            .iter()
+            .map(|object| {
+                (
+                    object.key.clone(),
+                    CloseObjectRow {
+                        key: object.key.clone(),
+                        generation: object.generation,
+                        decision: object.decision.to_owned(),
+                    },
+                )
+            })
+            .collect();
+        CloseIntentRow {
+            close_id: self.close_id.to_owned(),
+            scope: self.scope.to_owned(),
+            project_id: self.project_id.clone(),
+            store_epoch: self.store_epoch.to_owned(),
+            commit_fingerprint: self.fingerprint.to_vec(),
+            commit_status: status_name(CloseCommitStatus::Collected).to_owned(),
+            objects,
+        }
     }
 }
 
 impl WorkspaceDatabase {
-    /// 在一个 Immediate 事务内登记完整头记录与全部对象，包括空关闭集合。
+    /// 登记完整头记录与全部对象，包括空关闭集合。
     pub(crate) fn register_close_intent(
         &mut self,
         registration: &PersistedCloseIntent,
     ) -> Result<(), CloseStoreError> {
         let encoded = EncodedRegistration::new(registration)?;
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::register_close_intent_in_transaction(&transaction, &encoded)?;
-        transaction.commit()?;
-        Ok(())
+        self.transact(|state| register_close_intent_in_state(state, &encoded))
     }
 
-    /// 在调用方事务内登记已完成纯校验与编码的头记录及全部对象；本函数不自行提交。
-    fn register_close_intent_in_transaction(
-        transaction: &Connection,
-        registration: &EncodedRegistration<'_>,
-    ) -> Result<(), CloseStoreError> {
-        if !store_epoch_is_current(transaction, registration.store_epoch)? {
-            return Err(CloseStoreError::StoreEpochConflict);
-        }
-        let exists = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM close_intents WHERE close_id = ?1)",
-            [registration.close_id],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if exists {
-            return Err(CloseStoreError::CloseIdConflict);
-        }
-        transaction.execute(
-            "INSERT INTO close_intents \
-             (close_id, scope, project_id, store_epoch, commit_fingerprint, commit_status) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 'collected')",
-            params![
-                registration.close_id,
-                registration.scope,
-                registration.project_id,
-                registration.store_epoch,
-                registration.fingerprint.as_slice(),
-            ],
-        )?;
-        for object in &registration.objects {
-            transaction.execute(
-                "INSERT INTO close_objects \
-                 (close_id, object_key, object_generation, decision) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![
-                    registration.close_id,
-                    object.key,
-                    object.generation,
-                    object.decision,
-                ],
-            )?;
-        }
-        Ok(())
-    }
-
-    /// 在同一 Immediate 事务保存快照、登记关闭意图并推进到 StateCommitted。
+    /// 在同一提交保存快照、登记关闭意图并推进到 StateCommitted。
     pub(crate) fn commit_close_intent(
         &mut self,
         snapshot: &ProjectSnapshot,
@@ -355,31 +391,37 @@ impl WorkspaceDatabase {
         registration: &PersistedCloseIntent,
         retained_project: Option<ProjectId>,
     ) -> Result<PersistedCloseIntent, CloseCommitError> {
-        let snapshot = PreparedProjectSnapshot::new(snapshot).map_err(CloseCommitError::Project)?;
-        let registration =
-            EncodedRegistration::new(registration).map_err(CloseCommitError::Close)?;
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::save_project_snapshot_in_transaction(&transaction, &snapshot, retained_project)
-            .map_err(CloseCommitError::Project)?;
-        Self::register_close_intent_in_transaction(&transaction, &registration)
+        #[cfg(test)]
+        if super::workspace::test_faults::take_close_commit_failure() {
+            return Err(CloseCommitError::Database(DatabaseError::Io(
+                std::io::Error::other("injected close commit failure"),
+            )));
+        }
+        let prepared = PreparedProjectSnapshot::new(snapshot).map_err(CloseCommitError::Project)?;
+        let encoded = EncodedRegistration::new(registration).map_err(CloseCommitError::Close)?;
+        self.transact::<PersistedCloseIntent, CloseCommitError>(|state| {
+            save_snapshot_in_state(state, snapshot, &prepared, retained_project)
+                .map_err(CloseCommitError::Project)?;
+            register_close_intent_in_state(state, &encoded).map_err(CloseCommitError::Close)?;
+            let row = state
+                .close_intents
+                .get(encoded.close_id)
+                .cloned()
+                .ok_or(CloseStoreError::CorruptRecord)?;
+            let updated_row = advance_row_in_state(
+                state,
+                &row,
+                CloseCommitStatus::Collected,
+                CloseCommitStatus::StateCommitted,
+                encoded.fingerprint,
+                encoded.store_epoch,
+            )
             .map_err(CloseCommitError::Close)?;
-        let updated = advance_close_intent_in_transaction(
-            &transaction,
-            registration.close_id,
-            CloseCommitStatus::Collected,
-            CloseCommitStatus::StateCommitted,
-            registration.fingerprint,
-            registration.store_epoch,
-        )
-        .map_err(CloseCommitError::Close)?;
-        transaction.commit()?;
-        Ok(updated)
+            decode_close_intent(state, &updated_row).map_err(CloseCommitError::Close)
+        })
     }
 
-    /// 在项目关闭清理事务中删除视图状态、独占 Document、项目聚合并推进到 CleanupCommitted。
+    /// 删除视图状态、独占 Document、项目聚合并推进到 CleanupCommitted。
     pub(crate) fn cleanup_project_close(
         &mut self,
         current: &PersistedCloseIntent,
@@ -403,46 +445,50 @@ impl WorkspaceDatabase {
         if current.commit_status != CloseCommitStatus::PtyStopped {
             return Err(ProjectCleanupError::Close(CloseStoreError::CloseConflict));
         }
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        delete_project_view_states_in_transaction(&transaction, project_id, registry, archive_dir)
-            .map_err(ProjectCleanupError::ViewState)?;
-        delete_project_documents_in_transaction(&transaction, project_id)
-            .map_err(ProjectCleanupError::Project)?;
-        let deleted = transaction.execute(
-            "DELETE FROM projects WHERE project_id = ?1",
-            [project_id.to_string()],
-        )?;
-        if deleted > 1 {
-            return Err(ProjectCleanupError::Close(CloseStoreError::CloseConflict));
+        #[cfg(test)]
+        if super::workspace::test_faults::take_project_cleanup_failure() {
+            return Err(ProjectCleanupError::Database(DatabaseError::Io(
+                std::io::Error::other("injected project cleanup failure"),
+            )));
         }
-        if deleted == 0 {
-            // 目标记录已被普通快照删除：按已删除事实收敛，不能永久重试 0 行。
-            crate::audit::record(crate::audit::AuditEvent::new(
-                "close_cleanup_converge",
-                "project_cleanup",
-                crate::audit::AuditResult::Ok,
-            ));
-        }
-        let updated = advance_close_intent_in_transaction(
-            &transaction,
-            &current.close_id,
-            CloseCommitStatus::PtyStopped,
-            CloseCommitStatus::CleanupCommitted,
-            current.intent.fingerprint(),
-            &current.store_epoch,
-        )
-        .map_err(ProjectCleanupError::Close)?;
-        if updated.scope != current.scope {
-            return Err(ProjectCleanupError::Close(CloseStoreError::CloseConflict));
-        }
-        transaction.commit()?;
-        Ok(updated)
+        self.transact::<PersistedCloseIntent, ProjectCleanupError>(|state| {
+            delete_project_view_states_in_state(state, project_id, registry, archive_dir)?;
+            let snapshot = decode_snapshot(state.snapshot_json.as_deref())?;
+            if snapshot.registry().project(project_id).is_some() {
+                let (candidate, _) = snapshot
+                    .without_project(project_id)
+                    .map_err(|_| ProjectCleanupError::Close(CloseStoreError::CloseConflict))?;
+                let prepared = PreparedProjectSnapshot::new(&candidate)?;
+                state.snapshot_json = Some(prepared.json().to_owned());
+            } else {
+                crate::audit::record(crate::audit::AuditEvent::new(
+                    "close_cleanup_converge",
+                    "project_cleanup",
+                    crate::audit::AuditResult::Ok,
+                ));
+            }
+            let row = state
+                .close_intents
+                .get(&current.close_id)
+                .ok_or(CloseStoreError::UnknownCloseIntent)?
+                .clone();
+            let updated_row = advance_row_in_state(
+                state,
+                &row,
+                CloseCommitStatus::PtyStopped,
+                CloseCommitStatus::CleanupCommitted,
+                current.intent.fingerprint(),
+                &current.store_epoch,
+            )?;
+            let updated = decode_close_intent(state, &updated_row)?;
+            if updated.scope != current.scope {
+                return Err(ProjectCleanupError::Close(CloseStoreError::CloseConflict));
+            }
+            Ok(updated)
+        })
     }
 
-    /// 头与对象在同一 Immediate 事务读取，不混合并发提交世代。
+    /// 读取单条关闭意图，不混合并发提交世代。
     pub(crate) fn load_close_intent(
         &mut self,
         close_id: &str,
@@ -450,44 +496,20 @@ impl WorkspaceDatabase {
         if close_id.is_empty() {
             return Err(CloseStoreError::InvalidRegistration);
         }
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let loaded = load_close_intent_from(&transaction, close_id)?;
-        transaction.commit()?;
-        Ok(loaded)
+        load_close_intent_from(&self.state, close_id)
     }
 
     /// 按 close_id 与 object_key 确定性返回全部非 Completed 事实。
     pub(crate) fn unfinished_close_intents(
         &mut self,
     ) -> Result<Vec<PersistedCloseIntent>, CloseStoreError> {
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut statement =
-            transaction.prepare("SELECT close_id FROM close_intents ORDER BY close_id")?;
-        let ids = statement
-            .query_map([], |row| {
-                Ok(row
-                    .get::<_, String>(0)
-                    .map_err(|_| CloseStoreError::CorruptRecord))
-            })?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(statement);
         let mut unfinished = Vec::new();
-        for close_id in ids {
-            let intent = load_close_intent_from(&transaction, &close_id)?
-                .ok_or(CloseStoreError::CorruptRecord)?;
+        for row in self.state.close_intents.values() {
+            let intent = decode_close_intent(&self.state, row)?;
             if intent.commit_status != CloseCommitStatus::Completed {
                 unfinished.push(intent);
             }
         }
-        transaction.commit()?;
         Ok(unfinished)
     }
 
@@ -592,37 +614,22 @@ impl WorkspaceDatabase {
         current: &PersistedCloseIntent,
         project_id: ProjectId,
     ) -> Result<bool, CloseStoreError> {
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let exists: i64 = transaction.query_row(
-            "SELECT COUNT(*) FROM projects p \
-             JOIN project_layouts l ON l.project_id = p.project_id \
-             WHERE p.project_id = ?1",
-            [project_id.to_string()],
-            |row| row.get(0),
-        )?;
-        if exists != 1 {
-            transaction.commit()?;
+        let exists = decode_snapshot_parts(self.state.snapshot_json.as_deref())
+            .map(|(registry, _, _)| registry.project(project_id).is_some())
+            .unwrap_or(false);
+        if !exists {
             return Ok(false);
         }
-        transaction.execute(
-            "DELETE FROM close_objects WHERE close_id = ?1",
-            [&current.close_id],
-        )?;
-        let deleted = transaction.execute(
-            "DELETE FROM close_intents WHERE close_id = ?1",
-            [&current.close_id],
-        )?;
-        if deleted != 1 {
-            return Err(CloseStoreError::CloseConflict);
-        }
-        transaction.commit()?;
+        self.transact::<(), CloseStoreError>(|state| {
+            if state.close_intents.remove(&current.close_id).is_none() {
+                return Err(CloseStoreError::CloseConflict);
+            }
+            Ok(())
+        })?;
         Ok(true)
     }
 
-    /// 在同一 Immediate 事务核对身份、旧状态、指纹与当前世代后推进一步。
+    /// 核对身份、旧状态、指纹与当前世代后推进一步。
     pub(crate) fn advance_close_intent(
         &mut self,
         close_id: &str,
@@ -631,46 +638,66 @@ impl WorkspaceDatabase {
         expected_fingerprint: &[u8; 32],
         current_store_epoch: &str,
     ) -> Result<PersistedCloseIntent, CloseStoreError> {
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let updated = advance_close_intent_in_transaction(
-            &transaction,
-            close_id,
-            expected_status,
-            next,
-            expected_fingerprint,
-            current_store_epoch,
-        )?;
-        if matches!(updated.scope, CloseScope::Project { .. })
-            && expected_status == CloseCommitStatus::PtyStopped
+        if matches!(expected_status, CloseCommitStatus::PtyStopped)
             && next == CloseCommitStatus::CleanupCommitted
+            && self
+                .state
+                .close_intents
+                .get(close_id)
+                .is_some_and(|row| row.scope == "project")
         {
             // 项目 CleanupCommitted 必须由实际清理事务证明，不能只推进头状态。
             return Err(CloseStoreError::InvalidTransition);
         }
-        transaction.commit()?;
-        Ok(updated)
+        self.transact::<PersistedCloseIntent, CloseStoreError>(|state| {
+            let row = state
+                .close_intents
+                .get(close_id)
+                .cloned()
+                .ok_or(CloseStoreError::UnknownCloseIntent)?;
+            let updated_row = advance_row_in_state(
+                state,
+                &row,
+                expected_status,
+                next,
+                expected_fingerprint,
+                current_store_epoch,
+            )?;
+            decode_close_intent(state, &updated_row)
+        })
     }
 }
 
-/// 供项目快照与关闭状态未来共享同一写事务；本函数不自行提交。
-pub(super) fn advance_close_intent_in_transaction(
-    connection: &Connection,
-    close_id: &str,
+fn register_close_intent_in_state(
+    state: &mut WorkspaceState,
+    encoded: &EncodedRegistration<'_>,
+) -> Result<(), CloseStoreError> {
+    if !store_epoch_is_current(state, encoded.store_epoch).map_err(CloseStoreError::Database)? {
+        return Err(CloseStoreError::StoreEpochConflict);
+    }
+    if state.close_intents.contains_key(encoded.close_id) {
+        return Err(CloseStoreError::CloseIdConflict);
+    }
+    state
+        .close_intents
+        .insert(encoded.close_id.to_owned(), encoded.to_row());
+    Ok(())
+}
+
+fn advance_row_in_state(
+    state: &mut WorkspaceState,
+    row: &CloseIntentRow,
     expected_status: CloseCommitStatus,
     next: CloseCommitStatus,
     expected_fingerprint: &[u8; 32],
     current_store_epoch: &str,
-) -> Result<PersistedCloseIntent, CloseStoreError> {
-    if close_id.is_empty() || current_store_epoch.is_empty() {
+) -> Result<CloseIntentRow, CloseStoreError> {
+    if row.close_id.is_empty() || current_store_epoch.is_empty() {
         return Err(CloseStoreError::InvalidRegistration);
     }
-    let mut current =
-        load_close_intent_from(connection, close_id)?.ok_or(CloseStoreError::UnknownCloseIntent)?;
+    let current = decode_close_intent(state, row)?;
     if current.store_epoch != current_store_epoch
-        || !store_epoch_is_current(connection, current_store_epoch)?
+        || !store_epoch_is_current(state, current_store_epoch).map_err(CloseStoreError::Database)?
     {
         return Err(CloseStoreError::StoreEpochConflict);
     }
@@ -682,204 +709,89 @@ pub(super) fn advance_close_intent_in_transaction(
     if expected_status.successor() != Some(next) {
         return Err(CloseStoreError::InvalidTransition);
     }
-    let changed = connection.execute(
-        "UPDATE close_intents SET commit_status = ?2 \
-         WHERE close_id = ?1 AND commit_status = ?3 \
-         AND commit_fingerprint = ?4 AND store_epoch = ?5",
-        params![
-            close_id,
-            status_name(next),
-            status_name(expected_status),
-            expected_fingerprint.as_slice(),
-            current_store_epoch,
-        ],
-    )?;
-    if changed != 1 {
-        return Err(CloseStoreError::CloseConflict);
-    }
-    current.commit_status = next;
-    Ok(current)
-}
-
-struct EncodedRegistration<'a> {
-    close_id: &'a str,
-    store_epoch: &'a str,
-    fingerprint: &'a [u8; 32],
-    scope: &'static str,
-    project_id: Option<String>,
-    objects: Vec<EncodedCloseObject>,
-}
-
-struct EncodedCloseObject {
-    key: String,
-    generation: i64,
-    decision: &'static str,
-}
-
-impl<'a> EncodedRegistration<'a> {
-    fn new(registration: &'a PersistedCloseIntent) -> Result<Self, CloseStoreError> {
-        if registration.close_id.is_empty()
-            || registration.store_epoch.is_empty()
-            || registration.commit_status != CloseCommitStatus::Collected
-        {
-            return Err(CloseStoreError::InvalidRegistration);
-        }
-        if registration.requires_save() && !registration.save_completed {
-            return Err(CloseStoreError::InvalidRegistration);
-        }
-        let (scope, project_id) = encode_scope(&registration.scope);
-        let objects = registration
-            .intent
-            .objects()
-            .map(|object| {
-                Ok::<EncodedCloseObject, CloseStoreError>(EncodedCloseObject {
-                    key: encode_close_target(object.id),
-                    generation: i64::try_from(object.generation)
-                        .map_err(|_| CloseStoreError::InvalidRegistration)?,
-                    decision: decision_name(object.decision),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self {
-            close_id: &registration.close_id,
-            store_epoch: &registration.store_epoch,
-            fingerprint: registration.intent.fingerprint(),
-            scope,
-            project_id,
-            objects,
-        })
-    }
-}
-
-struct CloseHeadRow {
-    close_id: String,
-    scope: String,
-    project_id: Option<String>,
-    store_epoch: String,
-    fingerprint: Vec<u8>,
-    status: String,
-}
-
-struct CloseObjectRow {
-    key: String,
-    generation: i64,
-    decision: String,
+    let entry = state
+        .close_intents
+        .get_mut(&row.close_id)
+        .ok_or(CloseStoreError::UnknownCloseIntent)?;
+    entry.commit_status = status_name(next).to_owned();
+    Ok(entry.clone())
 }
 
 fn load_close_intent_from(
-    connection: &Connection,
+    state: &WorkspaceState,
     close_id: &str,
 ) -> Result<Option<PersistedCloseIntent>, CloseStoreError> {
-    let head = connection
-        .query_row(
-            "SELECT close_id, scope, project_id, store_epoch, commit_fingerprint, commit_status \
-             FROM close_intents WHERE close_id = ?1",
-            [close_id],
-            |row| Ok(decode_head(row)),
-        )
-        .optional()?
-        .transpose()?;
-    let Some(head) = head else {
-        return Ok(None);
-    };
-    if head.close_id.is_empty() || head.store_epoch.is_empty() {
+    state
+        .close_intents
+        .get(close_id)
+        .map(|row| decode_close_intent(state, row))
+        .transpose()
+}
+
+fn decode_close_intent(
+    state: &WorkspaceState,
+    row: &CloseIntentRow,
+) -> Result<PersistedCloseIntent, CloseStoreError> {
+    if row.close_id.is_empty() || row.store_epoch.is_empty() {
         return Err(CloseStoreError::CorruptRecord);
     }
-    let scope = decode_scope(&head.scope, head.project_id)?;
-    let commit_status = decode_status(&head.status)?;
-    let fingerprint: [u8; 32] = head
-        .fingerprint
+    let scope = decode_scope(&row.scope, row.project_id.clone())?;
+    let commit_status = decode_status(&row.commit_status)?;
+    let fingerprint: [u8; 32] = row
+        .commit_fingerprint
+        .as_slice()
         .try_into()
         .map_err(|_| CloseStoreError::CorruptRecord)?;
-
-    let mut statement = connection.prepare(
-        "SELECT object_key, object_generation, decision FROM close_objects \
-         WHERE close_id = ?1 ORDER BY object_key",
-    )?;
-    let rows = statement
-        .query_map([&head.close_id], |row| Ok(decode_object(row)))?
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .collect::<Result<Vec<_>, _>>()?;
-    drop(statement);
-    let objects = rows
-        .into_iter()
+    let objects = row
+        .objects
+        .values()
         .map(|object| {
             Ok(CloseObject {
                 id: decode_close_target(&object.key)?,
-                generation: u64::try_from(object.generation)
-                    .map_err(|_| CloseStoreError::CorruptRecord)?,
+                generation: object.generation,
                 decision: decode_decision(&object.decision)?,
             })
         })
         .collect::<Result<Vec<_>, CloseStoreError>>()?;
     let intent =
         CloseIntent::new(objects, fingerprint).map_err(|_| CloseStoreError::CorruptRecord)?;
-    validate_decoded_scope(connection, &scope, &intent)?;
+    validate_decoded_scope(state, &scope, &intent)?;
     let save_completed = intent
         .objects()
         .any(|object| object.decision == CloseDecision::Save);
-    Ok(Some(PersistedCloseIntent {
+    Ok(PersistedCloseIntent {
         save_completed,
-        close_id: head.close_id,
+        close_id: row.close_id.clone(),
         scope,
-        store_epoch: head.store_epoch,
+        store_epoch: row.store_epoch.clone(),
         intent,
         commit_status,
-    }))
+    })
 }
 
-/// 持久记录中的终端对象若仍在 terminals 表，必须属于声明的作用域项目；
-/// 已随项目清理删除的历史对象不反推归属，避免 Completed 记录被误判损坏。
+/// 持久记录中的终端对象若仍在快照中，必须属于声明的作用域项目。
 fn validate_decoded_scope(
-    connection: &Connection,
+    state: &WorkspaceState,
     scope: &CloseScope,
     intent: &CloseIntent<CloseTarget>,
 ) -> Result<(), CloseStoreError> {
     let (CloseScope::Panels { project_id } | CloseScope::Project { project_id }) = scope else {
         return Ok(());
     };
+    let (_, terminals, _) = decode_snapshot_parts(state.snapshot_json.as_deref())
+        .map_err(|_| CloseStoreError::CorruptRecord)?;
     let expected = project_id.to_string();
     for object in intent.objects() {
         let CloseTarget::Terminal(id) = object.id else {
             continue;
         };
-        let actual: Option<String> = connection
-            .query_row(
-                "SELECT project_id FROM terminals WHERE terminal_id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| CloseStoreError::CorruptRecord)?;
-        if actual.is_some_and(|actual| actual != expected) {
+        if let Some(record) = terminals.iter().find(|record| record.id() == id)
+            && record.project_id().to_string() != expected
+        {
             return Err(CloseStoreError::CorruptRecord);
         }
     }
     Ok(())
-}
-
-fn decode_head(row: &Row<'_>) -> Result<CloseHeadRow, CloseStoreError> {
-    Ok(CloseHeadRow {
-        close_id: required(row, 0)?,
-        scope: required(row, 1)?,
-        project_id: required(row, 2)?,
-        store_epoch: required(row, 3)?,
-        fingerprint: required(row, 4)?,
-        status: required(row, 5)?,
-    })
-}
-
-fn decode_object(row: &Row<'_>) -> Result<CloseObjectRow, CloseStoreError> {
-    Ok(CloseObjectRow {
-        key: required(row, 0)?,
-        generation: required(row, 1)?,
-        decision: required(row, 2)?,
-    })
-}
-
-fn required<T: FromSql>(row: &Row<'_>, index: usize) -> Result<T, CloseStoreError> {
-    row.get(index).map_err(|_| CloseStoreError::CorruptRecord)
 }
 
 fn encode_scope(scope: &CloseScope) -> (&'static str, Option<String>) {
@@ -986,7 +898,3 @@ fn decode_status(status: &str) -> Result<CloseCommitStatus, CloseStoreError> {
         _ => Err(CloseStoreError::CorruptRecord),
     }
 }
-
-#[cfg(test)]
-#[path = "close_tests.rs"]
-mod close_tests;

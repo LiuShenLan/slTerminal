@@ -41,28 +41,26 @@ fn start_writer(paths: &AppPaths) -> (WorkspaceWriter, WorkspaceWriterClient) {
 }
 
 fn block_sidebar_queue(
-    paths: &AppPaths,
+    _paths: &AppPaths,
     client: &WorkspaceWriterClient,
     queued: &SidebarState,
-) -> rusqlite::Connection {
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+) -> crate::persistence::workspace::test_faults::WriteBlock {
+    let block = crate::persistence::workspace::test_faults::WriteBlock::engage();
     client.save_sidebar_state(queued).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(600));
     for _ in 0..64 {
         client.save_sidebar_state(queued).unwrap();
     }
-    fault
+    block
 }
 
 fn block_view_state_queue(
-    paths: &AppPaths,
+    _paths: &AppPaths,
     client: &WorkspaceWriterClient,
     key: &ViewKey,
     state: impl Fn(f64) -> ViewState,
-) -> rusqlite::Connection {
-    let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    fault.execute_batch("BEGIN EXCLUSIVE").unwrap();
+) -> crate::persistence::workspace::test_faults::WriteBlock {
+    let block = crate::persistence::workspace::test_faults::WriteBlock::engage();
     client.save_view_state(key, &state(1.0)).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(600));
     for scroll in 2..66 {
@@ -70,7 +68,7 @@ fn block_view_state_queue(
             .save_view_state(key, &state(f64::from(scroll)))
             .unwrap();
     }
-    fault
+    block
 }
 
 fn persisted_nav(registry: &ViewStateRegistry) -> ViewState {
@@ -89,11 +87,8 @@ fn side_view_load_marks_corrupt_state_write_barrier() {
     let registry = workspace_view_state_registry();
     let persisted = persisted_nav(&registry);
     seed_view_state(&paths, &nav_key(), &persisted);
-    let connection = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-    connection
-        .execute("UPDATE view_states SET state_json = 'corrupt'", [])
-        .unwrap();
-    drop(connection);
+    let mut connection = WorkspaceDatabase::open(&paths).unwrap();
+    connection.test_corrupt_all_view_states("corrupt");
 
     let persistence = AppRootPersistence::load(&paths, None);
     assert_eq!(
@@ -126,7 +121,7 @@ fn sidebar_queue_full_edit_is_submitted_at_shutdown() {
     persistence.save_sidebar_state(&latest);
     assert_eq!(persistence.pending_final_sidebar, Some(latest.clone()));
 
-    fault.execute_batch("ROLLBACK").unwrap();
+    drop(fault);
     drop(persistence);
     writer.shutdown().unwrap();
     let store = WorkspaceDatabase::open(&paths).unwrap();
@@ -152,7 +147,7 @@ fn side_view_queue_full_close_is_submitted_at_shutdown() {
     view.checkpoint();
     drop(view);
 
-    fault.execute_batch("ROLLBACK").unwrap();
+    drop(fault);
     drop(persistence);
     writer.shutdown().unwrap();
     let store = WorkspaceDatabase::open(&paths).unwrap();

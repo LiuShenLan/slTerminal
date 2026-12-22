@@ -16,14 +16,7 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
-    let fault = workspace_sql(
-        paths.workspace_db_path(),
-        &format!(
-            "CREATE TRIGGER reject_project_cleanup BEFORE DELETE ON projects \
-             WHEN OLD.project_id = '{PROJECT_B}' \
-             BEGIN SELECT RAISE(ABORT, 'injected project cleanup failure'); END;"
-        ),
-    );
+    crate::persistence::workspace::test_faults::fail_next_project_cleanup();
 
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
@@ -56,9 +49,6 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
         "稍后处理对同一事实集合不得自动重开"
     );
 
-    fault
-        .execute_batch("DROP TRIGGER reject_project_cleanup")
-        .unwrap();
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }
 
@@ -88,11 +78,7 @@ fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mu
     let (root, mut window, _state, runtime) = load_persistent_root(cx, &paths);
     add_project(&root, &mut window, PROJECT_A, "D:/work/a");
     flush_when_ready(&runtime.client());
-    let fault = workspace_sql(
-        paths.workspace_db_path(),
-        "CREATE TRIGGER reject_close_insert BEFORE INSERT ON close_intents \
-             BEGIN SELECT RAISE(ABORT, 'injected commit failure'); END;",
-    );
+    crate::persistence::workspace::test_faults::fail_next_close_commit();
 
     let closed =
         window.update(|window, cx| root.update(cx, |root, cx| root.request_close(window, cx)));
@@ -125,9 +111,6 @@ fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mu
         "应用关闭失败必须提供强制退出"
     );
 
-    fault
-        .execute_batch("DROP TRIGGER reject_close_insert")
-        .unwrap();
     root_update(&mut window, &root, |root, window, cx| {
         root.retry_close_failure_target(
             super::super::close_failure::CloseFailureTarget::Application,

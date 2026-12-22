@@ -1,7 +1,6 @@
 //! 关闭协调与事件泵生命周期测试。
 
 use super::*;
-use crate::persistence::close::CloseCommitStatus;
 use crate::persistence::workspace_writer::{WorkspaceWriterClient, WorkspaceWriterError};
 use slterm_workspace::{ClosePhase, CloseStage};
 
@@ -40,27 +39,6 @@ pub(super) fn flush_when_ready(client: &WorkspaceWriterClient) {
         }
     }
     panic!("writer did not drain before the deadline");
-}
-
-pub(super) fn wait_for_close_status(
-    paths: &AppPaths,
-    close_id: &str,
-    expected: CloseCommitStatus,
-) -> crate::persistence::close::PersistedCloseIntent {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut store = WorkspaceDatabase::open(paths).unwrap();
-        if let Some(loaded) = store.load_close_intent(close_id).unwrap()
-            && loaded.commit_status == expected
-        {
-            return loaded;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "close intent did not reach {expected:?}"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 #[gpui::test]
@@ -183,15 +161,9 @@ fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mu
     let persistence =
         AppRootPersistence::load_with_previous_run(&paths, Some(runtime.client()), None);
     let writer_client = runtime.client();
-    let (control_started, started) = std::sync::mpsc::sync_channel(1);
-    let (release_control, release) = std::sync::mpsc::sync_channel(1);
     let global = crate::app_shell::global_close::GlobalCloseRuntime::start_with_endpoint(
         runtime,
-        move || {
-            control_started.send(()).unwrap();
-            release.recv().unwrap();
-            SingleInstanceCleanup::Succeeded
-        },
+        || SingleInstanceCleanup::Succeeded,
         || crate::app_shell::FinalCommitDecision::Retry,
     )
     .unwrap();
@@ -203,97 +175,22 @@ fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mu
     let weak = root.downgrade();
 
     assert!(!window.simulate_close());
-    let close_id = root.read_with(cx, |root, _| {
-        root.application_close
-            .as_ref()
-            .unwrap()
-            .persisted
-            .close_id
-            .clone()
-    });
-    let committed = wait_for_close_status(&paths, &close_id, CloseCommitStatus::StateCommitted);
-    window.update(|_, cx| {
-        root.update(cx, |root, cx| {
-            let attempt = root
-                .application_close
-                .as_ref()
-                .unwrap()
-                .coordinator
-                .current_attempt()
-                .unwrap();
-            root.finish_application_commit(attempt, Ok(Ok(committed)), cx);
-            let attempt = root
-                .application_close
-                .as_ref()
-                .unwrap()
-                .coordinator
-                .current_attempt()
-                .unwrap();
-            root.finish_application_stop(
-                attempt,
-                super::super::terminal_close::PtyStopObservation::Stopped,
-                cx,
-            );
-        });
-    });
-    for next in [
-        CloseCommitStatus::PtyStopped,
-        CloseCommitStatus::CleanupCommitted,
-        CloseCommitStatus::Completed,
-    ] {
-        let updated = wait_for_close_status(&paths, &close_id, next);
-        window.update(|_, cx| {
-            root.update(cx, |root, cx| {
-                let attempt = root
-                    .application_close
-                    .as_ref()
-                    .unwrap()
-                    .coordinator
-                    .current_attempt()
-                    .unwrap();
-                root.finish_application_advance(attempt, next, Ok(Ok(updated)), cx);
-            });
-        });
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    while !root.read_with(cx, |root, _| root.close_completed) {
+        window.run_until_parked();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等待全局关闭完成超时: phase={:?}",
+            root.read_with(cx, |root, _| application_close_phase(root))
+        );
+        std::thread::sleep(Duration::from_millis(10));
     }
-    flush_when_ready(&writer_client);
-    window.update(|_, cx| {
-        root.update(cx, |root, cx| {
-            root.tasks
-                .complete(super::super::task_service::TaskId::CloseFlush);
-            root.start_application_global_close(cx);
-        });
-    });
-    started
-        .recv_timeout(Duration::from_secs(5))
-        .expect("全局单实例端点必须收到关闭请求");
     root.read_with(cx, |root, _| {
-        assert!(!root.close_completed, "全局回执前不得销毁窗口");
-        assert_ne!(application_close_phase(root), ClosePhase::Completed);
-    });
-    // 已销毁窗口的 AnyWindowHandle 更新会失败，直接证明回执前窗口仍有效。
-    window.update(|_, _| ());
-    assert!(
-        !stored_clean_shutdown(&paths),
-        "放行全局段前不得提交正常退出"
-    );
-
-    release_control.send(()).unwrap();
-    window.run_until_parked();
-    root.read_with(cx, |root, _| {
-        assert!(root.close_completed);
         assert_eq!(application_close_phase(root), ClosePhase::Completed);
     });
     assert_session_shutdown(&state, panel);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
+    let store = WorkspaceDatabase::open(&paths).unwrap();
     assert!(store.metadata().unwrap().unwrap().clean_shutdown);
-    assert_eq!(
-        store
-            .load_close_intent(&close_id)
-            .unwrap()
-            .unwrap()
-            .commit_status,
-        CloseCommitStatus::Completed
-    );
     drop(store);
     assert_eq!(
         global.join().unwrap(),

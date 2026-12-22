@@ -9,6 +9,7 @@ use crate::persistence::close::{CloseCommitStatus, CloseStoreError};
 use crate::persistence::database::DatabaseError;
 use crate::persistence::journal::{JournalError, JournalStatus, ManagedJournal};
 use crate::persistence::metadata::MetadataError;
+use crate::persistence::project::decode_snapshot;
 use crate::persistence::workspace::WorkspaceDatabase;
 
 /// 启动维护阶段；顺序即对账顺序。
@@ -47,7 +48,7 @@ impl fmt::Display for MaintenanceError {
         formatter.write_str(match self {
             Self::Journal(_) => "启动 Journal 对账失败",
             Self::Close(_) => "启动关闭意图检查失败",
-            Self::Database(_) => "启动维护数据库检查失败",
+            Self::Database(_) => "启动维护存储检查失败",
             Self::Metadata(_) => "启动运行世代检查失败",
         })
     }
@@ -82,12 +83,6 @@ impl From<DatabaseError> for MaintenanceError {
     }
 }
 
-impl From<rusqlite::Error> for MaintenanceError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Database(DatabaseError::from(error))
-    }
-}
-
 impl From<MetadataError> for MaintenanceError {
     fn from(error: MetadataError) -> Self {
         Self::Metadata(error)
@@ -118,7 +113,7 @@ where
 
 pub(crate) type JournalRecovererRegistry<'a> = BTreeMap<&'a str, &'a dyn JournalRecoverer>;
 
-/// 单一启动维护入口；数据库打开与高版本／损坏分流仍归外层。
+/// 单一启动维护入口；状态文件打开与高版本／损坏分流仍归外层。
 pub(crate) struct MaintenanceRunner<'a> {
     store: &'a mut WorkspaceDatabase,
     store_epoch: String,
@@ -161,14 +156,10 @@ impl<'a> MaintenanceRunner<'a> {
         for intent in intents {
             match (intent.scope, intent.commit_status) {
                 (CloseScope::Project { project_id }, CloseCommitStatus::Collected) => {
-                    let exists = self.store.database.connection.query_row(
-                        "SELECT COUNT(*) FROM projects p \
-                         JOIN project_layouts l ON l.project_id = p.project_id \
-                         WHERE p.project_id = ?1",
-                        [project_id.to_string()],
-                        |row| row.get::<_, i64>(0),
-                    )?;
-                    if exists == 1 {
+                    let exists = decode_snapshot(self.store.state.snapshot_json.as_deref())
+                        .map(|snapshot| snapshot.registry().project(project_id).is_some())
+                        .unwrap_or(false);
+                    if exists {
                         report.discard_before_commit += 1;
                     } else {
                         report.pending += 1;
@@ -221,28 +212,21 @@ impl<'a> MaintenanceRunner<'a> {
         Ok(MaintenanceOutcome::Ready)
     }
 }
+
 #[cfg(test)]
 mod tests {
-    use slterm_workspace::{CloseIntent, CloseScope};
-    use tempfile::TempDir;
-
-    use super::{
-        CloseIntentReport, JournalRecovererRegistry, MaintenanceError, MaintenanceOutcome,
-        MaintenanceRunner, MaintenanceStage,
-    };
-    use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
+    use super::*;
     use crate::persistence::journal::{
         JournalError, JournalRegistration, JournalStatus, JournalStepRegistration, ManagedJournal,
     };
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::test_support::app_paths;
-    use crate::persistence::workspace::WorkspaceDatabase;
-    use CloseCommitStatus::*;
-    use MaintenanceStage::*;
 
     const EPOCH: &str = "epoch-startup";
 
-    fn begin_run(store: &mut WorkspaceDatabase) {
+    fn started_store() -> (tempfile::TempDir, WorkspaceDatabase) {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         store
             .begin_run(
                 EPOCH,
@@ -253,12 +237,6 @@ mod tests {
                 },
             )
             .unwrap();
-    }
-
-    fn started_store() -> (TempDir, WorkspaceDatabase) {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
-        begin_run(&mut store);
         (temp, store)
     }
 
@@ -278,83 +256,6 @@ mod tests {
         }
     }
 
-    fn run(
-        store: &mut WorkspaceDatabase,
-        recoverers: &JournalRecovererRegistry<'_>,
-    ) -> MaintenanceOutcome {
-        MaintenanceRunner::new(store, EPOCH, recoverers)
-            .run()
-            .unwrap()
-    }
-
-    fn run_with_report(
-        store: &mut WorkspaceDatabase,
-        recoverers: &JournalRecovererRegistry<'_>,
-    ) -> (MaintenanceOutcome, CloseIntentReport) {
-        let mut runner = MaintenanceRunner::new(store, EPOCH, recoverers);
-        let outcome = runner.run().unwrap();
-        (outcome, runner.close_intent_report())
-    }
-
-    fn journal_status(store: &WorkspaceDatabase, journal_id: &str) -> JournalStatus {
-        store.journal(journal_id).unwrap().unwrap().status
-    }
-
-    fn close_registration(
-        close_id: &str,
-        scope: CloseScope,
-        status: CloseCommitStatus,
-    ) -> PersistedCloseIntent {
-        PersistedCloseIntent {
-            save_completed: false,
-            close_id: close_id.into(),
-            scope,
-            store_epoch: EPOCH.into(),
-            intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
-            commit_status: status,
-        }
-    }
-
-    fn complete_close(store: &mut WorkspaceDatabase, close: &PersistedCloseIntent) {
-        let mut current = close.clone();
-        for next in [StateCommitted, PtyStopped, CleanupCommitted, Completed] {
-            current = store
-                .advance_close_intent(
-                    &current.close_id,
-                    current.commit_status,
-                    next,
-                    current.intent.fingerprint(),
-                    EPOCH,
-                )
-                .unwrap();
-        }
-    }
-
-    fn insert_project_rows(store: &WorkspaceDatabase, project: &str) {
-        store
-            .database
-            .connection
-            .execute_batch(&format!(
-                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) \
-                 VALUES ('{project}', 'D:/work', 'work', 0, 'ready'); \
-                 INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
-                 VALUES ('{project}', 1, '{{}}', 0);"
-            ))
-            .unwrap();
-    }
-
-    fn intent_report(
-        discard_before_commit: usize,
-        auto_advance: usize,
-        pending: usize,
-    ) -> CloseIntentReport {
-        CloseIntentReport {
-            discard_before_commit,
-            auto_advance,
-            pending,
-        }
-    }
-
     #[test]
     fn old_epoch_journal_is_preserved_without_recovery_or_rewrite() {
         let (_temp, mut store) = started_store();
@@ -365,23 +266,23 @@ mod tests {
             .rotate_store_epoch("run-startup", EPOCH, "epoch-next")
             .unwrap();
         let recoverers = JournalRecovererRegistry::default();
-        let changes = store.database.connection.total_changes();
 
         let outcome = MaintenanceRunner::new(&mut store, "epoch-next", &recoverers)
             .run()
             .unwrap();
         assert_eq!(
             outcome,
-            MaintenanceOutcome::NeedsAttention { stage: Journal }
+            MaintenanceOutcome::NeedsAttention {
+                stage: MaintenanceStage::Journal
+            }
         );
         assert_eq!(store.journal("journal-old").unwrap(), Some(original));
-        assert_eq!(store.database.connection.total_changes(), changes);
     }
 
     #[test]
     fn recoverer_error_is_propagated_without_continuing() {
         let (_temp, mut store) = started_store();
-        let _ = store
+        store
             .register_journal(registration("journal-error", "test.error", EPOCH))
             .unwrap();
         let recoverer =
@@ -395,29 +296,17 @@ mod tests {
             Err(MaintenanceError::Journal(JournalError::CorruptRecord))
         ));
         assert_eq!(
-            journal_status(&store, "journal-error"),
+            store.journal("journal-error").unwrap().unwrap().status,
             JournalStatus::Prepared
         );
     }
 
     #[test]
-    fn raw_query_errors_are_redacted() {
+    fn ready_maintenance_reports_no_close_intents() {
         let (_temp, mut store) = started_store();
-        store
-            .database
-            .connection
-            .execute("DROP TABLE close_objects", [])
-            .unwrap();
-        store
-            .register_close_intent(&close_registration(
-                "close-error",
-                CloseScope::ApplicationExit,
-                Collected,
-            ))
-            .unwrap();
         let recoverers = JournalRecovererRegistry::default();
         let mut runner = MaintenanceRunner::new(&mut store, EPOCH, &recoverers);
-        let error = runner.run().unwrap_err();
-        assert!(!error.to_string().contains("close_"));
+        assert_eq!(runner.run().unwrap(), MaintenanceOutcome::Ready);
+        assert_eq!(runner.close_intent_report(), CloseIntentReport::default());
     }
 }

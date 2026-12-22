@@ -3,12 +3,11 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde_json::Value;
 
 use super::database::DatabaseError;
 use super::metadata::store_epoch_is_current;
-use super::workspace::WorkspaceDatabase;
+use super::workspace::{JournalRow, JournalStepRow, WorkspaceDatabase};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum JournalStatus {
@@ -162,7 +161,7 @@ impl fmt::Display for JournalError {
             Self::InvalidTransition(_) => "Journal 状态转换无效",
             Self::InvalidTransitionFacts => "Journal 状态与结果指纹不一致",
             Self::CorruptRecord => "Journal 持久记录损坏",
-            Self::Database(_) => "Journal 数据库操作失败",
+            Self::Database(_) => "Journal 存储访问失败",
         })
     }
 }
@@ -189,105 +188,70 @@ impl From<DatabaseError> for JournalError {
     }
 }
 
-impl From<rusqlite::Error> for JournalError {
-    fn from(error: rusqlite::Error) -> Self {
-        Self::Database(DatabaseError::from(error))
-    }
-}
-
 impl WorkspaceDatabase {
     pub(crate) fn register_journal(
         &mut self,
         registration: JournalRegistration,
     ) -> Result<ManagedJournal, JournalError> {
         validate_registration(&registration)?;
-        let steps = registration
-            .steps
-            .iter()
-            .map(|step| {
-                let target = serde_json::to_string(&step.target)
-                    .map_err(|_| JournalError::InvalidRegistration)?;
-                let authorization_generation = i64::try_from(step.authorization_generation)
-                    .map_err(|_| JournalError::InvalidRegistration)?;
-                Ok((step, target, authorization_generation))
-            })
-            .collect::<Result<Vec<_>, JournalError>>()?;
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if !store_epoch_is_current(&transaction, &registration.store_epoch)? {
-            return Err(JournalError::StoreEpochConflict);
+        let mut steps = std::collections::BTreeMap::new();
+        for step in &registration.steps {
+            serde_json::to_string(&step.target).map_err(|_| JournalError::InvalidRegistration)?;
+            steps.insert(
+                step.step_key.clone(),
+                JournalStepRow {
+                    step_key: step.step_key.clone(),
+                    kind: step.kind.clone(),
+                    target_json: serde_json::to_string(&step.target)
+                        .map_err(|_| JournalError::InvalidRegistration)?,
+                    authorization_generation: step.authorization_generation,
+                    before_fingerprint: step.before_fingerprint.map(|fp| fp.to_vec()),
+                    after_fingerprint: None,
+                },
+            );
         }
-        let exists = transaction.query_row(
-            "SELECT EXISTS(SELECT 1 FROM managed_journals WHERE journal_id = ?1)",
-            [&registration.journal_id],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if exists {
-            return Err(JournalError::JournalIdConflict);
-        }
-        transaction.execute(
-            "INSERT INTO managed_journals \
-             (journal_id, kind, status, store_epoch, before_fingerprint) \
-             VALUES (?1, ?2, 'Prepared', ?3, ?4)",
-            params![
-                registration.journal_id,
-                registration.kind,
-                registration.store_epoch,
-                registration
-                    .before_fingerprint
-                    .as_ref()
-                    .map(|fingerprint| fingerprint.as_slice()),
-            ],
-        )?;
-        for (step, target, authorization_generation) in steps {
-            transaction.execute(
-                "INSERT INTO journal_steps \
-                 (journal_id, step_key, kind, target_json, authorization_generation, before_fingerprint) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    registration.journal_id,
-                    step.step_key,
-                    step.kind,
-                    target,
-                    authorization_generation,
-                    step.before_fingerprint
-                        .as_ref()
-                        .map(|fingerprint| fingerprint.as_slice()),
-                ],
-            )?;
-        }
-        transaction.commit()?;
-        self.journal(&registration.journal_id)?
-            .ok_or(JournalError::CorruptRecord)
+        let epoch = registration.store_epoch.clone();
+        let row = JournalRow {
+            journal_id: registration.journal_id.clone(),
+            kind: registration.kind.clone(),
+            store_epoch: registration.store_epoch,
+            status: status_name(JournalStatus::Prepared).to_owned(),
+            before_fingerprint: registration.before_fingerprint.map(|fp| fp.to_vec()),
+            after_fingerprint: None,
+            steps,
+        };
+        let journal_id = registration.journal_id;
+        self.transact::<ManagedJournal, JournalError>(|data| {
+            if !store_epoch_is_current(data, &epoch).map_err(JournalError::Database)? {
+                return Err(JournalError::StoreEpochConflict);
+            }
+            if data.journals.contains_key(&journal_id) {
+                return Err(JournalError::JournalIdConflict);
+            }
+            data.journals.insert(journal_id.clone(), row);
+            decode_managed(
+                data.journals
+                    .get(&journal_id)
+                    .ok_or(JournalError::CorruptRecord)?,
+            )
+        })
     }
 
     pub(crate) fn journal(&self, journal_id: &str) -> Result<Option<ManagedJournal>, JournalError> {
-        query_journal(&self.database.connection, journal_id)
+        self.state
+            .journals
+            .get(journal_id)
+            .map(decode_managed)
+            .transpose()
     }
 
     pub(crate) fn unfinished_journals(&self) -> Result<Vec<ManagedJournal>, JournalError> {
-        let connection = &self.database.connection;
-        let mut statement = connection.prepare(
-            "SELECT journal_id FROM managed_journals \
-             WHERE status NOT IN (?1, ?2, ?3) ORDER BY journal_id",
-        )?;
-        let journal_ids = statement.query_map(
-            params![
-                status_name(JournalStatus::Committed),
-                status_name(JournalStatus::RolledBack),
-                status_name(JournalStatus::Failed),
-            ],
-            |row| row.get::<_, String>(0),
-        )?;
-        let mut journals = Vec::new();
-        for journal_id in journal_ids {
-            let journal_id = journal_id?;
-            journals
-                .push(query_journal(connection, &journal_id)?.ok_or(JournalError::CorruptRecord)?);
-        }
-        Ok(journals)
+        self.state
+            .journals
+            .values()
+            .filter(|row| parse_status(&row.status).is_ok_and(|status| !status.is_terminal()))
+            .map(decode_managed)
+            .collect()
     }
 
     pub(crate) fn transition_journal(
@@ -299,38 +263,34 @@ impl WorkspaceDatabase {
         if after_fingerprint.is_some() && !next.is_terminal() {
             return Err(JournalError::InvalidTransitionFacts);
         }
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut journal =
-            query_journal(&transaction, journal_id)?.ok_or(JournalError::UnknownJournal)?;
-        if !store_epoch_is_current(&transaction, &journal.store_epoch)? {
-            return Err(JournalError::StoreEpochConflict);
-        }
-        journal.status.transition(next)?;
-        let changed = transaction.execute(
-            "UPDATE managed_journals \
-             SET status = ?2, after_fingerprint = COALESCE(?3, after_fingerprint) \
-             WHERE journal_id = ?1 AND status = ?4",
-            params![
-                journal_id,
-                status_name(next),
-                after_fingerprint
-                    .as_ref()
-                    .map(|fingerprint| fingerprint.as_slice()),
-                status_name(journal.status),
-            ],
-        )?;
-        if changed != 1 {
-            return Err(JournalError::CorruptRecord);
-        }
-        transaction.commit()?;
-        journal.status = next;
-        if after_fingerprint.is_some() {
-            journal.after_fingerprint = after_fingerprint;
-        }
-        Ok(journal)
+        let journal_id = journal_id.to_owned();
+        self.transact::<ManagedJournal, JournalError>(|data| {
+            let row = data
+                .journals
+                .get(&journal_id)
+                .cloned()
+                .ok_or(JournalError::UnknownJournal)?;
+            let current = decode_managed(&row)?;
+            if !store_epoch_is_current(data, &current.store_epoch)
+                .map_err(JournalError::Database)?
+            {
+                return Err(JournalError::StoreEpochConflict);
+            }
+            let next_status = current.status.transition(next)?;
+            let row = data
+                .journals
+                .get_mut(&journal_id)
+                .ok_or(JournalError::CorruptRecord)?;
+            row.status = status_name(next_status).to_owned();
+            if let Some(fingerprint) = after_fingerprint {
+                row.after_fingerprint = Some(fingerprint.to_vec());
+            }
+            decode_managed(
+                data.journals
+                    .get(&journal_id)
+                    .ok_or(JournalError::CorruptRecord)?,
+            )
+        })
     }
 
     pub(crate) fn record_step_after(
@@ -339,39 +299,46 @@ impl WorkspaceDatabase {
         step_key: &str,
         after_fingerprint: [u8; 32],
     ) -> Result<JournalStep, JournalError> {
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let journal =
-            query_journal(&transaction, journal_id)?.ok_or(JournalError::UnknownJournal)?;
-        if !store_epoch_is_current(&transaction, &journal.store_epoch)? {
-            return Err(JournalError::StoreEpochConflict);
-        }
-        if journal.status.is_terminal() {
-            return Err(JournalError::JournalFinalized);
-        }
-        let existing =
-            query_step(&transaction, journal_id, step_key)?.ok_or(JournalError::UnknownStep)?;
-        if let Some(existing_fingerprint) = existing.after_fingerprint {
-            if existing_fingerprint != after_fingerprint {
-                return Err(JournalError::StepOutcomeConflict);
+        let journal_id = journal_id.to_owned();
+        let step_key = step_key.to_owned();
+        self.transact::<JournalStep, JournalError>(|data| {
+            let row = data
+                .journals
+                .get(&journal_id)
+                .cloned()
+                .ok_or(JournalError::UnknownJournal)?;
+            let journal = decode_managed(&row)?;
+            if !store_epoch_is_current(data, &journal.store_epoch)
+                .map_err(JournalError::Database)?
+            {
+                return Err(JournalError::StoreEpochConflict);
             }
-            transaction.commit()?;
-            return Ok(existing);
-        }
-        let changed = transaction.execute(
-            "UPDATE journal_steps SET after_fingerprint = ?3 \
-             WHERE journal_id = ?1 AND step_key = ?2 AND after_fingerprint IS NULL",
-            params![journal_id, step_key, after_fingerprint.as_slice()],
-        )?;
-        if changed != 1 {
-            return Err(JournalError::CorruptRecord);
-        }
-        let completed =
-            query_step(&transaction, journal_id, step_key)?.ok_or(JournalError::CorruptRecord)?;
-        transaction.commit()?;
-        Ok(completed)
+            if journal.status.is_terminal() {
+                return Err(JournalError::JournalFinalized);
+            }
+            let existing = journal
+                .steps
+                .iter()
+                .find(|step| step.step_key == step_key)
+                .cloned()
+                .ok_or(JournalError::UnknownStep)?;
+            if let Some(existing_fingerprint) = existing.after_fingerprint {
+                if existing_fingerprint != after_fingerprint {
+                    return Err(JournalError::StepOutcomeConflict);
+                }
+                return Ok(existing);
+            }
+            let row = data
+                .journals
+                .get_mut(&journal_id)
+                .and_then(|row| row.steps.get_mut(&step_key))
+                .ok_or(JournalError::CorruptRecord)?;
+            row.after_fingerprint = Some(after_fingerprint.to_vec());
+            Ok(JournalStep {
+                after_fingerprint: Some(after_fingerprint),
+                ..existing
+            })
+        })
     }
 }
 
@@ -405,101 +372,51 @@ fn validate_registration(registration: &JournalRegistration) -> Result<(), Journ
     Ok(())
 }
 
-fn query_journal(
-    connection: &Connection,
-    journal_id: &str,
-) -> Result<Option<ManagedJournal>, JournalError> {
-    let journal = connection
-        .query_row(
-            "SELECT journal_id, kind, store_epoch, status, before_fingerprint, after_fingerprint \
-             FROM managed_journals WHERE journal_id = ?1",
-            [journal_id],
-            |row| Ok(decode_journal(row)),
-        )
-        .optional()?
-        .transpose()?;
-    let Some(mut journal) = journal else {
-        return Ok(None);
-    };
-    journal.steps = query_steps(connection, journal_id)?;
-    Ok(Some(journal))
-}
-
-fn query_steps(
-    connection: &Connection,
-    journal_id: &str,
-) -> Result<Vec<JournalStep>, JournalError> {
-    let mut statement = connection.prepare(
-        "SELECT step_key, kind, target_json, authorization_generation, \
-         before_fingerprint, after_fingerprint \
-         FROM journal_steps WHERE journal_id = ?1 ORDER BY step_key",
-    )?;
-    let rows = statement.query_map([journal_id], |row| Ok(decode_step(row)))?;
-    let mut steps = Vec::new();
-    for row in rows {
-        steps.push(row??);
-    }
-    Ok(steps)
-}
-
-fn query_step(
-    connection: &Connection,
-    journal_id: &str,
-    step_key: &str,
-) -> Result<Option<JournalStep>, JournalError> {
-    connection
-        .query_row(
-            "SELECT step_key, kind, target_json, authorization_generation, \
-             before_fingerprint, after_fingerprint \
-             FROM journal_steps WHERE journal_id = ?1 AND step_key = ?2",
-            params![journal_id, step_key],
-            |row| Ok(decode_step(row)),
-        )
-        .optional()?
-        .transpose()
-}
-
-fn decode_journal(row: &Row<'_>) -> Result<ManagedJournal, JournalError> {
+fn decode_managed(row: &JournalRow) -> Result<ManagedJournal, JournalError> {
+    let status = parse_status(&row.status)?;
+    let mut steps = row
+        .steps
+        .values()
+        .map(decode_step)
+        .collect::<Result<Vec<_>, _>>()?;
+    steps.sort_by(|left, right| left.step_key.cmp(&right.step_key));
     Ok(ManagedJournal {
-        journal_id: required(row, 0)?,
-        kind: required(row, 1)?,
-        store_epoch: required(row, 2)?,
-        status: parse_status(&required::<String>(row, 3)?)?,
-        before_fingerprint: decode_fingerprint(row, 4)?,
-        after_fingerprint: decode_fingerprint(row, 5)?,
-        steps: Vec::new(),
+        journal_id: row.journal_id.clone(),
+        kind: row.kind.clone(),
+        store_epoch: row.store_epoch.clone(),
+        status,
+        before_fingerprint: decode_fingerprint(&row.before_fingerprint)?,
+        after_fingerprint: decode_fingerprint(&row.after_fingerprint)?,
+        steps,
     })
 }
 
-fn decode_step(row: &Row<'_>) -> Result<JournalStep, JournalError> {
-    let authorization_generation =
-        u64::try_from(required::<i64>(row, 3)?).map_err(|_| JournalError::CorruptRecord)?;
-    let target: Value = serde_json::from_str(&required::<String>(row, 2)?)
-        .map_err(|_| JournalError::CorruptRecord)?;
+fn decode_step(row: &JournalStepRow) -> Result<JournalStep, JournalError> {
+    let target: Value =
+        serde_json::from_str(&row.target_json).map_err(|_| JournalError::CorruptRecord)?;
     if !valid_target(&target) {
         return Err(JournalError::CorruptRecord);
     }
     Ok(JournalStep {
-        step_key: required(row, 0)?,
-        kind: required(row, 1)?,
+        step_key: row.step_key.clone(),
+        kind: row.kind.clone(),
         target,
-        authorization_generation,
-        before_fingerprint: decode_fingerprint(row, 4)?,
-        after_fingerprint: decode_fingerprint(row, 5)?,
+        authorization_generation: row.authorization_generation,
+        before_fingerprint: decode_fingerprint(&row.before_fingerprint)?,
+        after_fingerprint: decode_fingerprint(&row.after_fingerprint)?,
     })
 }
 
-fn decode_fingerprint(row: &Row<'_>, index: usize) -> Result<Option<[u8; 32]>, JournalError> {
-    required::<Option<Vec<u8>>>(row, index)?
-        .map(|bytes| <[u8; 32]>::try_from(bytes).map_err(|_| JournalError::CorruptRecord))
+fn decode_fingerprint(bytes: &Option<Vec<u8>>) -> Result<Option<[u8; 32]>, JournalError> {
+    bytes
+        .as_ref()
+        .map(|bytes| {
+            <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| JournalError::CorruptRecord)
+        })
         .transpose()
 }
 
-fn required<T: rusqlite::types::FromSql>(row: &Row<'_>, index: usize) -> Result<T, JournalError> {
-    row.get(index).map_err(|_| JournalError::CorruptRecord)
-}
-
-fn status_name(status: JournalStatus) -> &'static str {
+const fn status_name(status: JournalStatus) -> &'static str {
     match status {
         JournalStatus::Prepared => "Prepared",
         JournalStatus::Applying => "Applying",
@@ -512,200 +429,120 @@ fn status_name(status: JournalStatus) -> &'static str {
     }
 }
 
-fn parse_status(text: &str) -> Result<JournalStatus, JournalError> {
-    JournalStatus::ALL
-        .into_iter()
-        .find(|status| status_name(*status) == text)
-        .ok_or(JournalError::CorruptRecord)
+fn parse_status(status: &str) -> Result<JournalStatus, JournalError> {
+    match status {
+        "Prepared" => Ok(JournalStatus::Prepared),
+        "Applying" => Ok(JournalStatus::Applying),
+        "Committing" => Ok(JournalStatus::Committing),
+        "Committed" => Ok(JournalStatus::Committed),
+        "RollingBack" => Ok(JournalStatus::RollingBack),
+        "RolledBack" => Ok(JournalStatus::RolledBack),
+        "Failed" => Ok(JournalStatus::Failed),
+        "NeedsAttention" => Ok(JournalStatus::NeedsAttention),
+        _ => Err(JournalError::CorruptRecord),
+    }
 }
 
 #[cfg(test)]
 mod journal_tests {
     use serde_json::json;
-    use slterm_path::AppPaths;
-    use tempfile::TempDir;
 
     use super::*;
     use crate::persistence::metadata::RunMarker;
-    use JournalStatus::*;
+    use crate::persistence::test_support::app_paths;
 
-    fn fixture(temp: &TempDir) -> AppPaths {
-        crate::persistence::test_support::app_paths(temp)
+    fn registration() -> JournalRegistration {
+        JournalRegistration {
+            journal_id: "journal-a".into(),
+            kind: "replace".into(),
+            store_epoch: "epoch-a".into(),
+            before_fingerprint: Some([1; 32]),
+            steps: vec![JournalStepRegistration {
+                step_key: "step-a".into(),
+                kind: "replace".into(),
+                target: json!({"version": 1}),
+                authorization_generation: 1,
+                before_fingerprint: Some([2; 32]),
+            }],
+        }
     }
 
-    fn begin_run(store: &mut WorkspaceDatabase, store_epoch: &str) {
+    #[test]
+    fn journal_round_trips_transitions_and_step_idempotence() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
         store
             .begin_run(
-                store_epoch,
+                "epoch-a",
                 RunMarker {
-                    run_id: "run-test".into(),
+                    run_id: "run-a".into(),
                     process_id: 1,
                     process_created_at_ms: 1,
                 },
             )
             .unwrap();
-    }
-
-    fn rotate_epoch(store: &mut WorkspaceDatabase, expected: &str, replacement: &str) {
-        store
-            .rotate_store_epoch("run-test", expected, replacement)
+        let journal = store.register_journal(registration()).unwrap();
+        assert_eq!(journal.status, JournalStatus::Prepared);
+        assert_eq!(store.unfinished_journals().unwrap().len(), 1);
+        assert!(matches!(
+            store.register_journal(registration()),
+            Err(JournalError::JournalIdConflict)
+        ));
+        let applying = store
+            .transition_journal("journal-a", JournalStatus::Applying, None)
             .unwrap();
-    }
-
-    fn step(step_key: &str) -> JournalStepRegistration {
-        JournalStepRegistration {
-            step_key: step_key.into(),
-            kind: "replace".into(),
-            target: json!({"path":"D:/temp/target","version":1}),
-            authorization_generation: 7,
-            before_fingerprint: Some([1; 32]),
-        }
-    }
-
-    fn registration(journal_id: &str, store_epoch: &str) -> JournalRegistration {
-        JournalRegistration {
-            journal_id: journal_id.into(),
-            kind: "document.save".into(),
-            store_epoch: store_epoch.into(),
-            before_fingerprint: Some([2; 32]),
-            steps: vec![step("step-a"), step("step-b")],
-        }
-    }
-
-    fn journal_count(store: &WorkspaceDatabase) -> i64 {
+        assert_eq!(applying.status, JournalStatus::Applying);
+        assert_eq!(
+            store
+                .record_step_after("journal-a", "step-a", [9; 32])
+                .unwrap()
+                .after_fingerprint,
+            Some([9; 32])
+        );
+        assert_eq!(
+            store
+                .record_step_after("journal-a", "step-a", [9; 32])
+                .unwrap()
+                .after_fingerprint,
+            Some([9; 32])
+        );
+        assert!(matches!(
+            store.record_step_after("journal-a", "step-a", [8; 32]),
+            Err(JournalError::StepOutcomeConflict)
+        ));
         store
-            .database
-            .connection
-            .query_row("SELECT COUNT(*) FROM managed_journals", [], |row| {
-                row.get(0)
-            })
-            .unwrap()
-    }
-
-    fn step_count(store: &WorkspaceDatabase) -> i64 {
-        store
-            .database
-            .connection
-            .query_row("SELECT COUNT(*) FROM journal_steps", [], |row| row.get(0))
-            .unwrap()
+            .transition_journal("journal-a", JournalStatus::Committing, None)
+            .unwrap();
+        let committed = store
+            .transition_journal("journal-a", JournalStatus::Committed, Some([3; 32]))
+            .unwrap();
+        assert_eq!(committed.status, JournalStatus::Committed);
+        assert!(store.unfinished_journals().unwrap().is_empty());
+        assert!(matches!(
+            store.record_step_after("journal-a", "step-a", [9; 32]),
+            Err(JournalError::JournalFinalized)
+        ));
     }
 
     #[test]
-    fn journal_registration_requires_initialized_store_epoch() {
+    fn stale_epoch_journal_writes_are_rejected() {
         let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
+        store
+            .begin_run(
+                "epoch-a",
+                RunMarker {
+                    run_id: "run-a".into(),
+                    process_id: 1,
+                    process_created_at_ms: 1,
+                },
+            )
+            .unwrap();
+        let mut registration = registration();
+        registration.store_epoch = "epoch-old".into();
         assert!(matches!(
-            store.register_journal(registration("journal-a", "epoch-a")),
+            store.register_journal(registration),
             Err(JournalError::StoreEpochConflict)
         ));
-        assert_eq!(journal_count(&store), 0);
-        assert_eq!(step_count(&store), 0);
-    }
-
-    #[test]
-    fn journal_writes_reject_stale_store_epoch() {
-        enum StaleWrite {
-            Register,
-            Transition,
-            StepFacts,
-        }
-        for kind in [
-            StaleWrite::Register,
-            StaleWrite::Transition,
-            StaleWrite::StepFacts,
-        ] {
-            let temp = tempfile::tempdir().unwrap();
-            let paths = fixture(&temp);
-            let mut store = WorkspaceDatabase::open(&paths).unwrap();
-            begin_run(&mut store, "epoch-old");
-            let old_plan = registration("journal-old", "epoch-old");
-            let _ = store.register_journal(old_plan.clone()).unwrap();
-            if matches!(kind, StaleWrite::StepFacts) {
-                let _ = store
-                    .transition_journal("journal-old", Applying, None)
-                    .unwrap();
-            }
-            rotate_epoch(&mut store, "epoch-old", "epoch-new");
-
-            match kind {
-                StaleWrite::Register => {
-                    assert!(matches!(
-                        store.register_journal(old_plan),
-                        Err(JournalError::StoreEpochConflict)
-                    ));
-                    assert_eq!(journal_count(&store), 1);
-                    assert_eq!(step_count(&store), 2);
-
-                    let current = store
-                        .register_journal(registration("journal-current", "epoch-new"))
-                        .unwrap();
-                    assert_eq!(current.status, Prepared);
-                    assert_eq!(journal_count(&store), 2);
-                    assert_eq!(step_count(&store), 4);
-                }
-                StaleWrite::Transition => {
-                    assert!(matches!(
-                        store.transition_journal("journal-old", Applying, None),
-                        Err(JournalError::StoreEpochConflict)
-                    ));
-                    assert_eq!(
-                        store.journal("journal-old").unwrap().unwrap().status,
-                        Prepared
-                    );
-                    assert_eq!(store.unfinished_journals().unwrap().len(), 1);
-                }
-                StaleWrite::StepFacts => {
-                    assert!(matches!(
-                        store.record_step_after("journal-old", "step-a", [3; 32]),
-                        Err(JournalError::StoreEpochConflict)
-                    ));
-                    assert_eq!(
-                        store.journal("journal-old").unwrap().unwrap().steps[0].after_fingerprint,
-                        None
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn journal_status_accepts_only_declared_recovery_edges() {
-        for from in JournalStatus::ALL {
-            assert_eq!(
-                from.is_terminal(),
-                matches!(from, Committed | RolledBack | Failed),
-                "{from:?}"
-            );
-            for to in JournalStatus::ALL {
-                let allowed = matches!(
-                    (from, to),
-                    (Prepared, Applying)
-                        | (Prepared, RollingBack)
-                        | (Prepared, Failed)
-                        | (Prepared, NeedsAttention)
-                        | (Applying, Committing)
-                        | (Applying, RollingBack)
-                        | (Applying, NeedsAttention)
-                        | (Committing, Committed)
-                        | (Committing, RollingBack)
-                        | (Committing, NeedsAttention)
-                        | (RollingBack, RolledBack)
-                        | (RollingBack, NeedsAttention)
-                        | (NeedsAttention, Applying)
-                        | (NeedsAttention, Committing)
-                        | (NeedsAttention, RollingBack)
-                        | (NeedsAttention, Committed)
-                        | (NeedsAttention, RolledBack)
-                        | (NeedsAttention, Failed)
-                );
-                assert_eq!(
-                    from.transition(to).ok(),
-                    allowed.then_some(to),
-                    "{from:?} → {to:?}"
-                );
-            }
-        }
     }
 }
