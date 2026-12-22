@@ -14,7 +14,6 @@ use slterm_path::{AppPaths, AppPathsError};
 
 /// 用户主目录。Windows 优先 `USERPROFILE`,回退 `HOME`;空串视为
 /// 未设置(登录管理器实踩过)。
-#[allow(dead_code)] // 消费点 = 初始 cwd 回退(显式目录无效时落 home)。
 pub fn home_dir() -> Option<PathBuf> {
     home_dir_from(|name| std::env::var_os(name))
 }
@@ -177,23 +176,28 @@ pub(crate) fn data_roots_are_overridden() -> bool {
     resolution().data_roots_are_overridden()
 }
 
-fn known_local_app_data() -> Result<PathBuf, PathResolutionError> {
+/// 解析 Windows Known Folder 路径（UTF-16 无损）；释放 COM 任务内存。
+pub(super) fn known_folder_path(id: &windows::core::GUID) -> Result<PathBuf, windows::core::Error> {
     use std::os::windows::ffi::OsStringExt;
 
     use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_LocalAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 
     // SAFETY: 在释放 COM 分配前复制完整 UTF-16 路径。
     unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_DEFAULT, None).map_err(
-            |error| PathResolutionError::LocalAppData {
-                message: error.to_string(),
-            },
-        )?;
+        let path = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
         let directory = OsString::from_wide(path.as_wide());
         CoTaskMemFree(Some(path.0.cast()));
         Ok(PathBuf::from(directory))
     }
+}
+
+fn known_local_app_data() -> Result<PathBuf, PathResolutionError> {
+    use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
+
+    known_folder_path(&FOLDERID_LocalAppData).map_err(|error| PathResolutionError::LocalAppData {
+        message: error.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -201,15 +205,29 @@ mod dirs_tests {
     use super::*;
 
     #[test]
-    fn home_dir_rejects_empty_env() {
-        // 空字符串环境变量当作未设置;这里只验证过滤器本身——直接改进程环境
-        // 会污染其他并发测试。
-        let empty = PathBuf::from("");
-        assert!(
-            Some(empty)
-                .filter(|p: &PathBuf| !p.as_os_str().is_empty())
-                .is_none()
-        );
+    fn home_dir_prefers_userprofile_and_ignores_empty_values() {
+        // 注入检索函数,避免污染并发测试进程环境。
+        let empty = |name: &str| (name == "USERPROFILE").then(|| OsString::from(""));
+        assert_eq!(home_dir_from(empty), None);
+
+        let both = |name: &str| match name {
+            "USERPROFILE" => Some(OsString::from("C:/first")),
+            "HOME" => Some(OsString::from("C:/home")),
+            _ => None,
+        };
+        assert_eq!(home_dir_from(both), Some(PathBuf::from("C:/first")));
+
+        let home_only = |name: &str| (name == "HOME").then(|| OsString::from("C:/home"));
+        assert_eq!(home_dir_from(home_only), Some(PathBuf::from("C:/home")));
+    }
+
+    #[test]
+    fn known_folder_path_resolves_an_existing_absolute_directory() {
+        use windows::Win32::UI::Shell::FOLDERID_LocalAppData;
+
+        let path = known_folder_path(&FOLDERID_LocalAppData).expect("Known Folder 必须可解析");
+        assert!(path.is_absolute());
+        assert!(path.is_dir());
     }
 }
 

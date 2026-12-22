@@ -9,16 +9,9 @@
 ///
 /// 平台调用只在本模块；业务层消费布尔结果。
 pub(crate) fn primary_button_down() -> bool {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
-        // SAFETY: GetAsyncKeyState 只读全局按键状态,无副作用。
-        (unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } as u16 & 0x8000) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    // SAFETY: GetAsyncKeyState 只读全局按键状态,无副作用。
+    (unsafe { GetAsyncKeyState(VK_LBUTTON as i32) } as u16 & 0x8000) != 0
 }
 
 /// 恢复原生字符数据,不改变键盘组合状态。

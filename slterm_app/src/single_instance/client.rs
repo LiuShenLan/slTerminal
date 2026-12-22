@@ -1,40 +1,26 @@
 //! 第二实例启动前使用的一次性同步移交客户端。
 
 use std::fmt;
-use std::io::{self, Write as _};
+use std::io;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::HandoverIntent;
 use super::auth;
 use super::discovery::EndpointRecord;
-use super::read_once;
+use super::{
+    HANDSHAKE_TIMEOUT, RESPONSE_BUDGET, ServerHello, ServerResponse, read_once, write_once,
+};
 use crate::secrets::SecretBytes;
-
-const TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
-const RESPONSE_BUDGET: usize = 4 * 1024;
 
 #[derive(Serialize)]
 struct ClientFrame<'a> {
     nonce: &'a str,
     proof: &'a str,
     intent: HandoverIntent,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ServerHello {
-    nonce: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ServerFrame {
-    accepted: bool,
-    proof: String,
 }
 
 /// 客户端错误不持有请求行、原始响应、凭据或服务端错误文本。
@@ -91,7 +77,7 @@ pub(crate) fn handover(
     if !credential.is_valid_utf8() {
         return Err(HandoverError::InvalidCredential);
     }
-    let deadline = Instant::now() + TOTAL_TIMEOUT;
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let mut stream = TcpStream::connect_timeout(&record.endpoint, remaining(deadline)?)?;
     let mut buffer = Zeroizing::new(Vec::new());
     let hello: ServerHello = read_json(&mut stream, &mut buffer, deadline)?;
@@ -108,7 +94,7 @@ pub(crate) fn handover(
     write_json(&mut stream, &frame, deadline)?;
     drop(frame);
     drop(proof);
-    let response: ServerFrame = read_json(&mut stream, &mut buffer, deadline)?;
+    let response: ServerResponse = read_json(&mut stream, &mut buffer, deadline)?;
     let expected = auth::server_proof(&credential, &hello.nonce, &client_nonce);
     if !auth::proofs_match(&expected, &response.proof) {
         return Err(HandoverError::UntrustedEndpoint);
@@ -133,18 +119,12 @@ fn write_json<T: Serialize>(
     let mut written = 0;
     while written < encoded.len() {
         stream.set_write_timeout(Some(remaining(deadline)?))?;
-        match stream.write(&encoded[written..]) {
-            Ok(0) => {
+        match write_once(stream, &encoded[written..])? {
+            Some(0) => {
                 return Err(io::Error::new(io::ErrorKind::WriteZero, "移交请求写入失败").into());
             }
-            Ok(count) => written += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(error) => return Err(error.into()),
+            Some(count) => written += count,
+            None => {}
         }
     }
     Ok(())
@@ -197,30 +177,19 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::super::auth;
+    use super::super::test_support::{credential, endpoint_record as record};
     use super::{HandoverError, handover};
-    use crate::secrets::SecretBytes;
     use crate::single_instance::HandoverIntent;
     use crate::single_instance::discovery::EndpointRecord;
 
     const TEST_CREDENTIAL: &str = "sk-test-handover";
-
-    fn record(endpoint: &str) -> EndpointRecord {
-        EndpointRecord {
-            endpoint: endpoint.parse().unwrap(),
-            process_id: 123,
-        }
-    }
-
-    fn credential(value: &str) -> SecretBytes {
-        SecretBytes::new(value.to_owned().into_bytes())
-    }
 
     fn spawn_fake<F>(handler: F) -> (EndpointRecord, JoinHandle<()>)
     where
         F: FnOnce(TcpStream) + Send + 'static,
     {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let record = record(&listener.local_addr().unwrap().to_string());
+        let record = record(&listener.local_addr().unwrap().to_string(), 123);
         let handle = thread::spawn(move || {
             let accept_deadline = Instant::now() + Duration::from_secs(6);
             let (stream, _) = loop {
@@ -255,7 +224,10 @@ mod tests {
                 return frame;
             }
             frame.push(byte[0]);
-            assert!(frame.len() <= 128 * 1024, "客户端请求超过测试预算");
+            assert!(
+                frame.len() <= super::super::REQUEST_BUDGET,
+                "客户端请求超过测试预算"
+            );
         }
     }
 

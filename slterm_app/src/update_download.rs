@@ -25,6 +25,8 @@ use crate::update_check::{RELEASE_DOWNLOAD_PREFIX, UpdateAsset};
 
 mod cache;
 pub(crate) mod handoff;
+#[cfg(test)]
+mod test_support;
 
 /// 安装包安全上限(契约值,照抄上游):超过即中止。
 pub(crate) const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
@@ -39,13 +41,12 @@ static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 static DOWNLOAD_SESSION: Mutex<Option<DownloadSession>> = Mutex::new(None);
 
 /// 下载状态。`Downloading`/`Ready` 的字段是更新弹窗的进度与路径消费面
-/// (UI 归更新提示步);链内只按变体分派,故字段豁免 dead_code。
-#[allow(dead_code)]
+/// (UI 归更新提示步)。
 #[derive(Clone, Debug)]
 pub(crate) enum DownloadStatus {
     Absent,
     Downloading { downloaded: u64, total: Option<u64> },
-    Ready { path: PathBuf, bytes: u64 },
+    Ready { path: PathBuf },
     Failed(String),
     InstallFailed(String),
 }
@@ -137,7 +138,6 @@ fn begin_download_session(asset: &UpdateAsset) -> Option<DownloadJob> {
 }
 
 /// 消费点 = 用户取消下载/切换版本(更新弹窗步);单元层作废链测试已覆盖。
-#[allow(dead_code)]
 pub(crate) fn cancel(asset: &UpdateAsset) {
     let mut current = session();
     if current
@@ -200,9 +200,9 @@ pub(crate) fn run_in(job: DownloadJob, context: &DownloadContext) {
     finish_job(job, context.root.clone(), outcome);
 }
 
-fn finish_job(job: DownloadJob, root: PathBuf, outcome: Result<(PathBuf, u64), String>) {
+fn finish_job(job: DownloadJob, root: PathBuf, outcome: Result<PathBuf, String>) {
     let status = match outcome {
-        Ok((path, bytes)) => DownloadStatus::Ready { path, bytes },
+        Ok(path) => DownloadStatus::Ready { path },
         Err(error) => DownloadStatus::Failed(error),
     };
     {
@@ -264,10 +264,9 @@ pub(crate) fn installation_failure_unseen(prompt_state: &Path) -> bool {
 }
 
 /// `_at` 形态:handoff 事务与测试使用显式数据根。
-#[allow(dead_code)]
 pub(crate) fn ready_path_at(root: &Path, asset: &UpdateAsset) -> Result<PathBuf, String> {
     let path = match status(asset) {
-        DownloadStatus::Ready { path, .. } => path,
+        DownloadStatus::Ready { path } => path,
         _ => return Err("安装包尚未下载并通过校验".to_owned()),
     };
     let (_, expected_path) = download_paths_at(root, asset)?;
@@ -284,16 +283,7 @@ fn download_and_verify(
     asset: &UpdateAsset,
     context: &DownloadContext,
     job: Option<&DownloadJob>,
-) -> Result<(PathBuf, u64), String> {
-    download_and_verify_with_hook(asset, context, job, || {})
-}
-
-fn download_and_verify_with_hook(
-    asset: &UpdateAsset,
-    context: &DownloadContext,
-    job: Option<&DownloadJob>,
-    before_publish: impl FnOnce(),
-) -> Result<(PathBuf, u64), String> {
+) -> Result<PathBuf, String> {
     crate::platform::distribution::require_direct_update()?;
     validate_asset(asset)?;
     let (base_partial_path, final_path) = download_paths_at(&context.root, asset)?;
@@ -306,16 +296,12 @@ fn download_and_verify_with_hook(
         None => base_partial_path,
     };
 
-    if final_path.is_file()
-        && let Ok(bytes) = verify_file(&final_path, asset)
-    {
-        return Ok((final_path, bytes));
+    if final_path.is_file() && verify_file(&final_path, asset).is_ok() {
+        return Ok(final_path);
     }
 
-    let result = download_to_partial(asset, &partial_path, context, job).and_then(|bytes| {
-        before_publish();
-        publish_download(asset, job, &partial_path, &final_path, bytes)
-    });
+    let result = download_to_partial(asset, &partial_path, context, job)
+        .and_then(|()| publish_download(asset, job, &partial_path, &final_path));
     if result.is_err() {
         let _ = std::fs::remove_file(&partial_path);
     }
@@ -328,14 +314,11 @@ fn publish_download(
     job: Option<&DownloadJob>,
     partial_path: &Path,
     final_path: &Path,
-    bytes: u64,
-) -> Result<(PathBuf, u64), String> {
+) -> Result<PathBuf, String> {
     let _publish_lock = lock_publish_target(final_path)?;
-    if final_path.is_file()
-        && let Ok(existing_bytes) = verify_file(final_path, asset)
-    {
+    if final_path.is_file() && verify_file(final_path, asset).is_ok() {
         let _ = std::fs::remove_file(partial_path);
-        return Ok((final_path.to_path_buf(), existing_bytes));
+        return Ok(final_path.to_path_buf());
     }
     let current = session();
     if let Some(job) = job {
@@ -349,7 +332,7 @@ fn publish_download(
     crate::atomic_file::replace(partial_path, final_path)
         .map_err(|error| format!("无法保存已校验的更新安装包:{error}"))?;
     drop(current);
-    Ok((final_path.to_path_buf(), bytes))
+    Ok(final_path.to_path_buf())
 }
 
 /// 发布目标文件锁：另一进程正在短时发布时短暂等待，超时明确失败。
@@ -373,7 +356,7 @@ fn download_to_partial(
     partial_path: &Path,
     context: &DownloadContext,
     job: Option<&DownloadJob>,
-) -> Result<u64, String> {
+) -> Result<(), String> {
     // 生产构建 origin 恒 None,分支整体不编译;显式消费避免 unused 告警。
     #[cfg(not(any(test, feature = "update-test-source")))]
     let _ = context;
@@ -392,7 +375,7 @@ fn download_with_job(
     agent: &ureq::Agent,
     job: Option<&DownloadJob>,
     origin: Option<&str>,
-) -> Result<u64, String> {
+) -> Result<(), String> {
     if job.is_some_and(|job| !job.is_current()) {
         return Err("Download cancelled".into());
     }
@@ -406,7 +389,7 @@ fn download_with_job(
         .header("Accept", "application/octet-stream")
         .header("Accept-Encoding", "identity")
         .call()
-        .map_err(network_error_text)?;
+        .map_err(crate::update_proxy::error_text)?;
 
     let response_size = response.body().content_length();
     if let (Some(expected), Some(actual)) = (asset.size, response_size)
@@ -435,9 +418,8 @@ fn download_with_job(
         .open(partial_path)
         .map_err(|error| format!("无法创建更新临时文件:{error}"))?;
     let mut reader = response.body_mut().as_reader();
-    let mut hasher = Sha256::new();
+    let mut digest = DigestBuilder::new();
     let mut downloaded = 0_u64;
-    let mut pe_header = Vec::with_capacity(2);
     let mut buffer = vec![0_u8; DOWNLOAD_CHUNK_BYTES];
     loop {
         if job.is_some_and(|job| !job.is_current()) {
@@ -445,7 +427,7 @@ fn download_with_job(
         }
         let read = reader
             .read(&mut buffer)
-            .map_err(|error| network_error_text(ureq::Error::Io(error)))?;
+            .map_err(|error| crate::update_proxy::error_text(ureq::Error::Io(error)))?;
         if read == 0 {
             break;
         }
@@ -453,11 +435,7 @@ fn download_with_job(
         if downloaded > MAX_INSTALLER_BYTES {
             return Err("安装包超过 512 MiB 安全上限".to_owned());
         }
-        if pe_header.len() < 2 {
-            let take = (2 - pe_header.len()).min(read);
-            pe_header.extend_from_slice(&buffer[..take]);
-        }
-        hasher.update(&buffer[..read]);
+        digest.update(&buffer[..read]);
         output
             .write_all(&buffer[..read])
             .map_err(|error| format!("写入更新临时文件失败:{error}"))?;
@@ -467,41 +445,45 @@ fn download_with_job(
         .sync_all()
         .map_err(|error| format!("同步更新临时文件失败:{error}"))?;
 
-    verify_download(downloaded, &pe_header, hasher.finalize(), asset)?;
-    Ok(downloaded)
+    digest.verify(downloaded, asset)?;
+    Ok(())
 }
 
-/// 网络错误用稳定类别解释;不把代理 URL、认证信息或 CDN 查询串拼进状态。
-fn network_error_text(error: ureq::Error) -> String {
-    use std::io::ErrorKind;
+struct DigestBuilder {
+    hasher: Sha256,
+    pe_header: [u8; 2],
+    pe_len: usize,
+}
 
-    use ureq::Error;
+impl DigestBuilder {
+    fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+            pe_header: [0; 2],
+            pe_len: 0,
+        }
+    }
 
-    match error {
-        Error::HostNotFound => "更新服务器域名解析失败".to_owned(),
-        Error::Tls(_) | Error::Rustls(_) | Error::TlsRequired => {
-            "更新服务器 TLS 校验失败".to_owned()
+    fn update(&mut self, bytes: &[u8]) {
+        if self.pe_len < 2 {
+            let take = (2 - self.pe_len).min(bytes.len());
+            self.pe_header[self.pe_len..self.pe_len + take].copy_from_slice(&bytes[..take]);
+            self.pe_len += take;
         }
-        Error::Timeout(_) => "更新请求超时".to_owned(),
-        Error::Io(ref io) if io.kind() == ErrorKind::ConnectionRefused => {
-            "更新服务器拒绝连接".to_owned()
-        }
-        Error::Io(ref io) if io.kind() == ErrorKind::TimedOut => "更新请求超时".to_owned(),
-        Error::Io(ref io)
-            if matches!(
-                io.kind(),
-                ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe
-            ) =>
-        {
-            "更新下载中断".to_owned()
-        }
-        Error::ConnectProxyFailed(_) | Error::InvalidProxyUrl => "更新代理不可用".to_owned(),
-        Error::StatusCode(status) => format!("更新服务器返回 HTTP {status}"),
-        _ => "更新网络请求失败".to_owned(),
+        self.hasher.update(bytes);
+    }
+
+    fn verify(self, bytes: u64, asset: &UpdateAsset) -> Result<(), String> {
+        let Self {
+            hasher,
+            pe_header,
+            pe_len,
+        } = self;
+        verify_download(bytes, &pe_header[..pe_len], hasher.finalize(), asset)
     }
 }
 
-fn verify_file(path: &Path, asset: &UpdateAsset) -> Result<u64, String> {
+fn verify_file(path: &Path, asset: &UpdateAsset) -> Result<(), String> {
     let mut file = File::open(path).map_err(|error| format!("无法读取更新缓存:{error}"))?;
     let metadata = file
         .metadata()
@@ -510,8 +492,7 @@ fn verify_file(path: &Path, asset: &UpdateAsset) -> Result<u64, String> {
     if bytes > MAX_INSTALLER_BYTES {
         return Err("更新缓存超过 512 MiB 安全上限".to_owned());
     }
-    let mut hasher = Sha256::new();
-    let mut pe_header = Vec::with_capacity(2);
+    let mut digest = DigestBuilder::new();
     let mut buffer = vec![0_u8; DOWNLOAD_CHUNK_BYTES];
     loop {
         let read = file
@@ -520,14 +501,24 @@ fn verify_file(path: &Path, asset: &UpdateAsset) -> Result<u64, String> {
         if read == 0 {
             break;
         }
-        if pe_header.len() < 2 {
-            let take = (2 - pe_header.len()).min(read);
-            pe_header.extend_from_slice(&buffer[..take]);
-        }
-        hasher.update(&buffer[..read]);
+        digest.update(&buffer[..read]);
     }
-    verify_download(bytes, &pe_header, hasher.finalize(), asset)?;
-    Ok(bytes)
+    digest.verify(bytes, asset)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(&mut encoded, "{byte:02x}");
+    }
+    encoded
+}
+
+/// 缓存与 handoff 共用的 mtime 读取；缺失或读失败返回 None。
+fn modified_time(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|file| file.modified())
+        .ok()
 }
 
 /// 四重校验的终局:长度、MZ 头、SHA-256;512MiB 上限在流式阶段已拦。
@@ -547,10 +538,7 @@ fn verify_download(
         .digest
         .as_deref()
         .ok_or_else(|| "release 未提供 SHA-256".to_owned())?;
-    let mut actual = String::with_capacity(64);
-    for byte in digest.as_ref() {
-        let _ = write!(&mut actual, "{byte:02x}");
-    }
+    let actual = hex_encode(digest.as_ref());
     if !actual.eq_ignore_ascii_case(expected) {
         return Err(format!("安装包 SHA-256 校验失败(实际 {actual})"));
     }
@@ -573,10 +561,7 @@ fn set_progress(job: Option<&DownloadJob>, downloaded: u64, total: Option<u64>) 
 /// 更新下载清理候选：updates 下不属于当前会话且未被预约引用的
 /// 安装包与部分下载；JSON 状态与交接记录永不在此清理。
 pub(crate) fn cleanup_candidates() -> Vec<(PathBuf, u64)> {
-    cleanup_candidates_at(crate::platform::dirs::local_dir())
-}
-
-fn cleanup_candidates_at(root: &Path) -> Vec<(PathBuf, u64)> {
+    let root = crate::platform::dirs::local_dir();
     let current = session().as_ref().map(|session| session.asset.name.clone());
     cleanup_candidates_with_current(root, current.as_deref())
 }
@@ -675,12 +660,7 @@ fn validate_asset(asset: &UpdateAsset) -> Result<(), String> {
 
 /// 下载器侧的二次收紧:名称 / 版本 / 官方 URL 前缀 / 大小 / 摘要格式。
 fn validate_asset_contract(asset: &UpdateAsset, names: &[String]) -> Result<(), String> {
-    if asset.version.is_empty()
-        || !asset
-            .version
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
-    {
+    if !crate::update_check::valid_version(&asset.version) {
         return Err("release 版本号不符合安装包命名规则".to_owned());
     }
     if !names.contains(&asset.name) {
@@ -698,7 +678,7 @@ fn validate_asset_contract(asset: &UpdateAsset, names: &[String]) -> Result<(), 
     let digest = asset.digest.as_deref().ok_or_else(|| {
         "release 未提供可验证的 SHA-256;为避免执行未知安装包,已停止自动下载".to_owned()
     })?;
-    if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+    if !crate::update_check::is_sha256_hex(digest) {
         return Err("release 提供的 SHA-256 格式无效".to_owned());
     }
     Ok(())
@@ -706,39 +686,12 @@ fn validate_asset_contract(asset: &UpdateAsset, names: &[String]) -> Result<(), 
 
 #[cfg(test)]
 mod update_download_tests {
-    use sha2::{Digest as _, Sha256};
-
     use super::UpdateAsset;
+    use crate::update_download::test_support::installer_asset_with;
     use crate::update_proxy::test_support::{Server, response};
 
-    fn asset_with(url: &str, digest: Option<&str>) -> UpdateAsset {
-        UpdateAsset {
-            version: "1.4.0".to_owned(),
-            name: "slTerminal-v1.4.0-windows-x64-setup.exe".to_owned(),
-            url: url.to_owned(),
-            size: Some(42),
-            digest: digest.map(str::to_owned),
-        }
-    }
-
     fn branded_asset() -> UpdateAsset {
-        let name = "slTerminal-v1.6.0-windows-x64-setup.exe";
-        UpdateAsset {
-            version: "1.6.0".to_owned(),
-            url: format!(
-                "https://github.com/LiuShenLan/slTerminal/releases/download/v1.6.0/{name}"
-            ),
-            name: name.to_owned(),
-            size: Some(42),
-            digest: Some("b".repeat(64)),
-        }
-    }
-
-    fn sha256(body: &[u8]) -> String {
-        Sha256::digest(body)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        installer_asset_with("1.6.0", Some(42), Some("b".repeat(64)))
     }
 
     #[test]
@@ -824,73 +777,5 @@ mod update_download_tests {
             .unwrap();
         assert!(status.success());
         assert!(super::cleanup_candidates_with_current(temp.path(), None).is_empty());
-    }
-    fn asset_with_body(body: &[u8]) -> UpdateAsset {
-        let name = "slTerminal-v1.6.0-windows-x64-setup.exe";
-        UpdateAsset {
-            version: "1.6.0".to_owned(),
-            name: name.to_owned(),
-            url: format!(
-                "https://github.com/LiuShenLan/slTerminal/releases/download/v1.6.0/{name}"
-            ),
-            size: Some(body.len() as u64),
-            digest: Some(sha256(body)),
-        }
-    }
-
-    struct BlockingServer {
-        address: std::net::SocketAddr,
-        started: std::sync::mpsc::Receiver<()>,
-        release: std::sync::mpsc::Sender<()>,
-        handle: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl BlockingServer {
-        fn start(body: &[u8]) -> Self {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let address = listener.local_addr().unwrap();
-            let body = body.to_vec();
-            let (started_tx, started) = std::sync::mpsc::channel();
-            let (release, release_rx) = std::sync::mpsc::channel();
-            let handle = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                stream
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                    .unwrap();
-                let mut headers = Vec::new();
-                let mut byte = [0_u8; 1];
-                while !headers.ends_with(b"\r\n\r\n") {
-                    let read = std::io::Read::read(&mut stream, &mut byte).unwrap();
-                    assert_eq!(read, 1, "fixture request EOF");
-                    headers.push(byte[0]);
-                }
-                // 暂不发送响应：旧任务阻塞在等待响应头，无法观测取消，
-                // 用于验证新任务不被旧网络任务挡住。
-                started_tx.send(()).unwrap();
-                if release_rx
-                    .recv_timeout(std::time::Duration::from_secs(10))
-                    .is_ok()
-                {
-                    let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = std::io::Write::write_all(&mut stream, header.as_bytes());
-                    let _ = std::io::Write::write_all(&mut stream, &body);
-                }
-            });
-            Self {
-                address,
-                started,
-                release,
-                handle: Some(handle),
-            }
-        }
-
-        fn finish(mut self) {
-            if let Some(handle) = self.handle.take() {
-                handle.join().unwrap();
-            }
-        }
     }
 }

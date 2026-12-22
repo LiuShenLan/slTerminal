@@ -37,6 +37,10 @@ const UPDATE_STATE_FILE: &str = "update_state.json";
 const REMIND_LATER_SECS: u64 = 3 * 24 * 60 * 60;
 /// release JSON 正文上限:正常响应远小于此,防御异常大响应。
 const RELEASE_BODY_LIMIT: u64 = 2 * 1024 * 1024;
+/// 发现请求的全局时限（检查与限流回退共用）。
+const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
+/// GitHub API / 页面请求的 User-Agent。
+pub(super) const REQUEST_USER_AGENT: &str = "slterm";
 /// 首个 Inno 安装基版本:更早的历史安装(Tauri 时代)不构成
 /// 可更新对象,更新链只提示「需手动重装」,绝不自动下载/安装。
 pub(crate) const FIRST_INSTALLER_VERSION: &str = "0.3.0";
@@ -186,13 +190,7 @@ fn deliver_cached(deliver: &mut impl FnMut(UpdateCheckResult)) {
             || (failed
                 && crate::update_download::installation_failure_unseen(&update_state_path())))
     {
-        deliver(UpdateCheckResult {
-            current: env!("CARGO_PKG_VERSION").into(),
-            latest: asset.version.clone(),
-            update_available: true,
-            manual_reinstall: requires_manual_reinstall(env!("CARGO_PKG_VERSION")),
-            asset: Some(asset),
-        });
+        deliver(check_result(asset.version.clone(), true, Some(asset)));
     }
 }
 
@@ -228,15 +226,27 @@ fn deliver_online(deliver: &mut impl FnMut(UpdateCheckResult)) {
 pub(crate) fn check_now() -> Result<UpdateCheckResult, String> {
     crate::platform::distribution::require_direct_update()?;
     let release = fetch_latest_release()?;
-    let current = env!("CARGO_PKG_VERSION").to_owned();
     let update_available = can_install_version(&release.version)?;
-    Ok(UpdateCheckResult {
+    Ok(check_result(
+        release.version,
         update_available,
+        release.asset,
+    ))
+}
+
+fn check_result(
+    latest: String,
+    update_available: bool,
+    asset: Option<UpdateAsset>,
+) -> UpdateCheckResult {
+    let current = env!("CARGO_PKG_VERSION").to_owned();
+    UpdateCheckResult {
         manual_reinstall: requires_manual_reinstall(&current),
         current,
-        latest: release.version,
-        asset: release.asset,
-    })
+        latest,
+        update_available,
+        asset,
+    }
 }
 
 fn update_state_path() -> PathBuf {
@@ -324,10 +334,10 @@ fn fetch_latest_release() -> Result<LatestRelease, String> {
     #[cfg(any(test, feature = "update-test-source"))]
     if let Some(origin) = test_source::origin()? {
         let url = format!("{origin}/release.json");
-        let agent = test_source::agent(Duration::from_secs(10));
+        let agent = test_source::agent(DISCOVERY_TIMEOUT);
         return fetch_release_with_agent(&agent, &url);
     }
-    let agent = crate::update_proxy::agent(RELEASES_API, Duration::from_secs(10));
+    let agent = crate::update_proxy::agent(RELEASES_API, DISCOVERY_TIMEOUT);
     fetch_release_with_fallback(&agent, RELEASES_API, fallback::fetch_latest)
 }
 
@@ -345,19 +355,21 @@ fn fetch_release_with_fallback(
 ) -> Result<LatestRelease, String> {
     let response = agent
         .get(url)
-        .header("User-Agent", "slterm")
+        .header("User-Agent", REQUEST_USER_AGENT)
         .header("Accept", "application/vnd.github+json")
         .call();
     let mut response = match response {
         Err(ureq::Error::StatusCode(status @ (403 | 429))) => return on_rate_limit(status),
-        other => other.map_err(|error| format!("GitHub 请求失败:{error}"))?,
+        other => other.map_err(|error| {
+            format!("GitHub 请求失败:{}", crate::update_proxy::error_text(error))
+        })?,
     };
     let bytes = response
         .body_mut()
         .with_config()
         .limit(RELEASE_BODY_LIMIT)
         .read_to_vec()
-        .map_err(|error| format!("GitHub 请求失败:{error}"))?;
+        .map_err(|error| format!("GitHub 请求失败:{}", crate::update_proxy::error_text(error)))?;
     parse_latest_release(&bytes)
 }
 
@@ -382,11 +394,16 @@ fn parse_latest_release(bytes: &[u8]) -> Result<LatestRelease, String> {
 }
 
 /// 版本号字面量只允许安装包命名规则内的字符(防路径/查询串注入)。
-fn valid_version(version: &str) -> bool {
+pub(crate) fn valid_version(version: &str) -> bool {
     !version.is_empty()
         && version
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
+}
+
+/// 64 位十六进制摘要格式判定（大小写不敏感）。
+pub(crate) fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// slTerminal 单一资产合同(改造节 7:三元组塌缩,无 legacy 品牌回退)。
@@ -397,8 +414,7 @@ pub(crate) fn windows_x64_installer_names(version: &str) -> [String; 1] {
 /// `digest` 字段解析:`sha256:<64 hex>`,大小写/空白容忍。
 fn normalize_sha256(value: &str) -> Option<String> {
     let hex = value.trim().strip_prefix("sha256:")?;
-    (hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| hex.to_ascii_lowercase())
+    is_sha256_hex(hex).then(|| hex.to_ascii_lowercase())
 }
 
 /// release body 内嵌 checksum 回退:同一行必须同时含精确资产名与 64 hex。
@@ -407,10 +423,9 @@ fn checksum_from_release_body(body: &str, asset_name: &str) -> Option<String> {
         if !line.contains(&format!("`{asset_name}`")) {
             return None;
         }
-        line.split('`').find_map(|part| {
-            (part.len() == 64 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                .then(|| part.to_ascii_lowercase())
-        })
+        line.split('`')
+            .find(|part| is_sha256_hex(part))
+            .map(str::to_ascii_lowercase)
     })
 }
 
@@ -487,34 +502,7 @@ pub(crate) fn is_newer(latest: &str, current: &str) -> bool {
 
 #[cfg(test)]
 mod update_check_tests {
-    use super::{
-        GitHubReleaseAsset, assets, parse_latest_release, update_prompt_state_at,
-        update_state_path_at,
-    };
-
-    fn select(
-        version: &str,
-        body: &str,
-        assets: &[GitHubReleaseAsset],
-    ) -> Option<super::UpdateAsset> {
-        assets::select(
-            version,
-            body,
-            assets,
-            &super::windows_x64_installer_names(version),
-        )
-    }
-
-    fn release_asset(name: &str) -> GitHubReleaseAsset {
-        GitHubReleaseAsset {
-            name: name.to_owned(),
-            browser_download_url: format!(
-                "https://github.com/LiuShenLan/slTerminal/releases/download/v1.6.0/{name}"
-            ),
-            size: 42,
-            digest: Some(format!("sha256:{}", "a".repeat(64))),
-        }
-    }
+    use super::{parse_latest_release, update_prompt_state_at, update_state_path_at};
 
     #[test]
     fn prompt_state_write_is_refused_while_another_process_holds_the_lock() {

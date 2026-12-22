@@ -1,7 +1,6 @@
 //! 自绘标题栏的原生系统菜单：右键标题栏时在光标处弹出窗口菜单。
 
 /// 在光标位置弹出主窗系统菜单；取消或菜单不可用时不产生副作用。
-#[cfg(windows)]
 #[cfg_attr(all(test, feature = "gpui-test-support"), allow(dead_code))]
 pub(crate) fn show_at_cursor(hwnd: isize) {
     use windows_sys::Win32::Foundation::POINT;
@@ -35,7 +34,3 @@ pub(crate) fn show_at_cursor(hwnd: isize) {
         }
     }
 }
-
-/// 非 Windows 构建没有系统菜单；保留统一调用面。
-#[cfg(not(windows))]
-pub(crate) fn show_at_cursor(_hwnd: isize) {}

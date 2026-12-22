@@ -16,8 +16,6 @@ pub(crate) mod first_frame;
 
 use std::path::{Path, PathBuf};
 
-use slterm_settings::RuntimeSettings;
-
 use super::ascii_lower_u16;
 
 /// 便携版不在 PATH 时,非 PTY 子进程回退到本 exe 的环境变量(C 表
@@ -33,16 +31,7 @@ pub(crate) fn report_error(error: &dyn std::fmt::Display, gui_launch: bool) {
     crate::panic::report_startup_error(error, gui_launch);
 }
 
-/// 静默启动判定:设置两条件合取。
-///
-/// 消费点 = 启动真值表测试;壳侧持有的是 GUI 视图 `Settings`,经
-/// [`start_hidden_for`] 共用同一公式,不重复折算 `RuntimeSettings`。
-#[allow(dead_code)] // 设计签名保留;壳侧消费 = app_shell::config::Settings::start_hidden。
-pub(crate) fn start_hidden(settings: &RuntimeSettings) -> bool {
-    start_hidden_for(settings.silent_start, settings.tray)
-}
-
-/// 公式本体:两条真值缺一不可——托盘关闭时隐藏窗口 = 不可达进程。
+/// 静默启动公式:两条真值缺一不可——托盘关闭时隐藏窗口 = 不可达进程。
 pub(crate) fn start_hidden_for(silent_start: bool, tray: bool) -> bool {
     silent_start && tray
 }
@@ -170,7 +159,6 @@ fn has_autostart_argument(arguments: &str) -> bool {
 }
 
 /// 生产实际状态：当前进程 exe 对账用户 Startup 快捷方式。
-#[allow(dead_code)] // 消费点 = 设置页对账（下一接线步骤）。
 pub(crate) fn launch_at_login_state() -> LoginStartState {
     let Ok(path) = startup_shortcut() else {
         return LoginStartState::Unreadable;
@@ -233,26 +221,17 @@ pub(crate) fn set_launch_at_login_at(
 
 /// 读取快捷方式内容(round-trip 断言端;生产读侧只需
 /// [`launch_at_login`] 的存在判定)。
-#[allow(dead_code)] // 消费点 = .lnk 写读 round-trip 测试与安装器核验(豁免登记)。
 pub(crate) fn read_shortcut_at(path: &Path) -> std::io::Result<Shortcut> {
     read_shortcut(path.to_path_buf())
 }
 
 /// 用户 Startup 已知文件夹中的快捷方式路径(免注册表/免管理员)。
 fn startup_shortcut() -> std::io::Result<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::UI::Shell::FOLDERID_Startup;
 
-    use windows::Win32::System::Com::CoTaskMemFree;
-    use windows::Win32::UI::Shell::{FOLDERID_Startup, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
-
-    // SAFETY: 已知文件夹缓冲在释放 COM 分配之前先复制。
-    unsafe {
-        let path = SHGetKnownFolderPath(&FOLDERID_Startup, KF_FLAG_DEFAULT, None)
-            .map_err(std::io::Error::other)?;
-        let directory = std::ffi::OsString::from_wide(path.as_wide());
-        CoTaskMemFree(Some(path.0.cast()));
-        Ok(PathBuf::from(directory).join(SHORTCUT_FILE_NAME))
-    }
+    let directory =
+        super::dirs::known_folder_path(&FOLDERID_Startup).map_err(std::io::Error::other)?;
+    Ok(directory.join(SHORTCUT_FILE_NAME))
 }
 
 /// COM 对象全部释放后才反初始化(生命周期红线,反序实测
@@ -263,19 +242,12 @@ where
     T: Send + 'static,
     F: FnOnce() -> windows::core::Result<T> + Send + 'static,
 {
-    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
-
     let handle = std::thread::Builder::new()
         .name("slterm-startup-com".into())
         .spawn(move || {
-            // SAFETY: 本线程独占 COM 单元;初始化的每一份成功都配对反初始化。
-            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }
-                .ok()
-                .map_err(std::io::Error::other)?;
-            let result = work();
-            // SAFETY: work 内的接口已在返回前释放(生命周期红线)。
-            unsafe { CoUninitialize() };
-            result.map_err(std::io::Error::other)
+            let _apartment =
+                super::dialog_com::ComApartment::initialize_raw().map_err(std::io::Error::other)?;
+            work().map_err(std::io::Error::other)
         })
         .map_err(std::io::Error::other)?;
     handle
@@ -381,7 +353,7 @@ fn non_empty_path(value: std::ffi::OsString) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod startup_tests {
-    use slterm_settings::RawSettings;
+    use slterm_settings::{RawSettings, RuntimeSettings};
 
     use super::*;
 
@@ -408,7 +380,12 @@ mod startup_tests {
                 true,
             ),
         ] {
-            assert_eq!(start_hidden(&runtime(json)), expected, "配置: {json}");
+            let settings = runtime(json);
+            assert_eq!(
+                start_hidden_for(settings.silent_start, settings.tray),
+                expected,
+                "配置: {json}"
+            );
         }
     }
 

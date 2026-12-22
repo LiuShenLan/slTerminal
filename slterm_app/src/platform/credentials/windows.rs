@@ -11,17 +11,13 @@ use std::ffi::c_void;
 use std::io;
 use std::ptr::null_mut;
 
+use slterm_terminal::tty::windows::win32_string;
 use windows::Win32::Foundation::{ERROR_NOT_FOUND, FILETIME};
 use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
     CredWriteW,
 };
 use windows::core::{HRESULT, PCWSTR, PWSTR};
-
-/// 构造 UTF-16 NUL 结尾缓冲区。
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 /// `ERROR_NOT_FOUND` 归一判据(windows crate 把 Win32 错误折成 HRESULT)。
 fn is_not_found(error: &windows::core::Error) -> bool {
@@ -53,7 +49,7 @@ fn copy_credential_blob(blob: *const u8, size: u32) -> io::Result<Vec<u8>> {
 
 /// 读取凭据;不存在返回 `Ok(None)`。
 pub(crate) fn load_secret(target_name: &str) -> io::Result<Option<Vec<u8>>> {
-    let target = wide(target_name);
+    let target = win32_string(target_name);
     let mut raw = null_mut();
     // SAFETY: target 是 NUL 结尾 UTF-16 缓冲区且在整个调用期间存活；
     // raw 是存活的局部输出指针，失败时保持 null，不会泄漏或双重释放。
@@ -85,8 +81,8 @@ pub(crate) fn save_secret(target_name: &str, username: &str, secret: &[u8]) -> i
             "credential too long",
         ));
     }
-    let mut target = wide(target_name);
-    let mut user = wide(username);
+    let mut target = win32_string(target_name);
+    let mut user = win32_string(username);
     let mut blob = secret.to_vec();
     let credential = CREDENTIALW {
         Flags: Default::default(),
@@ -115,7 +111,7 @@ pub(crate) fn save_secret(target_name: &str, username: &str, secret: &[u8]) -> i
 
 /// 删除凭据;不存在视为成功(幂等)。
 pub(crate) fn delete_secret(target_name: &str) -> io::Result<()> {
-    let target = wide(target_name);
+    let target = win32_string(target_name);
     // SAFETY: target 是 NUL 结尾 UTF-16 缓冲区且在整个调用期间存活。
     match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
         Ok(()) => Ok(()),
@@ -129,9 +125,12 @@ mod windows_tests {
     use super::*;
 
     #[test]
-    fn wide_encodes_utf16_with_nul_terminator() {
-        assert_eq!(wide("Slterm"), vec![0x53, 0x6c, 0x74, 0x65, 0x72, 0x6d, 0]);
-        assert_eq!(wide("凭"), vec![0x51ed, 0]);
+    fn wide_string_is_nul_terminated_utf16() {
+        assert_eq!(
+            win32_string("Slterm"),
+            vec![0x53, 0x6c, 0x74, 0x65, 0x72, 0x6d, 0]
+        );
+        assert_eq!(win32_string("凭"), vec![0x51ed, 0]);
     }
 
     #[test]

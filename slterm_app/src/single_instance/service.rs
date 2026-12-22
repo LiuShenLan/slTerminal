@@ -123,70 +123,17 @@ fn combine_publish_failure(publish_error: io::Error, server_cleanup: io::Result<
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-    use std::io;
-    use std::path::Path;
-    use std::sync::Mutex;
-    use std::sync::mpsc;
     use std::time::Duration;
 
     use super::super::client::HandoverError;
-    use super::SingleInstanceService;
-    use crate::app_shell::SltermShellEvent;
-    use crate::secrets::{CredentialStore, SecretBytes};
-    use crate::single_instance::{HandoverFailure, HandoverIntent};
-
-    #[derive(Default)]
-    struct MemoryStore {
-        entries: Mutex<HashMap<String, Vec<u8>>>,
-    }
-
-    impl CredentialStore for MemoryStore {
-        fn load(&self, target: &str) -> io::Result<Option<SecretBytes>> {
-            Ok(self
-                .entries
-                .lock()
-                .unwrap()
-                .get(target)
-                .cloned()
-                .map(SecretBytes::new))
-        }
-
-        fn store(&self, target: &str, secret: &[u8]) -> io::Result<()> {
-            self.entries
-                .lock()
-                .unwrap()
-                .insert(target.to_owned(), secret.to_vec());
-            Ok(())
-        }
-
-        fn delete(&self, target: &str) -> io::Result<()> {
-            self.entries.lock().unwrap().remove(target);
-            Ok(())
-        }
-    }
-
-    fn start_service(
-        root: &Path,
-        store: &dyn CredentialStore,
-    ) -> (SingleInstanceService, mpsc::Receiver<SltermShellEvent>) {
-        let (events, receiver) = mpsc::sync_channel(64);
-        let mut service = SingleInstanceService::start_at(
-            events,
-            store,
-            &root.join("endpoint.json"),
-            Duration::from_secs(4),
-        )
-        .unwrap();
-        service.publish_discovery().unwrap();
-        (service, receiver)
-    }
+    use super::super::test_support::{MemoryCredentialStore, reject_next_handover, start_service};
+    use crate::single_instance::HandoverIntent;
 
     #[test]
     fn publish_and_shutdown_release_endpoint_record() {
         let temp = tempfile::tempdir().unwrap();
-        let store = MemoryStore::default();
-        let (mut service, _rx) = start_service(temp.path(), &store);
+        let store = MemoryCredentialStore::default();
+        let (mut service, _rx) = start_service(temp.path(), &store, Duration::from_secs(4));
         let path = temp.path().join("endpoint.json");
         assert!(path.exists(), "开放后必须发布端点记录");
         service.shutdown().unwrap();
@@ -197,16 +144,9 @@ mod tests {
     #[test]
     fn rejected_handover_surfaces_as_client_rejected() {
         let temp = tempfile::tempdir().unwrap();
-        let store = MemoryStore::default();
-        let (mut service, receiver) = start_service(temp.path(), &store);
-        let reply = std::thread::spawn(move || {
-            let SltermShellEvent::Handover { completion, .. } =
-                receiver.recv_timeout(Duration::from_secs(4)).unwrap()
-            else {
-                panic!("单实例服务只能投递 Handover");
-            };
-            completion.try_send(Err(HandoverFailure::Closing)).unwrap();
-        });
+        let store = MemoryCredentialStore::default();
+        let (mut service, receiver) = start_service(temp.path(), &store, Duration::from_secs(4));
+        let reply = reject_next_handover(receiver, Duration::from_secs(4));
         let record = super::super::discovery::read_at(&temp.path().join("endpoint.json")).unwrap();
         let credential =
             super::super::credentials::load_credential_at(temp.path(), &store).unwrap();
@@ -220,8 +160,8 @@ mod tests {
     #[test]
     fn missing_event_consumer_maps_to_rejected() {
         let temp = tempfile::tempdir().unwrap();
-        let store = MemoryStore::default();
-        let (mut service, receiver) = start_service(temp.path(), &store);
+        let store = MemoryCredentialStore::default();
+        let (mut service, receiver) = start_service(temp.path(), &store, Duration::from_secs(4));
         drop(receiver);
         let record = super::super::discovery::read_at(&temp.path().join("endpoint.json")).unwrap();
         let credential =

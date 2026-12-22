@@ -1,6 +1,5 @@
 //! 主窗口与诊断窗口的统一图标设置：只从 exe 资源组 ID 1 加载。
 
-#[cfg(windows)]
 pub(crate) fn apply(hwnd: Option<isize>) -> std::io::Result<()> {
     use std::ptr;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -49,25 +48,14 @@ pub(crate) fn apply(hwnd: Option<isize>) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-pub(crate) fn apply(_hwnd: Option<isize>) -> std::io::Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "平台不支持窗口图标",
-    ))
-}
-
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
+    use slterm_terminal::tty::windows::win32_string as wide;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, ICON_BIG, ICON_SMALL, SendMessageW, WM_GETICON,
         WS_OVERLAPPED,
     };
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    }
 
     /// 真实原生窗口必须收到 WM_SETICON；只验证句柄非空，不依赖桌面合成器。
     #[test]

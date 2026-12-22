@@ -9,6 +9,13 @@ use slterm_settings::json::Value;
 
 use crate::platform::startup::{self, LoginStartState};
 
+fn unsupported(operation: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!("平台不支持{operation}"),
+    )
+}
+
 /// application 访问 Windows 集成能力的唯一端口。
 ///
 /// 新增 Windows 能力先在此登记方法、补真实实现与假实现，再接入业务服务。
@@ -45,10 +52,7 @@ pub(crate) trait WindowsIntegration: Send + Sync {
     /// 从 exe 资源 ID 1 设置窗口大/小图标；无原生句柄或非 Windows 返回错误。
     fn set_window_icon(&self, hwnd: Option<isize>) -> std::io::Result<()> {
         let _ = hwnd;
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "平台不支持窗口图标",
-        ))
+        Err(unsupported("窗口图标"))
     }
 
     /// 另存为的原生目标选择；取消返回 None。只能在后台执行体调用。
@@ -64,10 +68,7 @@ pub(crate) trait WindowsIntegration: Send + Sync {
         _owner: Option<isize>,
         _start: Option<&Path>,
     ) -> std::io::Result<Option<PathBuf>> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "平台不支持文件选择",
-        ))
+        Err(unsupported("文件选择"))
     }
 
     /// 目录选择的原生入口；取消返回 None。只能在后台执行体调用。
@@ -76,18 +77,12 @@ pub(crate) trait WindowsIntegration: Send + Sync {
         _owner: Option<isize>,
         _start: Option<&Path>,
     ) -> std::io::Result<Option<PathBuf>> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "平台不支持目录选择",
-        ))
+        Err(unsupported("目录选择"))
     }
 
     /// 打开目录并在文件管理器中选中；只能在后台执行体调用。
     fn reveal_in_explorer(&self, _path: &Path) -> std::io::Result<()> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "平台不支持目录定位",
-        ))
+        Err(unsupported("目录定位"))
     }
 
     /// 设置值与 Windows 实际启动项的对账报告。
@@ -249,22 +244,11 @@ impl WindowsIntegration for SystemWindowsIntegration {
     }
 
     fn reveal_in_explorer(&self, path: &Path) -> std::io::Result<()> {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            std::process::Command::new("explorer.exe")
-                .raw_arg(format!("/select,\"{}\"", path.display()))
-                .spawn()
-                .map(|_| ())
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = path;
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "平台不支持目录定位",
-            ))
-        }
+        use std::os::windows::process::CommandExt as _;
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+            .map(|_| ())
     }
 
     fn pick_open_file(
@@ -368,8 +352,6 @@ struct FakeState {
     tray_enabled: bool,
     login_start: Option<LoginStartState>,
     fail_writes: bool,
-    taskbar_progress: Vec<crate::taskbar::TaskProgress>,
-    window_icon_calls: Vec<Option<isize>>,
     save_target: Option<PathBuf>,
     folder_target: Option<PathBuf>,
     tray_wait_delay: Option<std::time::Duration>,
@@ -385,8 +367,6 @@ impl Default for FakeState {
             tray_enabled: false,
             login_start: None,
             fail_writes: false,
-            taskbar_progress: Vec::new(),
-            window_icon_calls: Vec::new(),
             save_target: None,
             folder_target: None,
             tray_wait_delay: None,
@@ -488,12 +468,9 @@ impl WindowsIntegration for FakeWindowsIntegration {
         Ok(())
     }
 
-    fn set_taskbar_progress(&self, _hwnd: Option<isize>, progress: crate::taskbar::TaskProgress) {
-        self.lock().taskbar_progress.push(progress);
-    }
+    fn set_taskbar_progress(&self, _hwnd: Option<isize>, _progress: crate::taskbar::TaskProgress) {}
 
-    fn set_window_icon(&self, hwnd: Option<isize>) -> std::io::Result<()> {
-        self.lock().window_icon_calls.push(hwnd);
+    fn set_window_icon(&self, _hwnd: Option<isize>) -> std::io::Result<()> {
         Ok(())
     }
 

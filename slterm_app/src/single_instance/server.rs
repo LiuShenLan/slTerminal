@@ -14,19 +14,13 @@ use zeroize::{Zeroize as _, Zeroizing};
 use super::HandoverIntent;
 use super::auth;
 use super::discovery::EndpointRecord;
-use super::read_once;
+use super::{
+    HANDSHAKE_TIMEOUT, REQUEST_BUDGET, RESPONSE_BUDGET, ServerHello, ServerResponse, read_once,
+};
 use crate::secrets::SecretBytes;
 
-const REQUEST_BUDGET: usize = 128 * 1024;
-const RESPONSE_BUDGET: usize = 4 * 1024;
 const CONNECTION_LIMIT: usize = 16;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(100);
-
-#[derive(Serialize)]
-struct ServerHello {
-    nonce: String,
-}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,12 +28,6 @@ struct ServerRequest {
     nonce: String,
     proof: String,
     intent: HandoverIntent,
-}
-
-#[derive(Serialize)]
-struct ServerResponse {
-    accepted: bool,
-    proof: String,
 }
 
 /// 只监听 loopback 的单实例移交服务；所有线程与活跃流由本对象统一回收。
@@ -247,7 +235,7 @@ fn handle_connection<F>(
 {
     if stream.set_nonblocking(false).is_err()
         || stream.set_read_timeout(Some(ACCEPT_POLL_INTERVAL)).is_err()
-        || stream.set_write_timeout(Some(REQUEST_TIMEOUT)).is_err()
+        || stream.set_write_timeout(Some(HANDSHAKE_TIMEOUT)).is_err()
     {
         return;
     }
@@ -257,14 +245,14 @@ fn handle_connection<F>(
     let hello = ServerHello {
         nonce: server_nonce.clone(),
     };
-    if write_frame(&mut stream, &hello, RESPONSE_BUDGET).is_err() {
+    if write_frame(&mut stream, &hello).is_err() {
         return;
     }
     let mut buffer = Zeroizing::new(Vec::new());
     let Some(frame) = read_frame(
         &mut stream,
         &mut buffer,
-        Instant::now() + REQUEST_TIMEOUT,
+        Instant::now() + HANDSHAKE_TIMEOUT,
         shutdown,
     )
     .ok()
@@ -287,13 +275,13 @@ fn handle_connection<F>(
     let accepted = callback(request.intent).is_ok();
     let proof = auth::server_proof(credential, &server_nonce, &request.nonce);
     let response = ServerResponse { accepted, proof };
-    let _ = write_frame(&mut stream, &response, RESPONSE_BUDGET);
+    let _ = write_frame(&mut stream, &response);
 }
 
-fn write_frame<T: Serialize>(stream: &mut TcpStream, value: &T, budget: usize) -> io::Result<()> {
+fn write_frame<T: Serialize>(stream: &mut TcpStream, value: &T) -> io::Result<()> {
     let mut encoded = serde_json::to_vec(value)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if encoded.len() > budget {
+    if encoded.len() > RESPONSE_BUDGET {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "frame exceeds its budget",

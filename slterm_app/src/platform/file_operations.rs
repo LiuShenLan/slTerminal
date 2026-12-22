@@ -12,51 +12,35 @@
 use std::io;
 use std::path::Path;
 
-/// 回收站删除的系统标志:允许撤销、全静默。
-fn recycle_bin_flags() -> u16 {
-    use windows_sys::Win32::UI::Shell::{
-        FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
-    };
-    (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16
-}
+use slterm_terminal::tty::windows::win32_string;
 
 /// 把路径送进系统回收站(失败 = 权限/占用/路径消失,返回用户可读消息)。
-#[allow(dead_code)] // 消费点 = 文件树右键「删除」菜单;本模块用例经注入通道直调。
 pub(crate) fn send_to_recycle_bin(path: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt as _;
+    use std::ptr;
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,
+        SHFileOperationW,
+    };
 
     // 悬空链接仍是既有条目，删除必须作用于链接对象而不是报缺失。
     if std::fs::symlink_metadata(path).is_err() {
         return Err("路径已不存在".to_owned());
     }
-    let mut source: Vec<u16> = path.as_os_str().encode_wide().collect();
     // pFrom 必须是双 NUL 结尾的多字符串。
+    let mut source = win32_string(path.as_os_str());
     source.push(0);
-    source.push(0);
-    run_recycle_operation(&mut source, |operation| unsafe {
-        windows_sys::Win32::UI::Shell::SHFileOperationW(operation)
-    })
-}
-
-/// 组装并执行一次删除;`run` 是系统调用注入点(测试断言标志位/错误码映射)。
-fn run_recycle_operation(
-    source: &mut [u16],
-    run: impl FnOnce(&mut windows_sys::Win32::UI::Shell::SHFILEOPSTRUCTW) -> i32,
-) -> Result<(), String> {
-    use std::ptr;
-    use windows_sys::Win32::UI::Shell::{FO_DELETE, SHFILEOPSTRUCTW};
-
     let mut operation = SHFILEOPSTRUCTW {
         hwnd: ptr::null_mut(),
         wFunc: FO_DELETE,
         pFrom: source.as_ptr(),
         pTo: ptr::null(),
-        fFlags: recycle_bin_flags(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16,
         fAnyOperationsAborted: 0,
         hNameMappings: ptr::null_mut(),
         lpszProgressTitle: ptr::null(),
     };
-    let code = run(&mut operation);
+    // SAFETY: source 为双 NUL 结尾缓冲且在调用期间存活，结构体字段布局合规。
+    let code = unsafe { SHFileOperationW(&mut operation) };
     if code == 0 && operation.fAnyOperationsAborted == 0 {
         Ok(())
     } else {
@@ -79,15 +63,11 @@ pub(crate) fn open_url_in_system(url: &str) -> io::Result<()> {
 }
 
 fn shell_execute_open(path: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt as _;
     use std::ptr;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let wide = |value: &std::ffi::OsStr| -> Vec<u16> {
-        value.encode_wide().chain(std::iter::once(0)).collect()
-    };
-    let file = wide(path.as_os_str());
-    let operation = wide(std::ffi::OsStr::new("open"));
+    let file = win32_string(path.as_os_str());
+    let operation = win32_string("open");
     let result = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(
             ptr::null_mut(),
@@ -198,8 +178,7 @@ fn ensure_parent_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-/// 新建空文件;已存在 → `AlreadyExists`,父目录缺失 → `NotFound`。
-pub(crate) fn create_file(path: &Path) -> io::Result<()> {
+fn ensure_new_entry_path(path: &Path) -> io::Result<()> {
     validate_entry_path(path)?;
     ensure_parent_directory(path)?;
     if path.try_exists()? {
@@ -208,19 +187,18 @@ pub(crate) fn create_file(path: &Path) -> io::Result<()> {
             "Path already exists",
         ));
     }
+    Ok(())
+}
+
+/// 新建空文件;已存在 → `AlreadyExists`,父目录缺失 → `NotFound`。
+pub(crate) fn create_file(path: &Path) -> io::Result<()> {
+    ensure_new_entry_path(path)?;
     std::fs::File::create_new(path).map(|_| ())
 }
 
 /// 新建单个目录(不递归);错误语义同 [`create_file`]。
 pub(crate) fn create_directory(path: &Path) -> io::Result<()> {
-    validate_entry_path(path)?;
-    ensure_parent_directory(path)?;
-    if path.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "Path already exists",
-        ));
-    }
+    ensure_new_entry_path(path)?;
     std::fs::create_dir(path)
 }
 
@@ -376,8 +354,7 @@ pub(crate) fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
     metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
-/// 打开普通文件且不跟随最终 reparse 点；链接、目录或其他类型一律拒绝。
-pub(crate) fn open_regular_file_no_follow(path: &Path) -> io::Result<std::fs::File> {
+fn open_regular_no_follow(path: &Path, not_regular: &str) -> io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt as _;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
@@ -389,36 +366,24 @@ pub(crate) fn open_regular_file_no_follow(path: &Path) -> io::Result<std::fs::Fi
         .open(path)?;
     let metadata = file.metadata()?;
     if is_reparse_point(&metadata) || !metadata.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "目标不是普通文件",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, not_regular));
     }
     Ok(file)
 }
 
-fn copy_file_atomically(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    };
+/// 打开普通文件且不跟随最终 reparse 点；链接、目录或其他类型一律拒绝。
+pub(crate) fn open_regular_file_no_follow(path: &Path) -> io::Result<std::fs::File> {
+    open_regular_no_follow(path, "目标不是普通文件")
+}
 
+fn copy_file_atomically(from: &Path, to: &Path) -> io::Result<()> {
     if to.try_exists()? {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             "Target path already exists",
         ));
     }
-    let mut source = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-        .open(from)?;
-    if is_reparse_point(&source.metadata()?) || !source.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "复制源已不再是普通文件",
-        ));
-    }
+    let mut source = open_regular_no_follow(from, "复制源已不再是普通文件")?;
     let parent = to.parent().expect("父目录已校验");
     let temporary = parent.join(format!(".slterm-copy-{}", uuid::Uuid::now_v7()));
     let mut target = std::fs::OpenOptions::new()
@@ -498,14 +463,6 @@ fn copy_directory_contents(from: &Path, to: &Path) -> io::Result<()> {
 /// 因此目标在预检后出现也只能得到 `AlreadyExists`，不会被竞态覆盖。
 /// 唯一放行的是「同一文件换大小写」：二者 canonicalize 后相同。
 pub(crate) fn rename_path(from: &Path, to: &Path) -> io::Result<()> {
-    rename_path_with_before_move(from, to, || {})
-}
-
-fn rename_path_with_before_move(
-    from: &Path,
-    to: &Path,
-    before_move: impl FnOnce(),
-) -> io::Result<()> {
     validate_entry_path(to)?;
     if !from.try_exists()? {
         return Err(io::Error::new(
@@ -529,22 +486,14 @@ fn rename_path_with_before_move(
             ));
         }
     }
-    before_move();
     move_file_without_replacing(from, to)
 }
 
 fn move_file_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt as _;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
 
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>()
-    };
-    let from = wide(from);
-    let to = wide(to);
+    let from = win32_string(from.as_os_str());
+    let to = win32_string(to.as_os_str());
     // SAFETY: 两个缓冲区均以 NUL 结尾并在调用期间存活，标志明确禁止替换。
     let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
     if moved == 0 {

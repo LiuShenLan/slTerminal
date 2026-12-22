@@ -10,8 +10,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DownloadJob, DownloadStatus, UpdateAsset, download_paths_at, validate_asset, verify_file,
+    DownloadJob, DownloadStatus, UpdateAsset, download_paths_at, modified_time, validate_asset,
+    verify_file,
 };
+
+/// 下载元数据记录读取上限。
+const CACHE_RECORD_BUDGET: u64 = 64 * 1024;
 
 /// 后台写者串行:过期写者不能覆盖新代际的结果。
 static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -68,13 +72,8 @@ pub(super) fn save_job(
 
 /// 安装结果比下载缓存新 → 失败证据优先(下载侧记录已过期)。
 pub(super) fn supersedes(result: &Path) -> bool {
-    let modified = |path: &Path| {
-        std::fs::metadata(path)
-            .and_then(|file| file.modified())
-            .ok()
-    };
     matches!(
-        (modified(result), modified(&path_for_compare(result))),
+        (modified_time(result), modified_time(&path_for_compare(result))),
         (Some(result), Some(cache)) if cache > result
     )
 }
@@ -94,12 +93,8 @@ fn path_for_compare(result: &Path) -> PathBuf {
 
 /// 失败记录 mtime 晚于提示状态 mtime = 用户还没见过这次失败。
 pub(super) fn failure_unseen_at(root: &Path, prompt_state: &Path) -> bool {
-    let failure = std::fs::metadata(path(root))
-        .and_then(|file| file.modified())
-        .ok();
-    let prompted = std::fs::metadata(prompt_state)
-        .and_then(|file| file.modified())
-        .ok();
+    let failure = modified_time(&path(root));
+    let prompted = modified_time(prompt_state);
     match (failure, prompted) {
         (Some(failure), Some(prompted)) => failure > prompted,
         (_, None) => true,
@@ -110,10 +105,10 @@ pub(super) fn failure_unseen_at(root: &Path, prompt_state: &Path) -> bool {
 /// 启动恢复:缓存记录 + 文件重新校验双证据。
 pub(super) fn load_at(root: &Path) -> Option<(UpdateAsset, DownloadStatus)> {
     let file = std::fs::File::open(path(root)).ok()?;
-    if file.metadata().ok()?.len() > 64 * 1024 {
+    if file.metadata().ok()?.len() > CACHE_RECORD_BUDGET {
         return None;
     }
-    let record: Record = serde_json::from_reader(file.take(64 * 1024)).ok()?;
+    let record: Record = serde_json::from_reader(file.take(CACHE_RECORD_BUDGET)).ok()?;
     validate_asset(&record.asset).ok()?;
     let status = if let Some(error) = record.failure {
         if record.installation {
@@ -124,7 +119,7 @@ pub(super) fn load_at(root: &Path) -> Option<(UpdateAsset, DownloadStatus)> {
     } else {
         let (_, path) = download_paths_at(root, &record.asset).ok()?;
         match verify_file(&path, &record.asset) {
-            Ok(bytes) => DownloadStatus::Ready { path, bytes },
+            Ok(()) => DownloadStatus::Ready { path },
             Err(error) => DownloadStatus::Failed(error),
         }
     };
@@ -132,7 +127,6 @@ pub(super) fn load_at(root: &Path) -> Option<(UpdateAsset, DownloadStatus)> {
 }
 
 /// 会话内失败写回缓存(handoff 失败路径消费;安装弹窗归提示步)。
-#[allow(dead_code)]
 pub(super) fn record_installation_failure(
     root: &Path,
     asset: &UpdateAsset,
@@ -144,31 +138,13 @@ pub(super) fn record_installation_failure(
 #[cfg(test)]
 mod cache_tests {
     use super::*;
-    use sha2::{Digest as _, Sha256};
-
-    fn asset(body: &[u8]) -> UpdateAsset {
-        let name = "slTerminal-v1.6.0-windows-x64-setup.exe";
-        UpdateAsset {
-            version: "1.6.0".to_owned(),
-            url: format!(
-                "https://github.com/LiuShenLan/slTerminal/releases/download/v1.6.0/{name}"
-            ),
-            name: name.to_owned(),
-            size: Some(body.len() as u64),
-            digest: Some(
-                Sha256::digest(body)
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect(),
-            ),
-        }
-    }
+    use crate::update_download::test_support::installer_asset;
 
     #[test]
     fn ready_state_survives_a_restart_only_with_a_verified_file() {
         let root = tempfile::tempdir().unwrap();
         let body = b"MZcached installer";
-        let asset = asset(body);
+        let asset = installer_asset("1.6.0", body);
         let (_, final_path) = download_paths_at(root.path(), &asset).unwrap();
         std::fs::write(&final_path, body).unwrap();
         save_at(
@@ -176,7 +152,6 @@ mod cache_tests {
             &asset,
             &DownloadStatus::Ready {
                 path: final_path.clone(),
-                bytes: body.len() as u64,
             },
         )
         .unwrap();
@@ -192,7 +167,7 @@ mod cache_tests {
     #[test]
     fn installation_failures_persist_and_compare_against_prompt_state() {
         let root = tempfile::tempdir().unwrap();
-        let asset = asset(b"MZinstaller");
+        let asset = installer_asset("1.6.0", b"MZinstaller");
         let prompt = root.path().join("update_state.json");
         std::fs::write(&prompt, b"{}").unwrap();
         record_installation_failure(root.path(), &asset, "setup failed".into()).unwrap();
@@ -207,7 +182,7 @@ mod cache_tests {
     #[test]
     fn cancelled_writers_never_leave_a_stale_record() {
         let root = tempfile::tempdir().unwrap();
-        let asset = asset(b"MZinstaller");
+        let asset = installer_asset("1.6.0", b"MZinstaller");
         let job = super::super::begin_download_session(&asset).unwrap();
         super::super::cancel(&asset);
         save_job(
@@ -215,7 +190,6 @@ mod cache_tests {
             &job,
             &DownloadStatus::Ready {
                 path: root.path().join("x"),
-                bytes: 1,
             },
         )
         .unwrap();

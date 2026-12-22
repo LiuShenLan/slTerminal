@@ -4,19 +4,11 @@
 
 /// 诊断快照使用的 OS 身份；平台差异只在本层。
 pub(crate) fn os_identity() -> String {
-    #[cfg(windows)]
-    {
-        format!("windows-{}", windows_build_number())
-    }
-    #[cfg(not(windows))]
-    {
-        "non-windows".to_owned()
-    }
+    format!("windows-{}", windows_build_number())
 }
 
 /// `GetVersionEx` 受应用兼容清单影响;RtlGetVersion 才能可靠取得真实系统
 /// 构建号。缓存结果,避免重复进内核。
-#[cfg(windows)]
 pub(crate) fn windows_build_number() -> u32 {
     static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *BUILD.get_or_init(|| {
@@ -29,12 +21,6 @@ pub(crate) fn windows_build_number() -> u32 {
         let status = unsafe { RtlGetVersion(&mut info) };
         if status == 0 { info.dwBuildNumber } else { 0 }
     })
-}
-
-#[cfg(not(windows))]
-pub(crate) fn windows_build_number() -> u32 {
-    // 非 Windows 构建只供测试编译；能力判定按最新系统处理。
-    u32::MAX
 }
 
 /// 规范化机器名：空白与缺失落到稳定占位，避免空主键。
@@ -57,7 +43,7 @@ pub(crate) fn machine_key() -> String {
 }
 
 /// 本机 DNS 主机名；失败返回 None 由调用方落到占位。
-#[cfg(all(windows, not(test)))]
+#[cfg(not(test))]
 fn host_name() -> Option<String> {
     use windows_sys::Win32::System::SystemInformation::{
         ComputerNameDnsHostname, GetComputerNameExW,
@@ -78,11 +64,6 @@ fn host_name() -> Option<String> {
         return None;
     }
     String::from_utf16(&buffer[..size as usize]).ok()
-}
-
-#[cfg(all(not(windows), not(test)))]
-fn host_name() -> Option<String> {
-    None
 }
 
 #[cfg(test)]

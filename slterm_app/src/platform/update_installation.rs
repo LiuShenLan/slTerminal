@@ -6,11 +6,6 @@
 //!
 //! 原生创建时间身份用于防「PID 回收后冒名授权」:participant 的 pid 与
 //! 创建时间必须同时匹配,helper 才认可旧进程已退出。
-//!
-//! **未消费件登记。** 本模块全部入口由 `update_download::handoff` 的生产
-//! 链引用;handoff 的安装授权 UI 归更新弹窗步,当前只有单元层测试执行,故
-//! 整模块豁免 dead_code(与 handoff.rs 同一登记)。
-#![allow(dead_code)]
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -100,17 +95,14 @@ pub(crate) fn current_process_created_at_ms() -> io::Result<u64> {
 /// helper 是独立进程:应用退出后它继续等待 commit/失败回滚;日志只进
 /// 事务目录,绝不回灌宿主控制台。
 pub(crate) fn spawn_helper(helper: &Path, plan: &Path) -> io::Result<Child> {
-    use std::os::windows::process::CommandExt as _;
     use std::process::{Command, Stdio};
-
-    /// CREATE_NO_WINDOW:helper 无控制台,不闪窗。
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     let powershell = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Windows 目录不可用"))?
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    Command::new(powershell)
+    let mut command = Command::new(powershell);
+    command
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -123,9 +115,8 @@ pub(crate) fn spawn_helper(helper: &Path, plan: &Path) -> io::Result<Child> {
         .arg(plan)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
+        .stderr(Stdio::null());
+    super::process::hidden_command(&mut command).spawn()
 }
 
 /// 安装目录 = 可执行文件所在目录,且必须是安装器管理的安装(Inno 卸载器

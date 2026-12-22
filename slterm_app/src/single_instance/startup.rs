@@ -92,53 +92,19 @@ fn handover_intent(working_directory: Option<&Path>) -> io::Result<HandoverInten
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::io;
     use std::net::TcpListener;
     use std::path::Path;
-    use std::sync::Mutex;
-    use std::sync::mpsc;
     use std::time::Duration;
 
     use super::super::credentials::load_or_create_at;
     use super::super::discovery::publish_at;
-    use super::super::service::SingleInstanceService;
+    use super::super::test_support::{MemoryCredentialStore, reject_next_handover, start_service};
     use super::{InstanceStartup, start_instance_at};
-    use crate::app_shell::SltermShellEvent;
     use crate::platform::instance::acquire_at;
-    use crate::secrets::{CredentialStore, SecretBytes};
+    use crate::secrets::CredentialStore;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-    #[derive(Default)]
-    struct MemoryCredentialStore {
-        entries: Mutex<HashMap<String, Vec<u8>>>,
-    }
-
-    impl CredentialStore for MemoryCredentialStore {
-        fn load(&self, target: &str) -> io::Result<Option<SecretBytes>> {
-            Ok(self
-                .entries
-                .lock()
-                .expect("内存凭据锁")
-                .get(target)
-                .cloned()
-                .map(SecretBytes::new))
-        }
-
-        fn store(&self, target: &str, secret: &[u8]) -> io::Result<()> {
-            self.entries
-                .lock()
-                .expect("内存凭据锁")
-                .insert(target.to_owned(), secret.to_vec());
-            Ok(())
-        }
-
-        fn delete(&self, target: &str) -> io::Result<()> {
-            self.entries.lock().expect("内存凭据锁").remove(target);
-            Ok(())
-        }
-    }
 
     fn start_at(
         root: &Path,
@@ -152,22 +118,6 @@ mod tests {
             working_directory,
             store,
         )
-    }
-
-    fn start_service(
-        root: &Path,
-        store: &dyn CredentialStore,
-    ) -> (SingleInstanceService, mpsc::Receiver<SltermShellEvent>) {
-        let (events, receiver) = mpsc::sync_channel(64);
-        let mut service = SingleInstanceService::start_at(
-            events,
-            store,
-            &root.join("endpoint.json"),
-            TEST_TIMEOUT,
-        )
-        .expect("绑定真实 loopback 服务");
-        service.publish_discovery().expect("开放真实服务");
-        (service, receiver)
     }
 
     fn expect_error(result: io::Result<InstanceStartup>) -> io::Error {
@@ -224,17 +174,8 @@ mod tests {
         let _primary = acquire_at(&temp.path().join("instance"))
             .unwrap()
             .expect("测试首实例必须持锁");
-        let (mut service, receiver) = start_service(temp.path(), &store);
-        let reply = std::thread::spawn(move || {
-            let SltermShellEvent::Handover { completion, .. } =
-                receiver.recv_timeout(TEST_TIMEOUT).unwrap()
-            else {
-                panic!("服务只能投递 Handover");
-            };
-            completion
-                .try_send(Err(crate::single_instance::HandoverFailure::Closing))
-                .unwrap();
-        });
+        let (mut service, receiver) = start_service(temp.path(), &store, TEST_TIMEOUT);
+        let reply = reject_next_handover(receiver, TEST_TIMEOUT);
         let error = expect_error(start_at(temp.path(), &store, None));
         assert_eq!(error.kind(), io::ErrorKind::Other);
         reply.join().unwrap();

@@ -11,12 +11,11 @@
 //! 明确拒绝:嵌 token、猜包 URL、把 API 失败当最新。重定向只证明版本,
 //! 不授予安装权限;无 manifest 条目时只保留手动下载。
 
-use std::time::Duration;
-
 use ureq::ResponseExt as _;
 
 use super::LatestRelease;
 use super::RELEASE_DOWNLOAD_PREFIX;
+use super::{DISCOVERY_TIMEOUT, REQUEST_USER_AGENT};
 
 const LATEST_PAGE: &str = "https://github.com/LiuShenLan/slTerminal/releases/latest";
 const TAG_PREFIX: &str = "https://github.com/LiuShenLan/slTerminal/releases/tag/";
@@ -24,16 +23,23 @@ const TAG_PREFIX: &str = "https://github.com/LiuShenLan/slTerminal/releases/tag/
 pub(super) fn fetch_latest(status: u16) -> Result<LatestRelease, String> {
     log::info!("update-check: API returned HTTP {status}; checking official latest-release page");
     // github.com 与 api.github.com 的代理设置独立解析。
-    let agent = crate::update_proxy::agent(LATEST_PAGE, Duration::from_secs(10));
-    let uri = redirected_uri(&agent, LATEST_PAGE)
-        .map_err(|error| format!("GitHub HTTP {status}; release page failed: {error}"))?;
+    let agent = crate::update_proxy::agent(LATEST_PAGE, DISCOVERY_TIMEOUT);
+    let uri = redirected_uri(&agent, LATEST_PAGE).map_err(|error| {
+        format!(
+            "GitHub HTTP {status}; release page failed: {}",
+            crate::update_proxy::error_text(error)
+        )
+    })?;
     let mut release = release_from_uri(&uri)
         .ok_or_else(|| "官方 latest release 页面不是可识别的稳定 tag".to_owned())?;
     // 官方 manifest 恢复受验证的下载元数据;不可用时仍保留版本发现(手动
     // 下载),绝不由 tag 猜包 URL。
     let url = format!("{RELEASE_DOWNLOAD_PREFIX}v{}/SHA256SUMS", release.version);
-    let agent = crate::update_proxy::agent(&url, Duration::from_secs(10));
-    if let Ok(mut response) = agent.get(&url).header("User-Agent", "slterm").call()
+    let agent = crate::update_proxy::agent(&url, DISCOVERY_TIMEOUT);
+    if let Ok(mut response) = agent
+        .get(&url)
+        .header("User-Agent", REQUEST_USER_AGENT)
+        .call()
         && let Ok(text) = response
             .body_mut()
             .with_config()
@@ -48,7 +54,7 @@ pub(super) fn fetch_latest(status: u16) -> Result<LatestRelease, String> {
 fn redirected_uri(agent: &ureq::Agent, url: &str) -> Result<String, ureq::Error> {
     let response = agent
         .get(url)
-        .header("User-Agent", "slterm")
+        .header("User-Agent", REQUEST_USER_AGENT)
         .header("Accept", "text/html")
         .config()
         .max_redirects(5)

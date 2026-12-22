@@ -62,71 +62,20 @@ fn validate_credential(secret: &SecretBytes) -> io::Result<()> {
 }
 
 fn generate_credential() -> io::Result<SecretBytes> {
-    generate_credential_with(|random| {
-        getrandom::fill(random)
-            .map_err(|error| io::Error::other(format!("系统随机源失败: {error}")))
-    })
-}
-
-fn generate_credential_with(
-    fill_random: impl FnOnce(&mut [u8]) -> io::Result<()>,
-) -> io::Result<SecretBytes> {
     let mut random = Zeroizing::new([0_u8; RANDOM_BYTES]);
-    fill_random(&mut random[..])?;
+    auth::fill_random(&mut random[..])?;
     let encoded = Zeroizing::new(auth::hex(&random[..]));
     Ok(SecretBytes::new(encoded.as_bytes().to_vec()))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::io;
     use std::path::PathBuf;
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{credential_target_at, load_credential_at, load_or_create_at, validate_credential};
-    use crate::secrets::{CredentialStore, SecretBytes};
-
-    struct MemoryStore {
-        entries: Mutex<HashMap<String, Vec<u8>>>,
-        stores: AtomicUsize,
-    }
-
-    impl Default for MemoryStore {
-        fn default() -> Self {
-            Self {
-                entries: Mutex::new(HashMap::new()),
-                stores: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    impl CredentialStore for MemoryStore {
-        fn load(&self, target: &str) -> io::Result<Option<SecretBytes>> {
-            Ok(self
-                .entries
-                .lock()
-                .unwrap()
-                .get(target)
-                .cloned()
-                .map(SecretBytes::new))
-        }
-
-        fn store(&self, target: &str, secret: &[u8]) -> io::Result<()> {
-            self.stores.fetch_add(1, Ordering::SeqCst);
-            self.entries
-                .lock()
-                .unwrap()
-                .insert(target.to_owned(), secret.to_vec());
-            Ok(())
-        }
-
-        fn delete(&self, target: &str) -> io::Result<()> {
-            self.entries.lock().unwrap().remove(target);
-            Ok(())
-        }
-    }
+    use crate::secrets::SecretBytes;
+    use crate::single_instance::test_support::MemoryCredentialStore;
 
     fn local_root(name: &str) -> PathBuf {
         PathBuf::from(format!("C:/{name}"))
@@ -134,32 +83,28 @@ mod tests {
 
     #[test]
     fn invalid_persisted_value_is_rejected_without_overwrite() {
-        let store = MemoryStore::default();
+        let store = MemoryCredentialStore::default();
         let root = local_root("invalid");
         let target = credential_target_at(&root);
-        store
-            .entries
-            .lock()
-            .unwrap()
-            .insert(target.clone(), b"sk-test-short".to_vec());
+        store.insert_raw(target.clone(), b"sk-test-short".to_vec());
 
         let error = load_or_create_at(&root, &store).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert_eq!(
-            store.entries.lock().unwrap().get(&target).unwrap(),
-            b"sk-test-short"
+            store.raw(&target).as_deref(),
+            Some(b"sk-test-short".as_slice())
         );
-        assert_eq!(store.stores.load(Ordering::SeqCst), 0);
+        assert_eq!(store.store_count(), 0);
     }
 
     #[test]
     fn client_load_never_creates_missing_credential() {
-        let store = MemoryStore::default();
+        let store = MemoryCredentialStore::default();
         let root = local_root("missing");
         let error = load_credential_at(&root, &store).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        assert_eq!(store.stores.load(Ordering::SeqCst), 0);
-        assert!(store.entries.lock().unwrap().is_empty());
+        assert_eq!(store.store_count(), 0);
+        assert!(store.is_empty());
     }
 
     #[test]

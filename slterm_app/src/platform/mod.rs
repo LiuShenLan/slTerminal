@@ -6,19 +6,15 @@
 // 凭据管理器通用封装:业务域只经 crate::secrets 门面消费。
 pub(crate) mod animation;
 pub(crate) mod close_dialog;
-#[allow(dead_code)] // 生产消费点归凭据域;平台三原语由单元测试锁定。
 pub(crate) mod credentials;
 pub(crate) mod dialog_com;
 pub mod dirs;
 // 安装渠道门禁:外部托管渠道不参与自更新。
 pub(crate) mod distribution;
-#[allow(dead_code)] // 生产消费点归 AppRoot Document 打开任务。
 pub(crate) mod document_paths;
-/// DPAPI CurrentUser 加密原语；消费点归恢复点落盘。
-#[allow(dead_code)]
+/// 进程提权态探针：会话持久化 isolated 语义的判据。
 pub(crate) mod elevation;
 // 系统文件操作:回收站删除 + 系统处理器打开。
-#[allow(dead_code)] // 生产消费归文件与 Git 阶段。
 pub(crate) mod file_operations;
 pub(crate) mod folder_dialog;
 pub(crate) mod instance;
@@ -26,14 +22,12 @@ pub(crate) mod keyboard;
 pub(crate) mod local_environment;
 pub(crate) mod machine;
 // 原生通知(AUMID 注册 + WinRT toast MTA worker)。
-#[allow(dead_code)] // 通知展示由后续领域协调器接入。
 pub(crate) mod notifications;
 // 系统 locale 探测源文件(src/platform/locale.rs)经 `i18n::locale` 的
 // `#[path]` 复编进查询核心;此处不再二次挂模块(独立合同 workspace 复编
 // 同一份实现,不引入应用壳)。
 pub(crate) mod process;
 // 有界可取消子进程输出:git 读取的 3s/1MB 预算原语。
-#[allow(dead_code)] // 消费点 = git::repository 的有界读取。
 pub(crate) mod process_output;
 pub(crate) mod process_snapshot;
 pub(crate) mod project_paths;
@@ -42,7 +36,6 @@ pub(crate) mod save_dialog;
 pub(crate) mod save_io;
 // 系统关机/注销守卫：取消本次会话结束并转交统一关闭链。
 pub(crate) mod session_end;
-#[allow(dead_code)] // 登录启动设置归 Windows 与发布阶段。
 pub(crate) mod startup;
 // 系统代理单点：更新请求与终端子进程环境共用同一解析。
 pub(crate) mod system_proxy;

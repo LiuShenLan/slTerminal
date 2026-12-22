@@ -56,6 +56,36 @@ pub(crate) fn agent(target_url: &str, timeout: Duration) -> ureq::Agent {
         .new_agent()
 }
 
+/// 网络错误用稳定类别解释;不把代理 URL、认证信息或 CDN 查询串拼进日志/状态。
+pub(crate) fn error_text(error: ureq::Error) -> String {
+    use std::io::ErrorKind;
+
+    use ureq::Error;
+
+    match error {
+        Error::HostNotFound => "更新服务器域名解析失败".to_owned(),
+        Error::Tls(_) | Error::Rustls(_) | Error::TlsRequired => {
+            "更新服务器 TLS 校验失败".to_owned()
+        }
+        Error::Timeout(_) => "更新请求超时".to_owned(),
+        Error::Io(ref io) if io.kind() == ErrorKind::ConnectionRefused => {
+            "更新服务器拒绝连接".to_owned()
+        }
+        Error::Io(ref io) if io.kind() == ErrorKind::TimedOut => "更新请求超时".to_owned(),
+        Error::Io(ref io)
+            if matches!(
+                io.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe
+            ) =>
+        {
+            "更新下载中断".to_owned()
+        }
+        Error::ConnectProxyFailed(_) | Error::InvalidProxyUrl => "更新代理不可用".to_owned(),
+        Error::StatusCode(status) => format!("更新服务器返回 HTTP {status}"),
+        _ => "更新网络请求失败".to_owned(),
+    }
+}
+
 /// 由代理 URL 与 no-proxy 列表构造 `ureq::Proxy`。不走 `Proxy::new`,因为
 /// 它没有附加 no-proxy 列表的入口;带认证信息时按 ureq 的约定原样传递。
 fn proxy_from_url(url: &str, no_proxy: &[String]) -> Result<Proxy, ureq::Error> {
@@ -90,7 +120,6 @@ fn proxy_from_url(url: &str, no_proxy: &[String]) -> Result<Proxy, ureq::Error> 
     builder.build()
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 fn target_scheme(target_url: &str) -> &str {
     target_url
         .split_once("://")
@@ -150,5 +179,26 @@ mod update_proxy_tests {
         assert_eq!(timeouts.recv_response, None);
         assert_eq!(timeouts.recv_body, None);
         assert!(client.config().https_only());
+    }
+
+    #[test]
+    fn network_error_text_is_closed_and_never_echoes_transport_details() {
+        use ureq::Error;
+
+        assert_eq!(
+            super::error_text(Error::HostNotFound),
+            "更新服务器域名解析失败"
+        );
+        assert_eq!(
+            super::error_text(Error::StatusCode(503)),
+            "更新服务器返回 HTTP 503"
+        );
+        assert_eq!(super::error_text(Error::InvalidProxyUrl), "更新代理不可用");
+        let secret = "sk-test-proxy";
+        let error = Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            secret,
+        ));
+        assert_eq!(super::error_text(error), "更新服务器拒绝连接");
     }
 }

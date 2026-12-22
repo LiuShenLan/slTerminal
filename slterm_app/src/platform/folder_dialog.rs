@@ -6,15 +6,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     FILEOPENDIALOGOPTIONS, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog,
-    IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+    IFileOpenDialog,
 };
-use windows::core::HSTRING;
 
-use super::dialog_com::{ComApartment, com_error, dialog_selection_path, is_cancelled};
+use super::dialog_com::{ComApartment, com_error, configure_dialog, show_dialog_selection};
 
 fn pick_from_open_dialog(
     owner: Option<isize>,
@@ -28,32 +26,8 @@ fn pick_from_open_dialog(
     unsafe {
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
             .map_err(|error| com_error(error.code(), operation))?;
-        let current = dialog
-            .GetOptions()
-            .map_err(|error| com_error(error.code(), operation))?;
-        dialog
-            .SetOptions(current | options)
-            .map_err(|error| com_error(error.code(), operation))?;
-        if let Some(start) = start {
-            // 起点只影响初始位置；失败时沿用系统上次位置。
-            let folder: windows::core::Result<IShellItem> =
-                SHCreateItemFromParsingName(&HSTRING::from(start.as_os_str()), None);
-            if let Ok(folder) = folder {
-                let _ = dialog.SetFolder(&folder);
-            }
-        }
-        let hwnd = owner.map(|handle| HWND(handle as *mut _));
-        if let Err(error) = dialog.Show(hwnd) {
-            return if is_cancelled(error.code()) {
-                Ok(None)
-            } else {
-                Err(com_error(error.code(), operation))
-            };
-        }
-        let item = dialog
-            .GetResult()
-            .map_err(|error| com_error(error.code(), operation))?;
-        dialog_selection_path(&item, operation).map(Some)
+        configure_dialog(&dialog, options, start, None, operation)?;
+        show_dialog_selection(&dialog, owner, operation)
     }
 }
 

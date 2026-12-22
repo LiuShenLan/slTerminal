@@ -49,18 +49,12 @@ fn require_direct(distribution: Distribution) -> Result<(), String> {
 }
 
 fn detect() -> Distribution {
-    #[cfg(windows)]
-    {
-        std::env::current_exe()
-            .and_then(std::fs::canonicalize)
-            .map(|executable| from_marker(&executable))
-            .unwrap_or(Distribution::Unrecognized)
-    }
-    #[cfg(not(windows))]
-    Distribution::Direct
+    std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map(|executable| from_marker(&executable))
+        .unwrap_or(Distribution::Unrecognized)
 }
 
-#[cfg(any(windows, test))]
 fn from_marker(executable: &Path) -> Distribution {
     use std::io::Read as _;
 
@@ -84,7 +78,6 @@ fn from_marker(executable: &Path) -> Distribution {
     parse_marker(&bytes)
 }
 
-#[cfg(any(windows, test))]
 fn parse_marker(bytes: &[u8]) -> Distribution {
     if bytes.len() <= 32 && bytes.trim_ascii() == b"scoop" {
         Distribution::Scoop

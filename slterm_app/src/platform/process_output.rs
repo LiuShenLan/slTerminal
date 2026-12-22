@@ -12,15 +12,15 @@ use std::time::{Duration, Instant};
 #[derive(Debug)]
 pub(crate) enum ProcessOutputError {
     Spawn(io::Error),
-    Io(io::Error),
+    Io,
     Cancelled,
     Timeout,
     OutputLimit { limit: usize },
 }
 
 impl From<io::Error> for ProcessOutputError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
+    fn from(_error: io::Error) -> Self {
+        Self::Io
     }
 }
 
@@ -48,7 +48,7 @@ pub(crate) fn run_cancellable(
         .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?);
-    super::process::configure_process_group(&mut command);
+    super::process::hidden_command(&mut command);
     let mut child = command.spawn().map_err(ProcessOutputError::Spawn)?;
     let group = match super::process::ProcessGroup::attach(&child) {
         Ok(group) => group,

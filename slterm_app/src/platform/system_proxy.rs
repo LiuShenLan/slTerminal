@@ -5,6 +5,8 @@
 //! `http=`/`https=`/`socks=` 条目；socks 归一为 `socks5://`，避免把
 //! SOCKS 端口当 HTTP 代理。
 
+const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+
 /// 已启用的系统代理投影；空字段表示该协议没有单独条目。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SystemProxy {
@@ -49,99 +51,78 @@ impl SystemProxy {
 
 /// 读取当前用户的系统代理；未启用、缺值或读取失败返回 `None`。
 pub(crate) fn read() -> Option<SystemProxy> {
-    internal::read()
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(INTERNET_SETTINGS)
+        .ok()?;
+    let enabled: u32 = key.get_value("ProxyEnable").ok()?;
+    if enabled != 1 {
+        return None;
+    }
+    let server: String = key.get_value("ProxyServer").ok()?;
+    let overrides: String = key.get_value("ProxyOverride").unwrap_or_default();
+    parse(&server, &overrides)
 }
 
 /// 把 `ProxyServer` 与 `ProxyOverride` 原文解析成代理投影（测试与夹具入口）。
-#[cfg(test)]
 pub(crate) fn parse(server: &str, overrides: &str) -> Option<SystemProxy> {
-    internal::parse(server, overrides)
+    let server = server.trim();
+    if server.is_empty() {
+        return None;
+    }
+    let no_proxy = overrides
+        .split(';')
+        .map(str::trim)
+        // `<local>` 表示「不带点的主机名」；环境变量与更新请求都无法表达。
+        .filter(|entry| !entry.is_empty() && *entry != "<local>")
+        .map(str::to_owned)
+        .collect();
+
+    if !server.contains('=') {
+        let url = with_http_scheme(server);
+        return Some(SystemProxy {
+            http: Some(url.clone()),
+            https: Some(url),
+            socks: None,
+            no_proxy,
+        });
+    }
+
+    let mut proxy = SystemProxy {
+        no_proxy,
+        ..SystemProxy::default()
+    };
+    for part in server.split(';') {
+        // Windows 会写入 `ftp=` 等额外条目，末尾也常有 `;`。
+        let Some((protocol, address)) = part.split_once('=') else {
+            continue;
+        };
+        let address = address.trim();
+        if address.is_empty() {
+            continue;
+        }
+        match protocol.trim().to_ascii_lowercase().as_str() {
+            "http" => proxy.http = Some(with_http_scheme(address)),
+            "https" => proxy.https = Some(with_http_scheme(address)),
+            "socks" => proxy.socks = Some(with_socks_scheme(address)),
+            _ => {}
+        }
+    }
+    (proxy.http.is_some() || proxy.https.is_some() || proxy.socks.is_some()).then_some(proxy)
 }
 
-mod internal {
-    const INTERNET_SETTINGS: &str = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-
-    use super::SystemProxy;
-
-    #[cfg(windows)]
-    pub(super) fn read() -> Option<SystemProxy> {
-        let key = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-            .open_subkey(INTERNET_SETTINGS)
-            .ok()?;
-        let enabled: u32 = key.get_value("ProxyEnable").ok()?;
-        if enabled != 1 {
-            return None;
-        }
-        let server: String = key.get_value("ProxyServer").ok()?;
-        let overrides: String = key.get_value("ProxyOverride").unwrap_or_default();
-        parse(&server, &overrides)
+fn with_http_scheme(address: &str) -> String {
+    if address.contains("://") {
+        address.to_owned()
+    } else {
+        format!("http://{address}")
     }
+}
 
-    #[cfg(not(windows))]
-    pub(super) fn read() -> Option<SystemProxy> {
-        None
-    }
-
-    pub(super) fn parse(server: &str, overrides: &str) -> Option<SystemProxy> {
-        let server = server.trim();
-        if server.is_empty() {
-            return None;
-        }
-        let no_proxy = overrides
-            .split(';')
-            .map(str::trim)
-            // `<local>` 表示「不带点的主机名」；环境变量与更新请求都无法表达。
-            .filter(|entry| !entry.is_empty() && *entry != "<local>")
-            .map(str::to_owned)
-            .collect();
-
-        if !server.contains('=') {
-            let url = with_http_scheme(server);
-            return Some(SystemProxy {
-                http: Some(url.clone()),
-                https: Some(url),
-                socks: None,
-                no_proxy,
-            });
-        }
-
-        let mut proxy = SystemProxy {
-            no_proxy,
-            ..SystemProxy::default()
-        };
-        for part in server.split(';') {
-            // Windows 会写入 `ftp=` 等额外条目，末尾也常有 `;`。
-            let Some((protocol, address)) = part.split_once('=') else {
-                continue;
-            };
-            let address = address.trim();
-            if address.is_empty() {
-                continue;
-            }
-            match protocol.trim().to_ascii_lowercase().as_str() {
-                "http" => proxy.http = Some(with_http_scheme(address)),
-                "https" => proxy.https = Some(with_http_scheme(address)),
-                "socks" => proxy.socks = Some(with_socks_scheme(address)),
-                _ => {}
-            }
-        }
-        (proxy.http.is_some() || proxy.https.is_some() || proxy.socks.is_some()).then_some(proxy)
-    }
-
-    fn with_http_scheme(address: &str) -> String {
-        if address.contains("://") {
-            address.to_owned()
-        } else {
-            format!("http://{address}")
-        }
-    }
-
-    fn with_socks_scheme(address: &str) -> String {
-        if address.contains("://") {
-            address.to_owned()
-        } else {
-            format!("socks5://{address}")
-        }
+fn with_socks_scheme(address: &str) -> String {
+    if address.contains("://") {
+        address.to_owned()
+    } else {
+        format!("socks5://{address}")
     }
 }
 

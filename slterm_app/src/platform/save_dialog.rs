@@ -7,15 +7,12 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog, IShellItem,
-    SHCreateItemFromParsingName,
+    FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog,
 };
-use windows::core::HSTRING;
 
-use super::dialog_com::{ComApartment, com_error, dialog_selection_path, is_cancelled};
+use super::dialog_com::{ComApartment, com_error, configure_dialog, show_dialog_selection};
 
 /// 用户选定的另存为目标；`None` = 取消。
 pub(crate) fn pick_save_target(
@@ -28,35 +25,14 @@ pub(crate) fn pick_save_target(
     unsafe {
         let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
             .map_err(|error| com_error(error.code(), "保存对话框"))?;
-        let options = dialog
-            .GetOptions()
-            .map_err(|error| com_error(error.code(), "保存对话框"))?;
-        dialog
-            .SetOptions(options | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT)
-            .map_err(|error| com_error(error.code(), "保存对话框"))?;
-        if let Some(parent) = suggested.parent() {
-            // 缺省目录只影响起点；失败时沿用系统上次位置。
-            let folder: windows::core::Result<IShellItem> =
-                SHCreateItemFromParsingName(&HSTRING::from(parent.as_os_str()), None);
-            if let Ok(folder) = folder {
-                let _ = dialog.SetFolder(&folder);
-            }
-        }
-        if let Some(name) = suggested.file_name() {
-            let _ = dialog.SetFileName(&HSTRING::from(name));
-        }
-        let hwnd = owner.map(|handle| HWND(handle as *mut _));
-        if let Err(error) = dialog.Show(hwnd) {
-            return if is_cancelled(error.code()) {
-                Ok(None)
-            } else {
-                Err(com_error(error.code(), "保存对话框"))
-            };
-        }
-        let item = dialog
-            .GetResult()
-            .map_err(|error| com_error(error.code(), "保存对话框"))?;
-        dialog_selection_path(&item, "保存对话框").map(Some)
+        configure_dialog(
+            &dialog,
+            FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT,
+            suggested.parent(),
+            suggested.file_name(),
+            "保存对话框",
+        )?;
+        show_dialog_selection(&dialog, owner, "保存对话框")
     }
 }
 

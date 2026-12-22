@@ -19,6 +19,7 @@ use ::windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use ::windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use ::windows::core::{IInspectable, Interface};
 use slterm_settings::NotificationDuration;
+use slterm_terminal::tty::windows::win32_string;
 use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW};
 
@@ -146,15 +147,43 @@ pub(super) fn shutdown() {
     shutdown_slot(&WORKER);
 }
 
+/// MTA 初始化守卫：仅本线程初始化成功时在 Drop 中反初始化。
+struct MtaApartment {
+    owns_com: bool,
+}
+
+impl MtaApartment {
+    fn initialize() -> Result<Self, ::windows::core::HRESULT> {
+        let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if init.is_ok() {
+            Ok(Self { owns_com: true })
+        } else if init == RPC_E_CHANGED_MODE {
+            Ok(Self { owns_com: false })
+        } else {
+            Err(init)
+        }
+    }
+}
+
+impl Drop for MtaApartment {
+    fn drop(&mut self) {
+        if self.owns_com {
+            // SAFETY: 仅释放本线程 MtaApartment::initialize 成功的初始化。
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
 #[cfg_attr(test, allow(dead_code))]
 fn run(receiver: mpsc::Receiver<Request>) {
     // 全部 WinRT 对象活在这条 MTA 线程;回调只向壳事件队列投递。
-    let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let owns_com = init.is_ok();
-    if init.is_err() && init != RPC_E_CHANGED_MODE {
-        log::warn!("notify: COM initialization failed: {init:?}");
-        return;
-    }
+    let _apartment = match MtaApartment::initialize() {
+        Ok(apartment) => apartment,
+        Err(init) => {
+            log::warn!("notify: COM initialization failed: {init:?}");
+            return;
+        }
+    };
     let mut live = VecDeque::new();
     for request in receiver {
         // 时长是设置键的消费面:在组装 xml 的 worker 处读当前值。
@@ -169,19 +198,14 @@ fn run(receiver: mpsc::Receiver<Request>) {
             Err(error) => log::warn!("notify: native delivery failed: {error}"),
         }
     }
-    drop(live);
-    if owns_com {
-        unsafe { CoUninitialize() };
-    }
 }
 
 /// 诊断通道的同步投递(CLI 进程;当前线程初始化 MTA)。
 pub(super) fn show_sync(title: &str, body: &str) -> Result<(), String> {
-    let init = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let owns_com = init.is_ok();
-    if init.is_err() && init != RPC_E_CHANGED_MODE {
-        return Err(format!("COM initialization failed: {init:?}"));
-    }
+    let _apartment = match MtaApartment::initialize() {
+        Ok(apartment) => apartment,
+        Err(init) => return Err(format!("COM initialization failed: {init:?}")),
+    };
     let duration = crate::settings_store::load_runtime_settings().notification_duration;
     let result = show_request(
         Request {
@@ -202,9 +226,7 @@ pub(super) fn show_sync(title: &str, body: &str) -> Result<(), String> {
         }
         Err(error) => Err(error.to_string()),
     };
-    if owns_com {
-        unsafe { CoUninitialize() };
-    }
+    // `_apartment` 在 outcome 就绪后才 Drop,保证 CoUninitialize 最后执行。
     outcome
 }
 
@@ -337,29 +359,18 @@ pub(super) fn register_aumid() -> Result<(), String> {
     Ok(())
 }
 
-/// Toast 图标候选：只认随包母版布局 `assets/app-icon.png`。
-fn icon_candidates(exe_directory: Option<&Path>) -> Vec<PathBuf> {
-    exe_directory
-        .map(|directory| directory.join("assets").join("app-icon.png"))
-        .into_iter()
-        .collect()
-}
-
-/// 物化/发现的 logo 路径(诊断命令打印)。
+/// Toast 图标路径：只认随包母版布局 `assets/app-icon.png`。
 pub(super) fn icon_path() -> Option<PathBuf> {
-    let directory = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    icon_candidates(directory.as_deref())
-        .into_iter()
-        .find(|path| path.is_file())
+    let directory = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let icon = directory.join("assets").join("app-icon.png");
+    icon.is_file().then_some(icon)
 }
 
 /// 设一个 HKCU\`subkey` 下的 REG_SZ,必要时建键。
 fn set_reg_sz(subkey: &str, name: &str, data: &str) -> Result<(), String> {
-    let subkey_w = to_wide(subkey);
-    let name_w = to_wide(name);
-    let data_w = to_wide(data);
+    let subkey_w = win32_string(subkey);
+    let name_w = win32_string(name);
+    let data_w = win32_string(data);
     let data_bytes = (data_w.len() * std::mem::size_of::<u16>()) as u32;
 
     // SAFETY: 三个指针都指向本帧存活的 NUL 结尾 UTF-16 缓冲;
@@ -383,14 +394,6 @@ fn set_reg_sz(subkey: &str, name: &str, data: &str) -> Result<(), String> {
     }
 }
 
-fn to_wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(Some(0)).collect()
-}
-
-// ─── 任务栏闪烁(FlashWindowEx 直调) ───────────────────────────────────
-
-/// 闪烁直到窗口回到前台(`FLASHW_TIMERNOFG`);对已经在前台的窗口无可见
-/// 效果,幂等静默。
 /// 终端 BEL 的系统响声；`MessageBeep` 异步排队，调用立即返回。
 pub(super) fn bell() {
     use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
@@ -402,6 +405,8 @@ pub(super) fn bell() {
     }
 }
 
+/// 闪烁直到窗口回到前台(`FLASHW_TIMERNOFG`);对已经在前台的窗口无可见
+/// 效果,幂等静默。
 pub(super) fn flash(hwnd: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx,

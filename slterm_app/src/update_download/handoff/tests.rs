@@ -8,26 +8,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
 
 use super::*;
+use crate::update_download::test_support::installer_asset as versioned_asset;
 use crate::update_download::{DownloadContext, begin_download_session, run_in, status};
-
-fn installer_asset(body: &[u8]) -> UpdateAsset {
-    let name = "slTerminal-v1.6.0-windows-x64-setup.exe";
-    UpdateAsset {
-        version: "1.6.0".to_owned(),
-        url: format!("https://github.com/LiuShenLan/slTerminal/releases/download/v1.6.0/{name}"),
-        name: name.to_owned(),
-        size: Some(body.len() as u64),
-        digest: Some(
-            Sha256::digest(body)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        ),
-    }
-}
 
 /// 把已验证安装包写进 `<root>/updates`,并以真实下载状态机置 Ready。
 fn stage_ready_package(root: &Path, asset: &UpdateAsset, body: &[u8]) {
@@ -187,7 +171,7 @@ fn orphan_and_prepared_transactions_are_cancelled_on_recovery() {
 fn stale_failure_evidence_is_superseded_by_a_newer_download_record() {
     let root = tempfile::tempdir().unwrap();
     let body = b"MZfailure fixture";
-    let asset = installer_asset(body);
+    let asset = versioned_asset("1.6.0", body);
     stage_ready_package(root.path(), &asset, body);
     let (paths, executable) = fixture_paths(root.path());
     let mut prepared = prepare_with(&asset, paths, spawn_fake_helper).unwrap();
@@ -250,25 +234,6 @@ fn committed_failure(prepared: &mut PreparedUpdate, directory: &Path) {
         &serde_json::to_vec(&result).unwrap(),
     )
     .unwrap();
-}
-
-fn versioned_asset(version: &str, body: &[u8]) -> UpdateAsset {
-    let name = format!("slTerminal-v{version}-windows-x64-setup.exe");
-    UpdateAsset {
-        version: version.to_owned(),
-        url: format!(
-            "{}v{version}/{name}",
-            crate::update_check::RELEASE_DOWNLOAD_PREFIX
-        ),
-        name,
-        size: Some(body.len() as u64),
-        digest: Some(
-            Sha256::digest(body)
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
-        ),
-    }
 }
 
 /// 计划文件是 UTF-8 JSON：非 Unicode 路径必须在任何副作用前明确拒绝。

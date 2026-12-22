@@ -8,8 +8,8 @@ pub(crate) struct InstanceGuard {
     _lock: crate::atomic_file::LifetimeFileLock,
 }
 
-/// 在 UI、PTY、watcher 与后台任务启动前取得实例锁。
-/// 取得实例锁；只有底层锁明确返回已占用时才以 `Ok(None)` 表示冲突。
+/// 在 UI、PTY、watcher 与后台任务启动前取得实例锁；
+/// 只有底层锁明确返回已占用时才以 `Ok(None)` 表示冲突。
 pub(crate) fn acquire() -> io::Result<Option<InstanceGuard>> {
     acquire_at(&crate::platform::dirs::local_dir().join("instance"))
 }

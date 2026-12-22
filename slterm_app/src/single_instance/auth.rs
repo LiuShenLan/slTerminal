@@ -10,11 +10,16 @@ const CHALLENGE_BYTES: usize = 32;
 const HEX_CHARS: usize = CHALLENGE_BYTES * 2;
 const DOMAIN: &[u8] = b"slterm-instance-handover-v1\0";
 
+/// 填充系统随机字节；错误文案统一且不插值调用方数据。
+pub(super) fn fill_random(buffer: &mut [u8]) -> std::io::Result<()> {
+    getrandom::fill(buffer)
+        .map_err(|error| std::io::Error::other(format!("系统随机源失败: {error}")))
+}
+
 /// 生成 64 个小写 hex 的 32 字节随机挑战。
 pub(super) fn random_challenge() -> std::io::Result<String> {
     let mut bytes = [0_u8; CHALLENGE_BYTES];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| std::io::Error::other(format!("系统随机源失败: {error}")))?;
+    fill_random(&mut bytes)?;
     Ok(hex(&bytes))
 }
 
@@ -85,11 +90,7 @@ pub(super) fn proofs_match(expected: &str, actual: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{client_proof, is_valid_challenge, proofs_match, random_challenge, server_proof};
-    use crate::secrets::SecretBytes;
-
-    fn credential(value: &str) -> SecretBytes {
-        SecretBytes::new(value.bytes().collect())
-    }
+    use crate::single_instance::test_support::credential;
 
     #[test]
     fn challenges_are_random_lower_hex() {

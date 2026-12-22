@@ -1,4 +1,4 @@
-//! 两阶段安装 handoff 与 restore ticket。
+//! 两阶段安装 handoff。
 //!
 //! 事务目录里的文件是持久证据,崩溃后状态可重建:
 //! ```text
@@ -15,8 +15,7 @@
 //! 默认收尾——绝不因为「文件存在」就授权安装。
 //!
 //! **消费面。** 启动链只消费安装事务守卫；prepare/commit/schedule 由更新域
-//! 的协调器装配。仅测试消费的机器可验 API 由整模块 dead_code 豁免兜住。
-#![allow(dead_code)]
+//! 的协调器装配。
 
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
@@ -141,10 +140,14 @@ impl Drop for PreparedUpdate {
         if self.committed {
             return;
         }
-        let _ = crate::atomic_file::write(&self.directory.join("cancel.json"), b"{}");
+        let _ = write_cancel(&self.directory);
         // 这是本进程自己未 commit 的 helper;它没有安装权威。
         self.helper.terminate();
     }
+}
+
+fn write_cancel(directory: &Path) -> io::Result<()> {
+    crate::atomic_file::write(&directory.join("cancel.json"), b"{}")
 }
 
 fn prepare_at_paths(asset: &UpdateAsset, paths: PreparePaths) -> Result<PreparedUpdate, String> {
@@ -239,7 +242,7 @@ pub(crate) fn prepare_with(
     let helper = match spawn(&directory, &plan_path) {
         Ok(helper) => helper,
         Err(error) => {
-            let _ = crate::atomic_file::write(&directory.join("cancel.json"), b"{}");
+            let _ = write_cancel(&directory);
             return Err(error);
         }
     };
@@ -323,7 +326,7 @@ pub(crate) fn recover_stale_handoffs(root: &Path) {
         if matches!(
             transaction_state(&path),
             TransactionState::Orphan | TransactionState::Prepared
-        ) && let Err(error) = crate::atomic_file::write(&path.join("cancel.json"), b"{}")
+        ) && let Err(error) = write_cancel(&path)
         {
             log::warn!("update handoff: cannot cancel stale transaction {error}");
         }
@@ -374,12 +377,8 @@ pub(super) fn failure_unseen(root: &Path, executable: Option<&Path>, prompt_stat
     else {
         return false;
     };
-    let failure = std::fs::metadata(directory.join("result.json"))
-        .and_then(|file| file.modified())
-        .ok();
-    let prompted = std::fs::metadata(prompt_state)
-        .and_then(|file| file.modified())
-        .ok();
+    let failure = super::modified_time(&directory.join("result.json"));
+    let prompted = super::modified_time(prompt_state);
     match (failure, prompted) {
         (Some(failure), Some(prompted)) => failure > prompted,
         (Some(_), None) => true,
@@ -496,42 +495,17 @@ fn armed_asset_bytes(asset: &UpdateAsset) -> Result<Vec<u8>, String> {
     serde_json::to_vec(asset).map_err(|error| error.to_string())
 }
 
-/// 测试专用低层确认写入；生产预约必须经 [`UpdateInstallGuard`]。
-#[cfg(test)]
-fn schedule_at(root: &Path, asset: &UpdateAsset) -> Result<(), String> {
-    let data = armed_asset_bytes(asset)?;
-    crate::atomic_file::write(&root.join(INSTALL_CONFIRMED_FILE), &data)
-        .map_err(|error| error.to_string())
-}
-
 /// 启动早期执行预约安装。成功 = 调用方必须真退出(helper 等待本进程
 /// 退出后覆盖安装);失败解除预约并恢复普通启动。
 ///
 /// 待定预约清理先于路径解析：即使 PreparePaths 失败也绝不留下待定文件。
 pub(crate) fn apply_scheduled() -> bool {
-    apply_scheduled_with(crate::platform::dirs::local_dir(), PreparePaths::current)
-}
-
-fn apply_scheduled_with(
-    local_root: &Path,
-    paths: impl FnOnce() -> Result<PreparePaths, String>,
-) -> bool {
+    let local_root = crate::platform::dirs::local_dir();
     clear_pending_at(local_root);
-    let Ok(paths) = paths() else {
+    let Ok(paths) = PreparePaths::current() else {
         return false;
     };
-    apply_scheduled_at(&paths)
-}
-
-pub(crate) fn apply_scheduled_at(paths: &PreparePaths) -> bool {
-    apply_scheduled_at_with_distribution(paths, crate::platform::distribution::current())
-}
-
-fn apply_scheduled_at_with_distribution(
-    paths: &PreparePaths,
-    distribution: crate::platform::distribution::Distribution,
-) -> bool {
-    clear_pending_at(&paths.root);
+    let distribution = crate::platform::distribution::current();
     let path = paths.root.join(INSTALL_CONFIRMED_FILE);
     let asset = read_json::<UpdateAsset>(&path);
     // 确认文件无论可安装与否都在读取后立即原子失效，杜绝重复安装授权。
@@ -577,11 +551,6 @@ pub(crate) fn installation_in_progress() -> io::Result<bool> {
         return Ok(false);
     }
     let executable = canonical(&std::env::current_exe()?)?;
-    installation_in_progress_at(&executable)
-}
-
-pub(crate) fn installation_in_progress_at(executable: &Path) -> io::Result<bool> {
-    let executable = canonical(executable)?;
     Ok(
         crate::atomic_file::try_lifetime_lock(&crate::platform::update_installation::guard_base(
             &executable,

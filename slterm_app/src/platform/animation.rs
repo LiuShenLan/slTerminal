@@ -1,6 +1,5 @@
 //! 系统动画偏好：光标闪烁默认值跟随「减少动效」。
 
-#[cfg(windows)]
 pub(crate) fn reduced_motion() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
@@ -17,9 +16,4 @@ pub(crate) fn reduced_motion() -> bool {
         )
     };
     ok != 0 && animations == 0
-}
-
-#[cfg(not(windows))]
-pub(crate) fn reduced_motion() -> bool {
-    false
 }

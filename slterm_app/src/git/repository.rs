@@ -248,7 +248,7 @@ pub(super) fn run_bounded_command(
 fn map_process_output_error(error: ProcessOutputError) -> GitError {
     match error {
         ProcessOutputError::Spawn(error) => GitError::Unavailable(format!("无法运行 git: {error}")),
-        ProcessOutputError::Io(_) => GitError::Command("Git 仓库读取失败".to_owned()),
+        ProcessOutputError::Io => GitError::Command("Git 仓库读取失败".to_owned()),
         ProcessOutputError::Cancelled => GitError::Cancelled,
         ProcessOutputError::Timeout => GitError::Timeout,
         ProcessOutputError::OutputLimit { limit } => GitError::OutputLimit { limit },

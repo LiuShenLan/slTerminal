@@ -119,20 +119,14 @@ mod tests {
 
     use std::os::windows::fs::OpenOptionsExt as _;
 
+    use super::super::test_support::endpoint_record as record;
     use super::{EndpointRecord, publish_at, read_at};
-
-    fn record(process_id: u32) -> EndpointRecord {
-        EndpointRecord {
-            endpoint: "127.0.0.1:4242".parse().unwrap(),
-            process_id,
-        }
-    }
 
     #[test]
     fn corrupted_unknown_non_loopback_and_oversized_records_fail() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let mut with_token = serde_json::to_value(record(123)).unwrap();
+        let mut with_token = serde_json::to_value(record("127.0.0.1:4242", 123)).unwrap();
         with_token["token"] = serde_json::Value::String("sk-test".to_owned());
         let non_loopback = serde_json::to_vec(&EndpointRecord {
             endpoint: "192.168.1.2:4242".parse().unwrap(),
@@ -162,7 +156,7 @@ mod tests {
     fn old_guard_cannot_revoke_replacement_even_with_identical_contents() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let expected = record(123);
+        let expected = record("127.0.0.1:4242", 123);
         let mut old = publish_at(&path, expected.clone()).unwrap();
         let mut replacement = publish_at(&path, expected.clone()).unwrap();
 
@@ -176,7 +170,7 @@ mod tests {
     fn failed_replacement_preserves_the_previous_record() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
-        let previous = record(1);
+        let previous = record("127.0.0.1:4242", 1);
         let _guard = publish_at(&path, previous.clone()).unwrap();
         let blocker = OpenOptions::new()
             .read(true)
@@ -184,7 +178,7 @@ mod tests {
             .open(&path)
             .unwrap();
 
-        assert!(publish_at(&path, record(2)).is_err());
+        assert!(publish_at(&path, record("127.0.0.1:4242", 2)).is_err());
         drop(blocker);
         assert_eq!(read_at(&path).unwrap(), previous);
     }

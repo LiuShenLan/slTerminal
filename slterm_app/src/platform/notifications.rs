@@ -31,17 +31,6 @@ pub(crate) fn shutdown() {
     windows::shutdown();
 }
 
-/// 诊断/更新提示直发通道:不经漏斗、不带节流(调用方自担频率)。
-pub(crate) fn show(title: &str, body: &str) {
-    #[cfg(test)]
-    {
-        // 测试进程不得碰真实通知中心:真实投递面按豁免登记走人工 smoke。
-        log::debug!("notify: native toast suppressed in test build: {title} · {body}");
-    }
-    #[cfg(not(test))]
-    windows::enqueue(title, body, None, Vec::new());
-}
-
 /// 漏斗投递通道:交给 MTA worker(有界队列),事件循环只做入队。
 pub(crate) fn dispatch(
     title: String,
