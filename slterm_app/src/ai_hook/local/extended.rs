@@ -9,19 +9,44 @@ use slterm_settings::AgentHook;
 
 use super::managed_files;
 
+pub(super) const POWERSHELL_ENCODED_PREFIX: &str =
+    "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ";
+
+const COPILOT_EVENTS: &[(&str, &str)] = &[
+    ("sessionStart", "session-start"),
+    ("userPromptSubmitted", "prompt"),
+    ("agentStop", "done"),
+    ("postToolUse", "tool-complete"),
+    ("postToolUseFailure", "tool-complete"),
+    ("errorOccurred", "error"),
+    ("sessionEnd", "session-end"),
+    ("notification", "notification"),
+];
+
+const GROK_EVENTS: &[(&str, &str)] = &[
+    ("SessionStart", "session-start"),
+    ("UserPromptSubmit", "prompt"),
+    ("PostToolUse", "tool-complete"),
+    ("PostToolUseFailure", "tool-complete"),
+    ("Stop", "done"),
+    ("StopFailure", "failed"),
+    ("SessionEnd", "session-end"),
+    ("Notification", "notification"),
+];
+
 pub(super) fn directory(agent: AgentHook) -> Option<PathBuf> {
     if agent == AgentHook::Copilot
-        && let Some(dir) = std::env::var_os("COPILOT_HOME").filter(|dir| !dir.is_empty())
+        && let Some(dir) = super::env_dir("COPILOT_HOME").filter(|dir| !dir.as_os_str().is_empty())
     {
-        return Some(PathBuf::from(dir));
+        return Some(dir);
     }
-    let home = crate::platform::dirs::home_dir()?;
-    Some(match agent {
-        AgentHook::Copilot => home.join(".copilot"),
-        AgentHook::Grok => home.join(".grok"),
-        AgentHook::OhMyPi => home.join(".omp/agent"),
+    let part = match agent {
+        AgentHook::Copilot => ".copilot",
+        AgentHook::Grok => ".grok",
+        AgentHook::OhMyPi => ".omp/agent",
         _ => return None,
-    })
+    };
+    super::home_subdir(&[part])
 }
 
 pub(super) fn path(agent: AgentHook) -> Option<PathBuf> {
@@ -47,36 +72,13 @@ pub(super) fn content(agent: AgentHook, helper: &str) -> io::Result<String> {
                 "const SOURCE: string = \"omp\";",
             ));
     }
-    let source = match agent {
-        AgentHook::Copilot => "copilot",
-        AgentHook::Grok => "grok",
+    let (source, events) = match agent {
+        AgentHook::Copilot => ("copilot", COPILOT_EVENTS),
+        AgentHook::Grok => ("grok", GROK_EVENTS),
         _ => return Err(io::Error::other("Unsupported managed hook provider")),
     };
     let mut hooks = Map::new();
-    let events = if agent == AgentHook::Copilot {
-        vec![
-            ("sessionStart", "session-start"),
-            ("userPromptSubmitted", "prompt"),
-            ("agentStop", "done"),
-            ("postToolUse", "tool-complete"),
-            ("postToolUseFailure", "tool-complete"),
-            ("errorOccurred", "error"),
-            ("sessionEnd", "session-end"),
-            ("notification", "notification"),
-        ]
-    } else {
-        vec![
-            ("SessionStart", "session-start"),
-            ("UserPromptSubmit", "prompt"),
-            ("PostToolUse", "tool-complete"),
-            ("PostToolUseFailure", "tool-complete"),
-            ("Stop", "done"),
-            ("StopFailure", "failed"),
-            ("SessionEnd", "session-end"),
-            ("Notification", "notification"),
-        ]
-    };
-    for (native, event) in events {
+    for &(native, event) in events {
         // copilot 有显式 shell 分字段;grok 经 shell 执行命令——EncodedCommand
         // 形态绕开 cmd / PowerShell / Git Bash 之间的路径引用差异。
         let powershell = format!(
@@ -110,7 +112,7 @@ pub(super) fn encoded_powershell(script: &str) -> String {
     use base64::Engine as _;
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     format!(
-        "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {}",
+        "{POWERSHELL_ENCODED_PREFIX}{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     )
 }
@@ -128,10 +130,7 @@ pub(super) fn apply(agent: AgentHook, helper: &str, enabled: bool) -> io::Result
     let content = content(agent, helper)?;
     if enabled {
         if managed_files::install(&path, &content)? == managed_files::Install::Conflict {
-            return Err(io::Error::other(format!(
-                "Preserving edited or unmanaged integration: {}",
-                path.display()
-            )));
+            return Err(managed_files::conflict_error(&path));
         }
     } else {
         managed_files::remove(&path, &content)?;

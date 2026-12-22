@@ -174,8 +174,7 @@ pub(super) fn prepare_at(dir: &Path, root: &mut Value, signal: &Path) -> std::io
         }
         if current_command(root) != Some(managed.as_str()) {
             // 用户已接管 statusLine：移除失效 marker 与脚本，不覆盖其选择。
-            let _ = std::fs::remove_file(marker_path(dir));
-            let _ = std::fs::remove_file(script_path(dir));
+            remove_bridge_files(dir);
         }
         // 对象被用户改写但 command 仍指向托管脚本：不覆盖、不再次包裹，
         // 保留 materials 供卸载显式报告残留。
@@ -211,16 +210,17 @@ pub(super) fn prepare_at(dir: &Path, root: &mut Value, signal: &Path) -> std::io
         let _ = std::fs::remove_file(script_path(dir));
         return Err(error);
     }
-    let mut replacement = owned["original_statusline"].clone();
-    let Some(object) = replacement.as_object_mut() else {
-        let _ = std::fs::remove_file(marker_path(dir));
-        let _ = std::fs::remove_file(script_path(dir));
+    let Some(replacement) = expected_managed_statusline(&owned, &managed) else {
+        remove_bridge_files(dir);
         return Ok(false);
     };
-    object.insert("type".into(), json!("command"));
-    object.insert("command".into(), json!(managed));
     root["statusLine"] = replacement;
     Ok(true)
+}
+
+fn remove_bridge_files(dir: &Path) {
+    let _ = std::fs::remove_file(marker_path(dir));
+    let _ = std::fs::remove_file(script_path(dir));
 }
 
 fn write_marker(dir: &Path, owned: &Value, signal: &Path) -> std::io::Result<()> {
@@ -281,18 +281,18 @@ pub(crate) fn cleanup_materials(dir: &Path) -> std::io::Result<()> {
             "statusLine still references the managed command",
         ));
     }
-    let signal = marker(dir).and_then(|owned| {
+    let mut paths = vec![marker_path(dir), script_path(dir), signal_path()];
+    if let Some(signal) = marker(dir).and_then(|owned| {
         owned
             .get("signal")
             .and_then(Value::as_str)
             .map(PathBuf::from)
-    });
-    let mut first_error = None;
-    for path in [marker_path(dir), script_path(dir), signal_path()] {
-        remove_if_present(&path, &mut first_error);
+    }) {
+        paths.push(signal);
     }
-    if let Some(signal) = signal {
-        remove_if_present(&signal, &mut first_error);
+    let mut first_error = None;
+    for path in paths {
+        remove_if_present(&path, &mut first_error);
     }
     match first_error {
         Some(error) => Err(error),
@@ -395,16 +395,5 @@ mod tests {
         );
         assert!(!script_path(&dir).exists());
         assert!(!marker_path(&dir).exists());
-    }
-}
-
-#[cfg(test)]
-mod invariant_tests {
-    use super::*;
-
-    fn dir(temp: &tempfile::TempDir) -> PathBuf {
-        let dir = temp.path().join("claude");
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 }

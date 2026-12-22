@@ -258,7 +258,6 @@ pub(crate) fn missing_required_field(
 /// 编辑域不产出可直接显示的自然语言。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HooksEditError {
-    ConfigDirUnavailable,
     ConfigDirMissing,
     RootNotObject,
     HooksNotObject,
@@ -284,9 +283,6 @@ pub(crate) enum HooksEditError {
 impl std::fmt::Display for HooksEditError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::ConfigDirUnavailable => {
-                formatter.write_str("claude config directory unavailable")
-            }
             Self::ConfigDirMissing => formatter.write_str("claude config directory missing"),
             Self::RootNotObject => formatter.write_str("config root is not an object"),
             Self::HooksNotObject => formatter.write_str("hooks subtree is not an object"),
@@ -350,7 +346,7 @@ pub(crate) struct HooksDocument {
 impl HooksDocument {
     /// 显式路径加载(设置页注入端与测试 tempdir 假 home)。
     pub(crate) fn load_at(path: &Path, authorized_root: &Path) -> Result<Self, HooksEditError> {
-        authorize_hook_read(path, authorized_root)?;
+        authorize_hook(path, authorized_root, false)?;
         let (root, baseline) = read_root_with_fingerprint(path)?;
         let root = root.as_object().ok_or(HooksEditError::RootNotObject)?;
         let hooks = match root.get("hooks") {
@@ -431,12 +427,7 @@ impl HooksDocument {
         raw: &str,
         authorized_root: &Path,
     ) -> Result<(), HooksEditError> {
-        let editable: Value = super::draft::parse_hooks_json(raw).map_err(|error| match error {
-            super::draft::DraftParseError::InvalidJson(message) => {
-                HooksEditError::JsonSyntax(message)
-            }
-            super::draft::DraftParseError::DuplicateKey(key) => HooksEditError::DuplicateKey(key),
-        })?;
+        let editable = parse_hooks_edit_json(raw)?;
         validate_editable(&editable)?;
         write_editable_at(&self.path, self.baseline, &editable, authorized_root)
     }
@@ -444,10 +435,6 @@ impl HooksDocument {
     /// 保存成功后重读(认领组可能因安装器并发自愈而变化)。
     pub(crate) fn reload(&self) -> Result<Self, HooksEditError> {
         Self::load_at(&self.path, &self.authorized_root)
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        &self.path
     }
 }
 
@@ -535,6 +522,13 @@ pub(crate) fn validate_editable_all(hooks: &Value) -> Vec<HooksEditError> {
     errors
 }
 
+fn parse_hooks_edit_json(raw: &str) -> Result<Value, HooksEditError> {
+    super::draft::parse_hooks_json(raw).map_err(|error| match error {
+        super::draft::DraftParseError::InvalidJson(message) => HooksEditError::JsonSyntax(message),
+        super::draft::DraftParseError::DuplicateKey(key) => HooksEditError::DuplicateKey(key),
+    })
+}
+
 /// 根对象、完整文件指纹与原文三元组；基线是内容代次前置条件。
 type RootRead = (Value, Option<[u8; 32]>, Option<String>);
 
@@ -547,14 +541,7 @@ fn read_root_text(path: &Path) -> Result<RootRead, HooksEditError> {
             let text = String::from_utf8(bytes).map_err(|_| HooksEditError::InvalidUtf8)?;
             // 与草稿解析共用严格解析：重复键不得静默覆盖，否则加载结果
             // 与文件语义不一致，保存后旧组永久消失。
-            let root = super::draft::parse_hooks_json(&text).map_err(|error| match error {
-                super::draft::DraftParseError::InvalidJson(message) => {
-                    HooksEditError::JsonSyntax(message)
-                }
-                super::draft::DraftParseError::DuplicateKey(key) => {
-                    HooksEditError::DuplicateKey(key)
-                }
-            })?;
+            let root = parse_hooks_edit_json(&text)?;
             Ok((root, baseline, Some(text)))
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((json!({}), None, None)),
@@ -566,10 +553,9 @@ fn read_root_with_fingerprint(path: &Path) -> Result<(Value, Option<[u8; 32]>), 
     read_root_text(path).map(|(root, baseline, _)| (root, baseline))
 }
 
-/// 读取前路径授权：真实规范位置必须在授权根内，并以
-/// `PathOperation::HooksRead` 的精确文件 grant 经 `PathPolicy` 判定。
-/// 目标文件可能尚未创建（首次编辑），规范位置沿最近真实祖先解析。
-fn authorize_hook_read(path: &Path, authorized_root: &Path) -> Result<(), HooksEditError> {
+/// 路径授权：真实规范位置必须在授权根内，并以对应精确文件 grant
+/// 经 `PathPolicy` 判定。目标文件可能尚未创建，规范位置沿最近真实祖先解析。
+fn authorize_hook(path: &Path, authorized_root: &Path, write: bool) -> Result<(), HooksEditError> {
     use slterm_path::{
         CanonicalPath, PathGrant, PathOperation, PathPolicy, PathRequest, ResolvedPath,
     };
@@ -584,52 +570,24 @@ fn authorize_hook_read(path: &Path, authorized_root: &Path) -> Result<(), HooksE
         return Err(HooksEditError::Unauthorized);
     }
     let resolved = ResolvedPath::new(target, None);
-    let grant = PathGrant::hooks_read_target(resolved.canonical_path().clone());
+    let (operation, grant) = if write {
+        (
+            PathOperation::HooksWrite,
+            PathGrant::hooks_write_target(resolved.canonical_path().clone()),
+        )
+    } else {
+        (
+            PathOperation::HooksRead,
+            PathGrant::hooks_read_target(resolved.canonical_path().clone()),
+        )
+    };
     let generation = crate::app_shell::authorization::current_generation();
     let request = PathRequest {
-        operation: PathOperation::HooksRead,
+        operation,
         lexical_path: path.to_path_buf(),
         root_hints: Vec::new(),
         session_grant: None,
         expected_authorization_generation: generation,
-    };
-    PathPolicy::authorize(
-        &request,
-        &resolved,
-        std::slice::from_ref(&grant),
-        crate::app_shell::authorization::current_generation(),
-    )
-    .map(|_| ())
-    .map_err(|_| HooksEditError::Unauthorized)
-}
-
-/// 读-改-写主体:锁内重读并比较基线 → 合并认领组与编辑组 →
-/// 只替换 hooks 子树字节范围 → 先写上一代 .bak → 原子写。
-/// hooks 以外的字段、键序与空白字节原样保留。
-/// 写入前路径授权：目标真实规范位置必须位于本层根内，并以
-/// `PathOperation::HooksWrite` 的精确文件 grant 经 `PathPolicy` 复核。
-fn authorize_hook_write(path: &Path, authorized_root: &Path) -> Result<(), HooksEditError> {
-    use slterm_path::{
-        CanonicalPath, PathGrant, PathOperation, PathPolicy, PathRequest, ResolvedPath,
-    };
-
-    let canonical_root = dunce::canonicalize(authorized_root)
-        .map_err(|error| HooksEditError::Io(error.to_string()))?;
-    let canonical_root =
-        CanonicalPath::new(canonical_root).map_err(|_| HooksEditError::Unauthorized)?;
-    let target = canonicalize_target(path)?;
-    let target = CanonicalPath::new(target).map_err(|_| HooksEditError::Unauthorized)?;
-    if !path_within(&target, &canonical_root) {
-        return Err(HooksEditError::Unauthorized);
-    }
-    let resolved = ResolvedPath::new(target, None);
-    let grant = PathGrant::hooks_write_target(resolved.canonical_path().clone());
-    let request = PathRequest {
-        operation: PathOperation::HooksWrite,
-        lexical_path: path.to_path_buf(),
-        root_hints: Vec::new(),
-        session_grant: None,
-        expected_authorization_generation: crate::app_shell::authorization::current_generation(),
     };
     PathPolicy::authorize(
         &request,
@@ -691,6 +649,9 @@ fn path_within(path: &CanonicalPath, root: &CanonicalPath) -> bool {
     true
 }
 
+/// 读-改-写主体:锁内重读并比较基线 → 合并认领组与编辑组 →
+/// 只替换 hooks 子树字节范围 → 先写上一代 .bak → 原子写。
+/// hooks 以外的字段、键序与空白字节原样保留。
 fn write_editable_at(
     path: &Path,
     baseline: Option<[u8; 32]>,
@@ -698,7 +659,7 @@ fn write_editable_at(
     authorized_root: &Path,
 ) -> Result<(), HooksEditError> {
     // 授权与根存在性必须先于任何锁目录、临时文件与目标读取副作用。
-    authorize_hook_write(path, authorized_root)?;
+    authorize_hook(path, authorized_root, true)?;
     if let Some(parent) = path.parent()
         && !parent.is_dir()
     {
@@ -711,12 +672,12 @@ fn write_editable_at(
     let _lock = crate::atomic_file::try_lock_existing_parent(path)
         .map_err(|error| HooksEditError::Io(error.to_string()))?
         .ok_or(HooksEditError::LockBusy)?;
-    authorize_hook_write(path, authorized_root)?;
+    authorize_hook(path, authorized_root, true)?;
     let (mut root, current, original_text) = read_root_text(path)?;
     if draft_write_guard(baseline, current) == DraftWriteGuard::ExternalModified {
         return Err(HooksEditError::ExternalModified);
     }
-    authorize_hook_write(path, authorized_root)?;
+    authorize_hook(path, authorized_root, true)?;
     let object = root.as_object_mut().ok_or(HooksEditError::RootNotObject)?;
     let hooks = object.entry("hooks").or_insert_with(|| json!({}));
     let hooks = hooks
@@ -742,7 +703,7 @@ fn write_editable_at(
         current.extend(groups.iter().cloned());
     }
     let text = replace_hooks_subtree(original_text.as_deref(), &root)?;
-    authorize_hook_write(path, authorized_root)?;
+    authorize_hook(path, authorized_root, true)?;
     if let Some(original) = &original_text {
         let backup = backup_path(path);
         crate::audit::write_hook_editor_existing_parent(
@@ -911,8 +872,6 @@ fn scan_json_value(bytes: &[u8], start: usize) -> Option<usize> {
 mod editor_tests {
     use super::*;
 
-    const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
-
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("settings.json");
@@ -1010,12 +969,3 @@ mod editor_tests {
         assert_eq!(read(&path)["model"], json!("external"), "其他顶层键保留");
     }
 }
-
-#[cfg(test)]
-mod dual_track_tests {
-
-    const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
-}
-
-#[cfg(test)]
-mod invariant_tests {}

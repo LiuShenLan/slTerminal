@@ -17,7 +17,7 @@ const EVENTS: &[(&str, &str)] = &[
 ];
 
 pub(super) fn path() -> Option<PathBuf> {
-    Some(crate::platform::dirs::home_dir()?.join(".cursor/hooks.json"))
+    super::home_subdir(&[".cursor/hooks.json"])
 }
 
 fn command(helper: &str, event: &str) -> String {
@@ -33,9 +33,7 @@ fn owned(command: &str) -> bool {
     }) {
         return true;
     }
-    let Some(encoded) =
-        command.strip_prefix("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ")
-    else {
+    let Some(encoded) = command.strip_prefix(super::extended::POWERSHELL_ENCODED_PREFIX) else {
         return false;
     };
     let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
@@ -59,9 +57,7 @@ fn owned(command: &str) -> bool {
         return false;
     }
     let filename = helper.rsplit(['/', '\\']).next().unwrap_or("");
-    ["slterm-hook.exe"]
-        .iter()
-        .any(|name| filename.eq_ignore_ascii_case(name))
+    filename.eq_ignore_ascii_case("slterm-hook.exe")
         && EVENTS
             .iter()
             .any(|(_, event)| tail == format!("cursor --event {event}"))
@@ -129,21 +125,16 @@ fn edit(raw: &str, helper: &str, enabled: bool) -> io::Result<(String, bool, boo
                     entries.push(desired);
                     changed = true;
                 }
-                [keep] => {
+                [keep, rest @ ..] => {
                     // 只修路径字段；用户改过的 timeout/附加字段原样保留。
                     if entries[*keep].get("command") != desired.get("command") {
                         entries[*keep]["command"] = desired["command"].clone();
                         changed = true;
                     }
-                }
-                [keep, rest @ ..] => {
-                    if entries[*keep].get("command") != desired.get("command") {
-                        entries[*keep]["command"] = desired["command"].clone();
-                    }
                     for index in rest.iter().rev() {
                         entries.remove(*index);
+                        changed = true;
                     }
-                    changed = true;
                 }
             }
         }
@@ -161,10 +152,9 @@ fn edit(raw: &str, helper: &str, enabled: bool) -> io::Result<(String, bool, boo
 }
 
 pub(super) fn installed_at(path: &Path) -> io::Result<bool> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => Ok(edit(&raw, "", false)?.1),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
+    match super::read_optional(path)? {
+        Some(raw) => Ok(edit(&raw, "", false)?.1),
+        None => Ok(false),
     }
 }
 
@@ -178,11 +168,7 @@ pub(super) fn apply_at(path: &Path, helper: &str, enabled: bool) -> io::Result<(
     }
     let _lock = crate::atomic_file::try_lock(path)?
         .ok_or_else(|| io::Error::other("Cursor hook configuration is busy"))?;
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => "{}".into(),
-        Err(error) => return Err(error),
-    };
+    let raw = super::read_optional(path)?.unwrap_or_else(|| "{}".into());
     let (updated, _, changed) = edit(&raw, helper, enabled)?;
     if changed {
         crate::audit::write_cli_config(path, updated.as_bytes(), "ai_hook::local::cursor")?;
@@ -248,13 +234,6 @@ mod cursor_tests {
         assert!(apply_at(&path, HELPER, true).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
     }
-}
-
-#[cfg(test)]
-mod invariant_tests {
-    use super::*;
-
-    const HELPER: &str = "C:/Program Files/用户's Tools/slterm-hook.exe";
 
     #[test]
     fn install_preserves_user_fields_and_deduplicates_owned_entries() {

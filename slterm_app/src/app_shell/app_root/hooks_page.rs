@@ -69,21 +69,17 @@ pub(super) enum HooksPageError {
 fn hooks_edit_error_text(language: crate::i18n::UiLanguage, error: &HooksEditError) -> String {
     use Message::{
         SettingsAgentsHooksBackupFailed, SettingsAgentsHooksConfigDirMissing,
-        SettingsAgentsHooksConfigDirUnavailable, SettingsAgentsHooksDuplicateKey,
-        SettingsAgentsHooksEventNameInvalid, SettingsAgentsHooksEventNotArray,
-        SettingsAgentsHooksExternalModified, SettingsAgentsHooksHandlerFieldEmpty,
-        SettingsAgentsHooksHandlerNotObject, SettingsAgentsHooksHandlerTypeInvalid,
-        SettingsAgentsHooksInvalidJson, SettingsAgentsHooksInvalidUtf8,
-        SettingsAgentsHooksIoFailed, SettingsAgentsHooksLockBusy,
+        SettingsAgentsHooksDuplicateKey, SettingsAgentsHooksEventNameInvalid,
+        SettingsAgentsHooksEventNotArray, SettingsAgentsHooksExternalModified,
+        SettingsAgentsHooksHandlerFieldEmpty, SettingsAgentsHooksHandlerNotObject,
+        SettingsAgentsHooksHandlerTypeInvalid, SettingsAgentsHooksInvalidJson,
+        SettingsAgentsHooksInvalidUtf8, SettingsAgentsHooksIoFailed, SettingsAgentsHooksLockBusy,
         SettingsAgentsHooksMatcherHooksMissing, SettingsAgentsHooksMatcherNotObject,
         SettingsAgentsHooksMatcherShapeInvalid, SettingsAgentsHooksRootNotObject,
         SettingsAgentsHooksSerializeFailed, SettingsAgentsHooksSubtreeNotObject,
         SettingsAgentsHooksUnauthorized,
     };
     match error {
-        HooksEditError::ConfigDirUnavailable => language
-            .text(SettingsAgentsHooksConfigDirUnavailable)
-            .to_owned(),
         HooksEditError::ConfigDirMissing => language
             .text(SettingsAgentsHooksConfigDirMissing)
             .to_owned(),

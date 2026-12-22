@@ -7,25 +7,15 @@ pub(super) const MESSAGE_MAX_CHARS: usize = 300;
 const CONTEXT_STRING_MAX_CHARS: usize = 1_024;
 pub(super) const RAW_CONTEXT_MAX_BYTES: usize = 16 * 1_024;
 
-fn context_container<'a>(payload: &'a Value, key: &str) -> Option<&'a Value> {
-    payload.get(key).filter(|value| value.is_object())
-}
-
 fn context_value<'a>(payload: &'a Value, names: &[&str]) -> Option<&'a Value> {
-    for container in [
-        Some(payload),
-        context_container(payload, "context"),
-        context_container(payload, "payload"),
-        context_container(payload, "properties"),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if let Some(value) = names.iter().find_map(|name| container.get(*name)) {
-            return Some(value);
-        }
-    }
-    None
+    std::iter::once(payload)
+        .chain(
+            ["context", "payload", "properties"]
+                .into_iter()
+                .filter_map(|key| payload.get(key))
+                .filter(|value| value.is_object()),
+        )
+        .find_map(|container| names.iter().find_map(|name| container.get(*name)))
 }
 
 pub(super) fn context_string(payload: &Value, names: &[&str]) -> Option<String> {

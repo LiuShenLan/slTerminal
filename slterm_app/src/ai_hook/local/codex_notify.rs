@@ -1,16 +1,18 @@
 //! codex legacy notify 槽:安装、链式共存与可逆移除。
-use super::{announce, backup_original, helper_path, write_atomic};
-use crate::ai_hook::installation::{desired_codex_notify, stripped_codex_notify};
 use std::path::PathBuf;
+
+use super::{announce, env_dir, helper_command, home_subdir, parse_toml, write_atomic};
+use crate::ai_hook::installation::{desired_codex_notify, stripped_codex_notify};
 
 // ─── codex notify(config.toml)─────────────────────────────────────────
 
 /// codex 家目录:`$CODEX_HOME`,否则 `~/.codex`。
 pub(super) fn codex_config_dir() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("CODEX_HOME") {
-        return Some(PathBuf::from(home));
-    }
-    Some(crate::platform::dirs::home_dir()?.join(".codex"))
+    env_dir("CODEX_HOME").or_else(|| home_subdir(&[".codex"]))
+}
+
+pub(super) fn codex_config_path() -> Option<PathBuf> {
+    Some(codex_config_dir()?.join("config.toml"))
 }
 
 /// 把 codex 的 `notify` 接到 slterm-hook。codex 只有一个 notify 槽位,可能
@@ -19,7 +21,7 @@ pub(super) fn codex_config_dir() -> Option<PathBuf> {
 /// toml_edit 保文件格式与注释。幂等;helper 搬路径后在原处自愈。返回是否
 /// 写了文件。
 pub(super) fn ensure_codex_notify() -> std::io::Result<bool> {
-    let Some(path) = codex_config_dir().map(|d| d.join("config.toml")) else {
+    let Some(path) = codex_config_path() else {
         return Ok(false);
     };
     if !path.is_file() {
@@ -32,42 +34,29 @@ pub(super) fn ensure_codex_notify() -> std::io::Result<bool> {
         ));
     };
     let raw = std::fs::read_to_string(&path)?;
-    let Some(helper) = helper_path() else {
+    let Some(helper) = helper_command() else {
         return Err(std::io::Error::other("Codex hook helper unavailable"));
     };
-    let helper = helper.to_string_lossy().into_owned().replace('\\', "/");
 
-    let mut doc = raw
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(std::io::Error::other)?;
-
+    let mut doc = parse_toml(&raw)?;
     let current = notify_arguments(&doc);
     let Some(desired) = desired_codex_notify(&current, &helper) else {
         return Ok(false);
     };
     write_notify(&mut doc, &desired);
-
-    // 首次改动留一份原始备份;已存在备份则不再覆盖(保留最早的真迹)。
-    let bak = path.with_extension("toml.slterm-bak");
-    if !bak.exists() {
-        backup_original(&path, &bak)?;
-    }
-    write_atomic(&path, &doc.to_string())?;
+    super::write_toml_with_backup(&path, &doc)?;
     log::info!("ai_hook: codex notify wired in {}", path.display());
     announce();
     Ok(true)
 }
 
-fn notify_arguments(doc: &toml_edit::DocumentMut) -> Vec<String> {
+pub(super) fn notify_arguments(doc: &toml_edit::DocumentMut) -> Vec<String> {
     doc.get("notify")
         .and_then(|value| value.as_array())
-        .map(|array| {
-            array
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.as_str().map(str::to_owned))
+        .collect()
 }
 
 fn write_notify(doc: &mut toml_edit::DocumentMut, args: &[String]) {
@@ -81,7 +70,7 @@ fn write_notify(doc: &mut toml_edit::DocumentMut, args: &[String]) {
 /// `ensure_codex_notify` 的逆操作:被包装的原 notifier 从 `--chain` 尾
 /// 恢复;notify 键是我们创建的则整键删除。
 pub(super) fn remove_codex_notify() -> std::io::Result<bool> {
-    let Some(path) = codex_config_dir().map(|d| d.join("config.toml")) else {
+    let Some(path) = codex_config_path() else {
         return Ok(false);
     };
     if !path.is_file() {
@@ -94,9 +83,7 @@ pub(super) fn remove_codex_notify() -> std::io::Result<bool> {
         Ok(raw) => raw,
         Err(_) => return Ok(false),
     };
-    let mut doc = raw
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let mut doc = parse_toml(&raw)?;
     let current = notify_arguments(&doc);
     let Some(restored) = stripped_codex_notify(&current) else {
         return Ok(false);

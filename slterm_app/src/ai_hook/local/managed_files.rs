@@ -3,7 +3,6 @@
 //! 历史安装)。安装/检视/卸载共用同一判断;被用户编辑过的同名文件报
 //! Conflict 保留不动,设置页据此不把同名用户文件显示成已接入。
 
-use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -16,12 +15,18 @@ pub(super) enum Install {
     Conflict,
 }
 
+pub(super) fn conflict_error(path: &Path) -> io::Error {
+    io::Error::other(format!(
+        "Preserving edited or unmanaged integration: {}",
+        path.display()
+    ))
+}
+
 pub(super) fn fingerprint(content: &[u8]) -> String {
-    let mut fingerprint = String::with_capacity(64);
-    for byte in Sha256::digest(content).iter() {
-        let _ = write!(&mut fingerprint, "{byte:02x}");
-    }
-    fingerprint
+    Sha256::digest(content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// 硬只读保护：slterm 归属 marker、statusLine 接管材料与任一既有 sidecar
@@ -75,10 +80,7 @@ pub(super) fn installed(path: &Path, content: &str) -> io::Result<bool> {
     match read_if_present(path)? {
         Some(bytes) => {
             if !is_owned(path, &bytes, content.as_bytes()) {
-                return Err(io::Error::other(format!(
-                    "Preserving edited or unmanaged integration: {}",
-                    path.display()
-                )));
+                return Err(conflict_error(path));
             }
             Ok(true)
         }
@@ -130,10 +132,7 @@ pub(super) fn remove(path: &Path, content: &str) -> io::Result<bool> {
         return Ok(false);
     };
     if !is_owned(path, &bytes, content.as_bytes()) {
-        return Err(io::Error::other(format!(
-            "Preserving edited or unmanaged integration: {}",
-            path.display()
-        )));
+        return Err(conflict_error(path));
     }
     std::fs::remove_file(path)?;
     if marker.is_file() {
@@ -144,7 +143,7 @@ pub(super) fn remove(path: &Path, content: &str) -> io::Result<bool> {
 
 #[cfg(test)]
 mod managed_files_tests {
-    use super::{Install, install, is_protected_path, remove};
+    use super::*;
 
     #[test]
     fn edited_files_report_conflict_and_survive_update_and_remove() {
@@ -188,11 +187,6 @@ mod managed_files_tests {
         std::fs::write(plugin.with_file_name("slterm.js.slterm-managed"), "hash").unwrap();
         assert!(is_protected_path(&plugin));
     }
-}
-
-#[cfg(test)]
-mod invariant_tests {
-    use super::*;
 
     #[test]
     fn missing_host_removal_clears_orphan_marker() {

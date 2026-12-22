@@ -1,6 +1,7 @@
 //! 各家 provider 配置的落地纪律:安装权威(installation.rs)供「装什么」,
 //! 本模块管「怎么写」——归属判定、原子写、备份、哨兵与审查门。
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,6 +26,38 @@ pub(crate) mod statusline;
 
 use codex_hooks::remove_codex_hooks;
 use codex_notify::{codex_config_dir, ensure_codex_notify, remove_codex_notify};
+
+pub(super) fn env_dir(variable: &str) -> Option<PathBuf> {
+    std::env::var_os(variable).map(PathBuf::from)
+}
+
+pub(super) fn home_subdir(parts: &[&str]) -> Option<PathBuf> {
+    let mut path = crate::platform::dirs::home_dir()?;
+    for part in parts {
+        path.push(part);
+    }
+    Some(path)
+}
+
+pub(super) fn read_optional(path: &Path) -> io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn parse_toml(raw: &str) -> io::Result<toml_edit::DocumentMut> {
+    raw.parse::<toml_edit::DocumentMut>()
+        .map_err(io::Error::other)
+}
+
+pub(super) fn hooks_confirmation(hooks: &Value) -> Vec<String> {
+    match super::installation::install_gate(hooks) {
+        super::installation::InstallConfirmation::RequireConfirmation(commands) => commands,
+        super::installation::InstallConfirmation::Proceed => Vec::new(),
+    }
+}
 
 /// 设置页与自愈/退出共用的安装操作锁入口。
 pub(crate) fn operation_lock() -> std::io::Result<crate::atomic_file::LifetimeFileLock> {
@@ -86,17 +119,11 @@ pub(super) fn parse_claude_json(raw: &str) -> Result<Value, String> {
     })
 }
 
-/// statusline 原命令可疑模式审查(纯函数):命中返回模式展示名。
-/// 与 hooks 安装审查共用同一词表单源。
-fn suspicious_statusline_pattern(command: &str) -> Option<&'static str> {
-    super::installation::suspicious_command_pattern(command)
-}
-
 /// 审查门(调用点):命中即经审计 facade 留痕,并 Suspended 携带命令原文
 /// 供 UI 二次确认;原文不进入日志。未命中 Proceed。仅作用于「我们即将接管的
 /// statusLine 原命令」;不再静默放行(旧「仅记录不阻断」语义已作废)。
 pub(crate) fn review_statusline_command(raw: &str) -> InstallGate {
-    match suspicious_statusline_pattern(raw) {
+    match super::installation::suspicious_command_pattern(raw) {
         Some(_) => {
             crate::audit::record(crate::audit::AuditEvent::new(
                 "statusline_review",
@@ -121,15 +148,7 @@ pub(super) fn ensure_claude_hooks_for(
     let Some(dir) = claude_config_dir() else {
         return InstallOutcome::Current;
     };
-    ensure_claude_hooks_for_in(&dir, command, gate)
-}
-
-fn ensure_claude_hooks_for_in(
-    dir: &Path,
-    command: &str,
-    gate: impl Fn(&str) -> InstallGate,
-) -> InstallOutcome {
-    let outcome = ensure_claude_hooks_in(dir, command, gate);
+    let outcome = ensure_claude_hooks_in(&dir, command, gate);
     // 一次性公告只在生产安装入口触发;显式目录注入端(设置页联调/测试)
     // 不写进程外的使用者目录哨兵。
     if outcome == InstallOutcome::Installed {
@@ -177,11 +196,11 @@ fn ensure_claude_hooks_in(
 
     // 审查发生在任何写盘（含 statusline 材料）之前：既有 hooks 数组与
     // statusLine 原命令统一走同一 gate 与同一词表。
-    if let Some(hooks) = root.get("hooks")
-        && let super::installation::InstallConfirmation::RequireConfirmation(commands) =
-            super::installation::install_gate(hooks)
-        && let Some(command) = commands.first()
-        && let InstallGate::Suspended { suspicious_command } = gate(command)
+    if let Some(command) = root
+        .get("hooks")
+        .map(hooks_confirmation)
+        .and_then(|commands| commands.into_iter().next())
+        && let InstallGate::Suspended { suspicious_command } = gate(&command)
     {
         return InstallOutcome::Suspended { suspicious_command };
     }
@@ -410,10 +429,7 @@ fn remove_claude_hooks_from(root: &mut Value) -> bool {
 
 /// claude 配置目录:设置页 hooks 页 config_path 直达与编辑域共用同一解析。
 pub(crate) fn claude_config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR") {
-        return Some(PathBuf::from(dir));
-    }
-    Some(crate::platform::dirs::home_dir()?.join(".claude"))
+    env_dir("CLAUDE_CONFIG_DIR").or_else(|| home_subdir(&[".claude"]))
 }
 
 // ─── opencode plugin(~/.config/opencode/plugins/slterm.js)──────────────
@@ -422,56 +438,33 @@ pub(crate) fn claude_config_dir() -> Option<PathBuf> {
 /// `$XDG_CONFIG_HOME`,否则 `~/.config`(不是 %APPDATA%)——必须逐字对齐,
 /// 否则插件落到 opencode 永远不看的位置。
 fn opencode_config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME") {
-        return Some(PathBuf::from(dir).join("opencode"));
-    }
-    Some(
-        crate::platform::dirs::home_dir()?
-            .join(".config")
-            .join("opencode"),
-    )
+    env_dir("XDG_CONFIG_HOME")
+        .map(|dir| dir.join("opencode"))
+        .or_else(|| home_subdir(&[".config", "opencode"]))
 }
 
 /// 安装结果版本：目录缺失视为无需安装，冲突/写失败上抛以便自愈报告失败。
 pub(super) fn install_opencode_plugin() -> std::io::Result<bool> {
-    // 只在 opencode 存在时动手——不为它 scaffold 配置树。
-    let Some(cfg) = opencode_config_dir().filter(|d| d.exists()) else {
-        return Ok(false);
-    };
-    let dir = cfg.join("plugins");
-    install_bridge_checked(&dir.join("slterm.js"), Bridge::Opencode)
+    Bridge::Opencode.install_checked()
 }
 
 fn remove_opencode_plugin() -> std::io::Result<bool> {
-    let Some(cfg) = opencode_config_dir() else {
-        return Ok(false);
-    };
-    remove_bridge(&cfg.join("plugins"), Bridge::Opencode)
+    Bridge::Opencode.remove()
 }
 
 // ─── Pi extension(~/.pi/agent/extensions/slterm.ts)─────────────────────
 
 fn pi_agent_dir() -> Option<PathBuf> {
-    if let Some(directory) = std::env::var_os("PI_CODING_AGENT_DIR") {
-        return Some(PathBuf::from(directory));
-    }
-    Some(crate::platform::dirs::home_dir()?.join(".pi").join("agent"))
+    env_dir("PI_CODING_AGENT_DIR").or_else(|| home_subdir(&[".pi", "agent"]))
 }
 
 /// 安装结果版本：目录缺失视为无需安装，冲突/写失败上抛以便自愈报告失败。
 pub(super) fn install_pi_extension() -> std::io::Result<bool> {
-    let Some(agent) = pi_agent_dir().filter(|dir| dir.exists()) else {
-        return Ok(false);
-    };
-    let dir = agent.join("extensions");
-    install_bridge_checked(&dir.join("slterm.ts"), Bridge::Pi)
+    Bridge::Pi.install_checked()
 }
 
 fn remove_pi_extension() -> std::io::Result<bool> {
-    let Some(agent) = pi_agent_dir() else {
-        return Ok(false);
-    };
-    remove_bridge(&agent.join("extensions"), Bridge::Pi)
+    Bridge::Pi.remove()
 }
 
 #[derive(Clone, Copy)]
@@ -487,38 +480,52 @@ impl Bridge {
             Self::Pi => ("slterm.ts", PI_EXTENSION_TS),
         }
     }
-}
 
-fn install_bridge(dir: &Path, bridge: Bridge) -> std::io::Result<managed_files::Install> {
-    let (name, content) = bridge.files();
-    managed_files::install(&dir.join(name), content)
-}
-
-fn remove_bridge(dir: &Path, bridge: Bridge) -> std::io::Result<bool> {
-    let (name, content) = bridge.files();
-    managed_files::remove(&dir.join(name), content)
-}
-
-fn install_bridge_checked(path: &Path, bridge: Bridge) -> std::io::Result<bool> {
-    let result = install_bridge(path.parent().unwrap_or_else(|| Path::new("")), bridge);
-    match result {
-        Ok(managed_files::Install::Installed) => {
-            log::info!("ai_hook: installed bridge at {}", path.display());
-            announce();
-            Ok(true)
+    fn base_dir(self) -> Option<PathBuf> {
+        match self {
+            Self::Opencode => opencode_config_dir(),
+            Self::Pi => pi_agent_dir(),
         }
-        Ok(managed_files::Install::Current) => Ok(false),
-        Ok(managed_files::Install::Conflict) => Err(std::io::Error::other(format!(
-            "Preserving edited or unmanaged integration: {}",
-            path.display()
-        ))),
-        Err(error) => {
-            log::warn!(
-                "ai_hook: failed to install bridge at {}: {error}",
-                path.display()
-            );
-            Err(error)
+    }
+
+    fn subdir(self) -> &'static str {
+        match self {
+            Self::Opencode => "plugins",
+            Self::Pi => "extensions",
         }
+    }
+
+    /// 目录缺失视为无需安装——不为未安装的 CLI scaffold 配置树。
+    fn install_checked(self) -> std::io::Result<bool> {
+        let Some(base) = self.base_dir().filter(|dir| dir.exists()) else {
+            return Ok(false);
+        };
+        let (name, content) = self.files();
+        let path = base.join(self.subdir()).join(name);
+        match managed_files::install(&path, content) {
+            Ok(managed_files::Install::Installed) => {
+                log::info!("ai_hook: installed bridge at {}", path.display());
+                announce();
+                Ok(true)
+            }
+            Ok(managed_files::Install::Current) => Ok(false),
+            Ok(managed_files::Install::Conflict) => Err(managed_files::conflict_error(&path)),
+            Err(error) => {
+                log::warn!(
+                    "ai_hook: failed to install bridge at {}: {error}",
+                    path.display()
+                );
+                Err(error)
+            }
+        }
+    }
+
+    fn remove(self) -> std::io::Result<bool> {
+        let Some(base) = self.base_dir() else {
+            return Ok(false);
+        };
+        let (name, content) = self.files();
+        managed_files::remove(&base.join(self.subdir()).join(name), content)
     }
 }
 
@@ -554,14 +561,10 @@ fn helper_path_from_exe(exe: &Path) -> Option<PathBuf> {
     let name = format!("slterm-hook{}", std::env::consts::EXE_SUFFIX);
     [exe_dir.join("runtime").join(&name), exe_dir.join(&name)]
         .into_iter()
-        .find(|path| {
-            path.metadata()
-                .map(|metadata| metadata.is_file())
-                .unwrap_or(false)
-        })
+        .find(|path| path.is_file())
 }
 
-/// hook 条目的 `command`:只有 helper 的绝对路径,子命令走 `args`。
+/// hook 条目与桥接环境变量共用的 helper 绝对路径（正斜杠），子命令走 `args`。
 ///
 /// claude 见到带 `args` 的条目就用 *exec form* 直接 spawn,没有 shell 再解析
 /// 路径。这是 Windows 上唯一站得住的形态:claude 把 shell 形式的 hook 交给
@@ -570,7 +573,7 @@ fn helper_path_from_exe(exe: &Path) -> Option<PathBuf> {
 /// 在 `UnexpectedToken: claude`(#80)。
 ///
 /// 正斜杠保留:`CreateProcess` 接受,用户打开 `settings.json` 时也可读。
-fn helper_command() -> Option<String> {
+pub(super) fn helper_command() -> Option<String> {
     Some(
         helper_path()?
             .to_string_lossy()
@@ -590,6 +593,20 @@ fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
 fn backup_original(path: &Path, backup: &Path) -> std::io::Result<()> {
     let bytes = std::fs::read(path)?;
     crate::audit::write_cli_config(backup, &bytes, "ai_hook::local::backup_original")
+}
+
+/// TOML 配置首改备份原文（保留最早真迹）后经审计原语原子写。
+pub(super) fn write_toml_with_backup(
+    path: &Path,
+    doc: &toml_edit::DocumentMut,
+) -> std::io::Result<()> {
+    if path.exists() {
+        let backup = path.with_extension("toml.slterm-bak");
+        if !backup.exists() {
+            backup_original(path, &backup)?;
+        }
+    }
+    write_atomic(path, &doc.to_string())
 }
 
 #[cfg(test)]
@@ -645,21 +662,6 @@ mod generated_hook_tests {
         assert_eq!(install_into(&mut root, HELPER), Some(false));
     }
 }
-
-#[cfg(test)]
-mod claude_settings_file_tests {
-
-    const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
-}
-
-#[cfg(test)]
-mod sec12_gate_tests {}
-
-#[cfg(test)]
-mod setup_announcement_tests {}
-
-#[cfg(test)]
-mod runtime_asset_tests {}
 
 #[cfg(test)]
 mod invariant_tests {

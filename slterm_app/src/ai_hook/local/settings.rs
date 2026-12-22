@@ -8,9 +8,7 @@ use std::time::Instant;
 use serde_json::Value;
 use slterm_settings::{AgentHook, RawSettings};
 
-use super::super::installation::{
-    InstallConfirmation, desired_codex_notify, has_codex_notify, install_gate,
-};
+use super::super::installation::{desired_codex_notify, has_codex_notify};
 use super::super::integrations::HookInspection;
 use super::*;
 
@@ -33,7 +31,7 @@ pub(super) fn configuration(agent: AgentHook) -> Option<(PathBuf, bool)> {
             (dir.join("settings.json"), dir.is_dir())
         }
         AgentHook::Codex => {
-            let path = codex_config_dir()?.join("config.toml");
+            let path = super::codex_notify::codex_config_path()?;
             let footprint = path.is_file();
             (path, footprint)
         }
@@ -173,12 +171,16 @@ fn audit_claude_hash_mismatch(path: &Path, helper: &str) {
     );
 }
 
-fn read_optional(path: &Path) -> io::Result<Option<String>> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => Ok(Some(raw)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+fn bridge_content(agent: AgentHook) -> &'static str {
+    if agent == AgentHook::Pi {
+        PI_EXTENSION_TS
+    } else {
+        OPENCODE_PLUGIN_JS
     }
+}
+
+fn skip_unconfigured_cursor(agent: AgentHook) -> bool {
+    agent == AgentHook::Cursor && cursor::path().is_none()
 }
 
 fn installed_at(agent: AgentHook, path: &Path, helper: &str) -> io::Result<bool> {
@@ -220,20 +222,8 @@ fn installed_at(agent: AgentHook, path: &Path, helper: &str) -> io::Result<bool>
             let Some(raw) = read_optional(path)? else {
                 return Ok(native);
             };
-            let doc = raw
-                .parse::<toml_edit::DocumentMut>()
-                .map_err(io::Error::other)?;
-            Ok(native
-                || doc
-                    .get("notify")
-                    .and_then(|v| v.as_array())
-                    .is_some_and(|array| {
-                        let current: Vec<_> = array
-                            .iter()
-                            .filter_map(|value| value.as_str().map(str::to_owned))
-                            .collect();
-                        has_codex_notify(&current)
-                    }))
+            let doc = parse_toml(&raw)?;
+            Ok(native || has_codex_notify(&super::codex_notify::notify_arguments(&doc)))
         }
         AgentHook::Kimi => {
             let Some(raw) = read_optional(path)? else {
@@ -243,12 +233,7 @@ fn installed_at(agent: AgentHook, path: &Path, helper: &str) -> io::Result<bool>
         }
         AgentHook::Cursor => cursor::installed_at(path),
         AgentHook::OpenCode | AgentHook::Pi => {
-            let content = if agent == AgentHook::Pi {
-                PI_EXTENSION_TS
-            } else {
-                OPENCODE_PLUGIN_JS
-            };
-            managed_files::installed(path, content)
+            managed_files::installed(path, bridge_content(agent))
         }
         _ => extended::installed(agent, helper),
     }
@@ -268,9 +253,7 @@ fn current_at(agent: AgentHook, path: &Path, helper: &str) -> io::Result<bool> {
             Ok(install_into(&mut value, helper) == Some(false))
         }
         AgentHook::Codex => {
-            let doc = raw
-                .parse::<toml_edit::DocumentMut>()
-                .map_err(io::Error::other)?;
+            let doc = parse_toml(&raw)?;
             let Some(array) = doc.get("notify").and_then(|value| value.as_array()) else {
                 return Ok(false);
             };
@@ -289,14 +272,7 @@ fn current_at(agent: AgentHook, path: &Path, helper: &str) -> io::Result<bool> {
                     helper,
                 )?)
         }
-        AgentHook::OpenCode | AgentHook::Pi => {
-            let content = if agent == AgentHook::Pi {
-                PI_EXTENSION_TS
-            } else {
-                OPENCODE_PLUGIN_JS
-            };
-            Ok(raw == content)
-        }
+        AgentHook::OpenCode | AgentHook::Pi => Ok(raw == bridge_content(agent)),
         _ => Ok(raw == extended::content(agent, helper)?),
     }
 }
@@ -330,13 +306,6 @@ pub(crate) fn remove_all_with_journal(
 }
 
 /// 退出卸载内核：锁目标可注入，测试用临时目录隔离真实数据根。
-fn exit_uninstall_targets(raw: &RawSettings) -> Vec<AgentHook> {
-    AgentHook::ALL
-        .into_iter()
-        .filter(|agent| agent.enabled(raw))
-        .collect()
-}
-
 fn remove_all_with_journal_at(
     lock_target: &Path,
     journal: Option<&super::hook_journal::HookJournalPort>,
@@ -346,15 +315,6 @@ fn remove_all_with_journal_at(
         &crate::platform::dirs::app_paths().settings_path(),
     )
     .unwrap_or_default();
-    remove_all_with_journal_with_settings(lock_target, journal, deadline, &raw)
-}
-
-fn remove_all_with_journal_with_settings(
-    lock_target: &Path,
-    journal: Option<&super::hook_journal::HookJournalPort>,
-    deadline: Instant,
-    raw: &RawSettings,
-) -> ExitRemovalReport {
     let _lock = match crate::atomic_file::try_lifetime_lock(lock_target) {
         Ok(Some(lock)) => lock,
         Ok(None) | Err(_) => {
@@ -367,12 +327,15 @@ fn remove_all_with_journal_with_settings(
     };
     let mut failures = Vec::new();
     let mut budget_exhausted = false;
-    for agent in exit_uninstall_targets(raw) {
+    for agent in AgentHook::ALL {
+        if !agent.enabled(&raw) {
+            continue;
+        }
         if Instant::now() >= deadline {
             budget_exhausted = true;
             break;
         }
-        if agent == AgentHook::Cursor && cursor::path().is_none() {
+        if skip_unconfigured_cursor(agent) {
             continue;
         }
         if apply_with_confirmation(agent, false, false, journal).is_err() {
@@ -391,7 +354,7 @@ pub(super) fn remove_all_for(agents: &[AgentHook]) -> Vec<(AgentHook, io::Error)
     let mut failures = Vec::new();
     for &agent in agents {
         // 未安装的 CLI 没有配置路径时不算失败——卸载必须能在任意机器上跑完。
-        if agent == AgentHook::Cursor && cursor::path().is_none() {
+        if skip_unconfigured_cursor(agent) {
             continue;
         }
         if let Err(error) = apply(agent, false) {
@@ -489,13 +452,9 @@ fn claude_hooks_confirmation_at(dir: &Path) -> Vec<String> {
     let Ok(root) = super::parse_claude_json(&raw) else {
         return Vec::new();
     };
-    let Some(hooks) = root.get("hooks") else {
-        return Vec::new();
-    };
-    match install_gate(hooks) {
-        InstallConfirmation::RequireConfirmation(commands) => commands,
-        InstallConfirmation::Proceed => Vec::new(),
-    }
+    root.get("hooks")
+        .map(hooks_confirmation)
+        .unwrap_or_default()
 }
 
 /// 显式目录形态(设置页联调/测试注入)。
@@ -509,8 +468,17 @@ pub(crate) fn statusline_confirmation_at(dir: &Path) -> Option<String> {
     }
 }
 
-fn require_helper(helper: Option<String>) -> io::Result<String> {
-    helper.ok_or_else(|| io::Error::other("hook helper unavailable"))
+fn apply_toggle(
+    enabled: bool,
+    install: fn() -> io::Result<bool>,
+    remove: fn() -> io::Result<bool>,
+) -> io::Result<()> {
+    if enabled {
+        install()?;
+    } else {
+        remove()?;
+    }
+    Ok(())
 }
 
 pub(super) fn apply_with_confirmation(
@@ -529,9 +497,13 @@ fn apply_with_confirmation_with_helper(
     journal: Option<&super::hook_journal::HookJournalPort>,
     helper: Option<String>,
 ) -> io::Result<()> {
+    let helper = if enabled {
+        helper.ok_or_else(|| io::Error::other("hook helper unavailable"))?
+    } else {
+        String::new()
+    };
     match (agent, enabled) {
         (AgentHook::Claude, true) => {
-            let helper = require_helper(helper)?;
             let outcome = if confirmed {
                 super::ensure_claude_hooks_for(&helper, |_| InstallGate::Proceed)
             } else {
@@ -556,7 +528,6 @@ fn apply_with_confirmation_with_helper(
             }
         }
         (AgentHook::Codex, true) => {
-            require_helper(helper)?;
             if !confirmed && !super::codex_hooks::pending_confirmation().is_empty() {
                 crate::audit::record(crate::audit::AuditEvent::new(
                     "hook_install_review",
@@ -573,18 +544,19 @@ fn apply_with_confirmation_with_helper(
                 }
             }
         }
-        (AgentHook::OpenCode, true) => {
-            require_helper(helper)?;
-            super::install_opencode_plugin()?;
+        (AgentHook::OpenCode, _) => apply_toggle(
+            enabled,
+            super::install_opencode_plugin,
+            remove_opencode_plugin,
+        )?,
+        (AgentHook::Pi, _) => {
+            apply_toggle(enabled, super::install_pi_extension, remove_pi_extension)?
         }
-        (AgentHook::Pi, true) => {
-            require_helper(helper)?;
-            super::install_pi_extension()?;
-        }
-        (AgentHook::Kimi, true) => {
-            require_helper(helper)?;
-            kimi::ensure_kimi_hooks_result()?;
-        }
+        (AgentHook::Kimi, _) => apply_toggle(
+            enabled,
+            kimi::ensure_kimi_hooks_result,
+            kimi::remove_kimi_hooks,
+        )?,
         (AgentHook::Claude, false) => {
             remove_hooks()?;
         }
@@ -592,33 +564,12 @@ fn apply_with_confirmation_with_helper(
             remove_codex_hooks(journal)?;
             remove_codex_notify()?;
         }
-        (AgentHook::OpenCode, false) => {
-            remove_opencode_plugin()?;
-        }
-        (AgentHook::Pi, false) => {
-            remove_pi_extension()?;
-        }
-        (AgentHook::Kimi, false) => {
-            kimi::remove_kimi_hooks()?;
-        }
         (AgentHook::Cursor, _) => {
-            let helper = if enabled {
-                require_helper(helper)?
-            } else {
-                String::new()
-            };
             let path = cursor::path()
                 .ok_or_else(|| io::Error::other("Cursor configuration unavailable"))?;
             cursor::apply_at(&path, &helper, enabled)?;
         }
-        (_, _) => {
-            let helper = if enabled {
-                require_helper(helper)?
-            } else {
-                String::new()
-            };
-            extended::apply(agent, &helper, enabled)?;
-        }
+        (_, _) => extended::apply(agent, &helper, enabled)?,
     }
     Ok(())
 }

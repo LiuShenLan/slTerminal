@@ -54,15 +54,10 @@ impl HookJournalPort {
 
     /// 退出卸载后仍有备份目录即视为事务材料未收敛（含 NeedsAttention）。
     pub(crate) fn pending_material(&self) -> bool {
-        journal_material_pending(&self.root)
+        std::fs::read_dir(&self.root)
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(false)
     }
-}
-
-/// Journal 备份根仍有材料即未收敛；目录缺失视为已清理。
-pub(crate) fn journal_material_pending(root: &Path) -> bool {
-    std::fs::read_dir(root)
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(false)
 }
 
 /// 单个文件的预期变更；`after=None` 表示删除。
@@ -114,21 +109,13 @@ impl HookJournal {
                     crate::atomic_file::write(&root.join(&backup), before)
                         .map_err(|error| error.to_string())?;
                 }
-                let expected_after = plan.after.as_deref().map(|bytes| hex(&fingerprint(bytes)));
-                Ok(JournalStepRegistration {
-                    step_key: plan.key.to_owned(),
-                    kind: STEP_KIND.to_owned(),
-                    target: json!({
-                        "version": TARGET_VERSION,
-                        "path": path,
-                        "backup": backup,
-                        "before_absent": plan.before.is_none(),
-                        "after_absent": plan.after.is_none(),
-                        "expected_after": expected_after,
-                    }),
-                    authorization_generation: 0,
-                    before_fingerprint: plan.before.as_deref().map(fingerprint),
-                })
+                Ok(step_registration(
+                    plan.key,
+                    path,
+                    &backup,
+                    plan.before.as_deref(),
+                    plan.after.as_deref(),
+                ))
             })
             .collect::<Result<Vec<_>, String>>();
         let steps = match prepared {
@@ -142,10 +129,13 @@ impl HookJournal {
             journal_id: journal_id.clone(),
             kind: kind.to_owned(),
             store_epoch: port.store_epoch.clone(),
-            before_fingerprint: Some(combined_fingerprint(plans, true)),
+            before_fingerprint: Some(combined_fingerprint(plans)),
             steps,
         };
-        if let Err(error) = register(port, registration) {
+        if let Err(error) = await_journal(
+            port.writer.register_journal(registration),
+            "hook journal registration timed out",
+        ) {
             let _ = std::fs::remove_dir_all(&root);
             return Err(error);
         }
@@ -225,12 +215,27 @@ impl HookJournal {
     }
 }
 
-fn register(port: &HookJournalPort, registration: JournalRegistration) -> Result<(), String> {
-    await_journal(
-        port.writer.register_journal(registration),
-        "hook journal registration timed out",
-    )?;
-    Ok(())
+fn step_registration(
+    key: &str,
+    path: &str,
+    backup: &str,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+) -> JournalStepRegistration {
+    JournalStepRegistration {
+        step_key: key.to_owned(),
+        kind: STEP_KIND.to_owned(),
+        target: json!({
+            "version": TARGET_VERSION,
+            "path": path,
+            "backup": backup,
+            "before_absent": before.is_none(),
+            "after_absent": after.is_none(),
+            "expected_after": after.map(|bytes| hex(&fingerprint(bytes))),
+        }),
+        authorization_generation: 0,
+        before_fingerprint: before.map(fingerprint),
+    }
 }
 
 fn await_journal<T>(
@@ -250,11 +255,16 @@ fn await_journal<T>(
     }
 }
 
-fn fingerprint(bytes: &[u8]) -> [u8; 32] {
-    let digest = Sha256::digest(bytes);
+fn finalize_digest(hasher: Sha256) -> [u8; 32] {
     let mut value = [0; 32];
-    value.copy_from_slice(&digest);
+    value.copy_from_slice(&hasher.finalize());
     value
+}
+
+fn fingerprint(bytes: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    finalize_digest(hasher)
 }
 
 fn hex(value: &[u8; 32]) -> String {
@@ -272,11 +282,11 @@ fn parse_hex(value: &str) -> Option<[u8; 32]> {
     Some(bytes)
 }
 
-fn combined_fingerprint(plans: &[HookFilePlan], before: bool) -> [u8; 32] {
+fn combined_fingerprint(plans: &[HookFilePlan]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     for plan in plans {
         hasher.update(plan.key.as_bytes());
-        match if before { &plan.before } else { &plan.after } {
+        match &plan.before {
             Some(bytes) => {
                 hasher.update([1]);
                 hasher.update(fingerprint(bytes));
@@ -284,9 +294,7 @@ fn combined_fingerprint(plans: &[HookFilePlan], before: bool) -> [u8; 32] {
             None => hasher.update([0]),
         }
     }
-    let mut value = [0; 32];
-    value.copy_from_slice(&hasher.finalize());
-    value
+    finalize_digest(hasher)
 }
 
 fn combined_after(after: &BTreeMap<&'static str, Option<[u8; 32]>>) -> [u8; 32] {
@@ -295,9 +303,7 @@ fn combined_after(after: &BTreeMap<&'static str, Option<[u8; 32]>>) -> [u8; 32] 
         hasher.update(key.as_bytes());
         hasher.update(value.unwrap_or(ABSENT_FINGERPRINT));
     }
-    let mut value = [0; 32];
-    value.copy_from_slice(&hasher.finalize());
-    value
+    finalize_digest(hasher)
 }
 
 fn restore(path: &Path, before: Option<&[u8]>) -> std::io::Result<()> {
@@ -512,7 +518,6 @@ mod tests {
     use slterm_path::AppPaths;
 
     use super::*;
-    use crate::persistence::journal::JournalStepRegistration;
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::startup::{MaintenanceOutcome, MaintenanceRunner};
 
@@ -559,22 +564,13 @@ mod tests {
                 if let Some(before) = spec.before {
                     std::fs::write(backup_root.join(&backup), before).unwrap();
                 }
-                JournalStepRegistration {
-                    step_key: spec.key.to_owned(),
-                    kind: STEP_KIND.to_owned(),
-                    target: json!({
-                        "version": TARGET_VERSION,
-                        "path": spec.path.to_str().unwrap(),
-                        "backup": backup,
-                        "before_absent": spec.before.is_none(),
-                        "after_absent": spec.after.is_none(),
-                        "expected_after": spec
-                            .after
-                            .map(|bytes| hex(&fingerprint(bytes))),
-                    }),
-                    authorization_generation: 0,
-                    before_fingerprint: spec.before.map(fingerprint),
-                }
+                step_registration(
+                    spec.key,
+                    spec.path.to_str().unwrap(),
+                    &backup,
+                    spec.before,
+                    spec.after,
+                )
             })
             .collect();
         JournalRegistration {

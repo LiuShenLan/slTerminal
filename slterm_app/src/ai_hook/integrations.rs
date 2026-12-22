@@ -105,24 +105,32 @@ impl HookApplyFailure {
     }
 }
 
+fn with_operation_lock<T>(
+    operation: impl FnOnce() -> Result<T, HookApplyFailure>,
+) -> Result<T, HookApplyFailure> {
+    let _lock =
+        super::local::operation_lock().map_err(|error| HookApplyFailure::from_io(&error))?;
+    operation()
+}
+
 /// 设置页开关入口：先审查既有配置原文，命中则零写入返回待确认。
 pub(crate) fn apply_enabled_outcome(
     hook: AgentHook,
     enabled: bool,
     journal: Option<HookJournalPort>,
 ) -> Result<ApplyOutcome, HookApplyFailure> {
-    let _lock =
-        super::local::operation_lock().map_err(|error| HookApplyFailure::from_io(&error))?;
-    if enabled {
-        let commands = super::local::settings::pending_confirmation(hook);
-        if !commands.is_empty() {
-            return Ok(ApplyOutcome::NeedsConfirmation(commands));
+    with_operation_lock(|| {
+        if enabled {
+            let commands = super::local::settings::pending_confirmation(hook);
+            if !commands.is_empty() {
+                return Ok(ApplyOutcome::NeedsConfirmation(commands));
+            }
         }
-    }
-    let state =
-        super::local::settings::apply_and_verify_with(hook, enabled, true, journal.as_ref())
-            .map_err(|error| HookApplyFailure::from_io(&error))?;
-    Ok(ApplyOutcome::Applied(state))
+        let state =
+            super::local::settings::apply_and_verify_with(hook, enabled, true, journal.as_ref())
+                .map_err(|error| HookApplyFailure::from_io(&error))?;
+        Ok(ApplyOutcome::Applied(state))
+    })
 }
 
 /// 用户已确认命中的原命令后重试(恒放行审查门)。
@@ -131,10 +139,10 @@ pub(crate) fn apply_enabled_confirmed(
     enabled: bool,
     journal: Option<&HookJournalPort>,
 ) -> Result<crate::ai_hook::HookCommitState, HookApplyFailure> {
-    let _lock =
-        super::local::operation_lock().map_err(|error| HookApplyFailure::from_io(&error))?;
-    super::local::settings::apply_and_verify_with(hook, enabled, true, journal)
-        .map_err(|error| HookApplyFailure::from_io(&error))
+    with_operation_lock(|| {
+        super::local::settings::apply_and_verify_with(hook, enabled, true, journal)
+            .map_err(|error| HookApplyFailure::from_io(&error))
+    })
 }
 
 /// 只重试提交后的材料清理，不重写配置。
@@ -184,8 +192,7 @@ fn find_executable(agent: AgentHook, directories: &[PathBuf]) -> Option<PathBuf>
             .find_map(|alias| {
                 extensions.iter().find_map(|extension| {
                     let path = directory.join(format!("{alias}{extension}"));
-                    (executable_file(&path) && executable_matches(agent, alias, &path))
-                        .then_some(path)
+                    (path.is_file() && executable_matches(agent, alias, &path)).then_some(path)
                 })
             })
     })
@@ -214,12 +221,6 @@ fn executable_matches(agent: AgentHook, alias: &str, path: &Path) -> bool {
         AgentHook::Grok => belongs(".grok"),
         _ => false,
     }
-}
-
-fn executable_file(path: &Path) -> bool {
-    path.metadata()
-        .map(|metadata| metadata.is_file())
-        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -288,6 +289,3 @@ mod integration_tests {
         );
     }
 }
-
-#[cfg(test)]
-mod invariant_tests {}

@@ -42,15 +42,6 @@ pub(crate) struct HooksDraftKey {
     pub(crate) layer: HooksDraftLayer,
 }
 
-impl HooksDraftKey {
-    pub(crate) const fn panel(self) -> Option<PanelId> {
-        match self.owner {
-            HooksDraftOwner::Panel(panel) => Some(panel),
-            HooksDraftOwner::Overlay => None,
-        }
-    }
-}
-
 /// 单个草稿：原始 JSON 文本、最后合法模型、磁盘基线指纹与诊断。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HooksDraft {
@@ -110,10 +101,6 @@ impl HooksDraft {
         self.model = saved_model;
         self.diagnostic = None;
         true
-    }
-
-    pub(crate) fn baseline(&self) -> Option<[u8; 32]> {
-        self.baseline
     }
 
     pub(crate) fn text(&self) -> &str {
@@ -187,16 +174,8 @@ impl HooksDraftHost {
         Some(self.drafts.remove(index).1)
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.drafts.is_empty()
-    }
-
     pub(crate) fn keys(&self) -> Vec<HooksDraftKey> {
         self.drafts.iter().map(|(key, _)| *key).collect()
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.drafts.len()
     }
 
     /// 任一层级存在未提交草稿即需守卫；含非法 JSON 与未保存文本。
@@ -298,7 +277,7 @@ mod tests {
         host.insert(key_project, draft(r#"{"Prompt":[]}"#));
         host.insert(key_local, draft(r#"{"Local":[]}"#));
         host.insert(key_other_panel, draft(r#"{"Panel":[]}"#));
-        assert_eq!(host.len(), 4);
+        assert_eq!(host.keys().len(), 4);
 
         host.get_mut(key_local)
             .unwrap()

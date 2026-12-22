@@ -111,7 +111,7 @@ pub(crate) fn is_managed_cli_config(path: &Path) -> bool {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpui-test-support"))]
 pub(crate) fn set_managed_cli_configs_for_test(paths: &[std::path::PathBuf]) {
     let keys = paths.iter().map(|path| managed_cli_key(path)).collect();
     *MANAGED_CLI_CONFIGS
@@ -239,8 +239,6 @@ pub use windows::spawn_gpui_server;
 
 #[cfg(test)]
 mod e2e_tests;
-#[cfg(test)]
-mod ownership_tests {}
 
 /// 注入以用户级设置文件提交为边界的三种结果。
 ///

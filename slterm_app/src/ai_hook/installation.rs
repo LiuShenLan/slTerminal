@@ -217,11 +217,6 @@ pub(crate) fn suspicious_command_pattern(command: &str) -> Option<&'static str> 
     })
 }
 
-/// 命令里是否出现可疑 token；不是完整危险分析，只作确认门依据。
-pub(crate) fn suspicious_hook_command(command: &str) -> bool {
-    suspicious_command_pattern(command).is_some()
-}
-
 /// handler 中可执行命令字段白名单（provider 命令字段统一登记于此）。
 const EXECUTABLE_COMMAND_FIELDS: &[&str] = &["command", "commandWindows"];
 
@@ -244,7 +239,7 @@ pub(crate) fn install_gate(existing_hooks: &Value) -> InstallConfirmation {
                     let Some(command) = handler.get(*field).and_then(Value::as_str) else {
                         continue;
                     };
-                    if suspicious_hook_command(command)
+                    if suspicious_command_pattern(command).is_some()
                         && !hits.iter().any(|hit: &String| hit == command)
                     {
                         hits.push(command.to_owned());
@@ -403,6 +398,3 @@ mod installation_tests {
         );
     }
 }
-
-#[cfg(test)]
-mod invariant_tests {}

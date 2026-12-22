@@ -1,5 +1,6 @@
 //! 归一化的 provider 事实。不做终端扫屏、I/O 或 pane 变更。
 
+#[cfg(test)]
 use super::payload::{MESSAGE_MAX_CHARS, truncate};
 
 /// 一条生命周期事件对 pane 回合状态的意义。
@@ -75,6 +76,17 @@ impl CodexHookMode {
     }
 }
 
+impl AiHookCapabilities {
+    const NONE: Self = Self {
+        lifecycle: false,
+        attention_events: false,
+        attention_context: false,
+        background_tasks: false,
+        bridge_sequence: false,
+        serialized_delivery: false,
+    };
+}
+
 pub fn capabilities_for(source: &str) -> AiHookCapabilities {
     match source {
         "claude" => AiHookCapabilities {
@@ -82,59 +94,34 @@ pub fn capabilities_for(source: &str) -> AiHookCapabilities {
             attention_events: true,
             attention_context: true,
             background_tasks: true,
-            bridge_sequence: false,
-            serialized_delivery: false,
+            ..AiHookCapabilities::NONE
         },
         "opencode" => AiHookCapabilities {
             lifecycle: true,
             attention_events: true,
             attention_context: true,
-            background_tasks: false,
             bridge_sequence: true,
             serialized_delivery: true,
+            ..AiHookCapabilities::NONE
         },
         "pi" | "omp" => AiHookCapabilities {
             lifecycle: true,
-            attention_events: false,
-            attention_context: false,
-            background_tasks: false,
             bridge_sequence: true,
-            serialized_delivery: false,
-        },
-        // codex notify 当前只给 turn-complete;没有 permission payload,也没有
-        // 可验证的 provider sequence。接收顺序只能代表本机实际到达顺序。
-        "codex" => AiHookCapabilities {
-            lifecycle: false,
-            attention_events: false,
-            attention_context: false,
-            background_tasks: false,
-            bridge_sequence: false,
-            serialized_delivery: false,
+            ..AiHookCapabilities::NONE
         },
         "kimi" | "copilot" | "grok" => AiHookCapabilities {
             lifecycle: true,
             attention_events: true,
             attention_context: true,
-            background_tasks: false,
-            bridge_sequence: false,
-            serialized_delivery: false,
+            ..AiHookCapabilities::NONE
         },
         "cursor" => AiHookCapabilities {
             lifecycle: true,
-            attention_events: false,
-            attention_context: false,
-            background_tasks: false,
-            bridge_sequence: false,
-            serialized_delivery: false,
+            ..AiHookCapabilities::NONE
         },
-        _ => AiHookCapabilities {
-            lifecycle: false,
-            attention_events: false,
-            attention_context: false,
-            background_tasks: false,
-            bridge_sequence: false,
-            serialized_delivery: false,
-        },
+        // codex notify 与未知 source 默认无生命周期/权限能力（codex notify
+        // 当前只给 turn-complete，没有 permission payload 或可验证的 sequence）。
+        _ => AiHookCapabilities::NONE,
     }
 }
 
@@ -235,6 +222,7 @@ impl std::fmt::Debug for AttentionContext {
 
 impl AttentionContext {
     /// 通知正文只放定位和请求摘要;选区正文、raw context 从不进入系统通知。
+    #[cfg(test)]
     pub fn summary_for_pane(&self, pane_id: u64) -> String {
         let mut parts = Vec::with_capacity(4);
         if let Some(project) = self.project.as_deref().or(self.cwd.as_deref()) {
@@ -304,6 +292,7 @@ pub struct AiHookEvent {
     pub agent_pid: Option<u32>,
     /// agent 自己声明的权限档位。与 [`AiHookKind::NeedsAttention`] 是两件事:
     /// 前者是持续状态,后者是瞬时事件。
+    #[allow(dead_code)] // 随事件透传的权限档位，当前无生产消费点。
     pub permission_mode: Option<AiPermissionMode>,
     pub background_tasks: Option<AiBackgroundTasks>,
     pub attention: Option<AttentionContext>,

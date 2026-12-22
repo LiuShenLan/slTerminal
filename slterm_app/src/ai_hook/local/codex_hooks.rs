@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::codex_config_dir;
 use super::hook_journal::{
     HOOKS_INSTALL_KIND, HOOKS_UNINSTALL_KIND, HookFilePlan, HookJournal, HookJournalPort,
 };
-use super::{codex_config_dir, helper_path};
 use crate::ai_hook::{CodexHookMode, installation};
 
 const MARKER: &str = "hooks.slterm-managed.json";
@@ -33,6 +33,21 @@ fn read(path: &Path) -> io::Result<Option<String>> {
         return Err(io::Error::other("hook configuration exceeds size limit"));
     }
     Ok(Some(value))
+}
+
+fn parse_json_optional(raw: Option<&str>) -> io::Result<Option<Value>> {
+    Ok(match raw {
+        Some(raw) => Some(serde_json::from_str(raw)?),
+        None => None,
+    })
+}
+
+fn read_json(path: &Path) -> io::Result<Option<Value>> {
+    parse_json_optional(read(path)?.as_deref())
+}
+
+fn parse_json_or_empty(raw: Option<&str>) -> io::Result<Value> {
+    Ok(parse_json_optional(raw)?.unwrap_or_else(|| json!({})))
 }
 
 /// 真跑 codex 取版本/feature 文本:3s 限时 + 64KB 输出上限,任一超限即
@@ -115,13 +130,10 @@ fn pending_confirmation_at(directory: &Path) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<Value>(&raw) else {
         return Vec::new();
     };
-    let Some(hooks) = value.get("hooks") else {
-        return Vec::new();
-    };
-    match installation::install_gate(hooks) {
-        installation::InstallConfirmation::RequireConfirmation(commands) => commands,
-        installation::InstallConfirmation::Proceed => Vec::new(),
-    }
+    value
+        .get("hooks")
+        .map(super::hooks_confirmation)
+        .unwrap_or_default()
 }
 
 pub(super) fn ensure_codex_hooks(
@@ -131,29 +143,23 @@ pub(super) fn ensure_codex_hooks(
     let Some(directory) = codex_config_dir().filter(|path| path.is_dir()) else {
         return Ok(CodexEnsureOutcome::Skipped);
     };
-    let Some(helper) = helper_path() else {
+    let Some(helper) = super::helper_command() else {
         return Err(io::Error::other("Codex hook helper unavailable"));
     };
     let Some(mode) = supported_mode() else {
         return Ok(CodexEnsureOutcome::Skipped);
     };
-    let helper = helper.to_string_lossy().into_owned().replace('\\', "/");
-    match install_outcome(&directory, &helper, mode, confirmed, journal) {
-        Ok(CodexInstallOutcome::Changed(changed)) => {
-            if changed {
-                log::info!(
-                    "ai_hook: Codex native hooks installed; Codex may require review in /hooks"
-                );
-            }
-            Ok(CodexEnsureOutcome::Changed(changed))
-        }
-        Ok(CodexInstallOutcome::Skipped) => Ok(CodexEnsureOutcome::Skipped),
-        Ok(CodexInstallOutcome::Suspended) => Ok(CodexEnsureOutcome::Suspended),
+    let outcome = match install_outcome(&directory, &helper, mode, confirmed, journal) {
+        Ok(outcome) => outcome,
         Err(error) => {
             log::warn!("ai_hook: preserving Codex hook configuration: {error}");
-            Err(error)
+            return Err(error);
         }
+    };
+    if outcome == CodexEnsureOutcome::Changed(true) {
+        log::info!("ai_hook: Codex native hooks installed; Codex may require review in /hooks");
     }
+    Ok(outcome)
 }
 
 fn groups(helper: &str, mode: CodexHookMode) -> Value {
@@ -169,10 +175,9 @@ fn groups(helper: &str, mode: CodexHookMode) -> Value {
 }
 
 pub(super) fn installed_at(directory: &Path) -> io::Result<bool> {
-    let Some(marker) = read(&directory.join(MARKER))? else {
+    let Some(marker) = read_json(&directory.join(MARKER))? else {
         return Ok(false);
     };
-    let marker: Value = serde_json::from_str(&marker)?;
     let previous = marker
         .get("groups")
         .ok_or_else(|| io::Error::other("invalid hook ownership marker"))?;
@@ -180,10 +185,7 @@ pub(super) fn installed_at(directory: &Path) -> io::Result<bool> {
     // 先复用卸载的归属校验,编辑过的自有条目必须在菜单中暴露冲突。
     installation::merge_groups(raw.as_deref(), Some(&previous.to_string()), &json!({}))
         .map_err(io::Error::other)?;
-    let current: Value = raw
-        .map(|raw| serde_json::from_str(&raw))
-        .transpose()?
-        .unwrap_or_else(|| json!({}));
+    let current = parse_json_or_empty(raw.as_deref())?;
     Ok(previous.as_object().is_some_and(|events| {
         events.iter().any(|(event, groups)| {
             groups.as_array().is_some_and(|groups| {
@@ -219,16 +221,13 @@ fn current_for_mode(
     if introduced {
         return Ok(false);
     }
-    let marker: Value = read(&directory.join(MARKER))?
-        .map(|raw| serde_json::from_str(&raw))
-        .transpose()?
-        .unwrap_or_else(|| json!({}));
+    let marker = read_json(&directory.join(MARKER))?.unwrap_or_else(|| json!({}));
     let desired = groups(helper, mode);
     let previous = marker.get("groups").map(Value::to_string);
     let raw = read(&directory.join("hooks.json"))?;
     let (updated, _) = installation::merge_groups(raw.as_deref(), previous.as_deref(), &desired)
         .map_err(io::Error::other)?;
-    let current: Option<Value> = raw.map(|raw| serde_json::from_str(&raw)).transpose()?;
+    let current = parse_json_optional(raw.as_deref())?;
     Ok(marker.get("groups") == Some(&desired) && current == Some(serde_json::from_str(&updated)?))
 }
 
@@ -252,6 +251,10 @@ fn plan_bytes(
         before,
         after: after.map(|bytes| bytes.to_vec()),
     }))
+}
+
+fn collect_plans(plans: [Option<HookFilePlan>; 3]) -> Vec<HookFilePlan> {
+    plans.into_iter().flatten().collect()
 }
 
 fn write_plan(plan: &HookFilePlan) -> io::Result<()> {
@@ -299,13 +302,7 @@ fn apply_plans(
     Ok(true)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CodexInstallOutcome {
-    Changed(bool),
-    Skipped,
-    Suspended,
-}
-
+#[cfg(test)]
 fn install(
     directory: &Path,
     helper: &str,
@@ -313,12 +310,10 @@ fn install(
     confirmed: bool,
     journal: Option<&HookJournalPort>,
 ) -> io::Result<bool> {
-    Ok(
-        match install_outcome(directory, helper, mode, confirmed, journal)? {
-            CodexInstallOutcome::Changed(changed) => changed,
-            CodexInstallOutcome::Skipped | CodexInstallOutcome::Suspended => false,
-        },
-    )
+    Ok(matches!(
+        install_outcome(directory, helper, mode, confirmed, journal)?,
+        CodexEnsureOutcome::Changed(true)
+    ))
 }
 
 fn install_outcome(
@@ -327,7 +322,7 @@ fn install_outcome(
     mode: CodexHookMode,
     confirmed: bool,
     journal: Option<&HookJournalPort>,
-) -> io::Result<CodexInstallOutcome> {
+) -> io::Result<CodexEnsureOutcome> {
     let config_path = directory.join("config.toml");
     let Some(_config_lock) = crate::atomic_file::try_lock(&config_path)? else {
         return Err(io::Error::new(
@@ -336,12 +331,12 @@ fn install_outcome(
         ));
     };
     let Some(raw) = read(&config_path)? else {
-        return Ok(CodexInstallOutcome::Skipped);
+        return Ok(CodexEnsureOutcome::Skipped);
     };
     let Some((config, introduced)) =
         installation::enable_codex_feature(&raw).map_err(io::Error::other)?
     else {
-        return Ok(CodexInstallOutcome::Skipped);
+        return Ok(CodexEnsureOutcome::Skipped);
     };
     let hooks_path = directory.join("hooks.json");
     let Some(_lock) = crate::atomic_file::try_lock(&hooks_path)? else {
@@ -351,11 +346,7 @@ fn install_outcome(
         ));
     };
     let marker_path = directory.join(MARKER);
-    let previous: Value = read(&marker_path)?
-        .map(|raw| serde_json::from_str(&raw))
-        .transpose()
-        .map_err(io::Error::other)?
-        .unwrap_or_else(|| json!({}));
+    let previous = read_json(&marker_path)?.unwrap_or_else(|| json!({}));
     let groups = groups(helper, mode);
     let previous_groups = previous.get("groups").map(Value::to_string);
     let current_hooks = read(&hooks_path)?;
@@ -372,7 +363,7 @@ fn install_outcome(
             "ai_hook::local::codex_hooks::install",
             crate::audit::AuditResult::Suspended,
         ));
-        return Ok(CodexInstallOutcome::Suspended);
+        return Ok(CodexEnsureOutcome::Suspended);
     }
     let (hooks, _) = installation::merge_groups(
         current_hooks.as_deref(),
@@ -386,15 +377,12 @@ fn install_outcome(
     });
     let marker = serde_json::to_string_pretty(&marker)? + "\n";
     // marker 先写：即使 hooks/config 稍后失败，卸载仍能定位自有组。
-    let plans = [
+    let plans = collect_plans([
         plan_bytes("marker", &marker_path, Some(marker.as_bytes()))?,
         plan_bytes("hooks", &hooks_path, Some(hooks.as_bytes()))?,
         plan_bytes("config", &config_path, Some(config.as_bytes()))?,
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
-    apply_plans(journal, HOOKS_INSTALL_KIND, &plans).map(CodexInstallOutcome::Changed)
+    ]);
+    apply_plans(journal, HOOKS_INSTALL_KIND, &plans).map(CodexEnsureOutcome::Changed)
 }
 
 pub(super) fn remove_codex_hooks(journal: Option<&HookJournalPort>) -> io::Result<bool> {
@@ -412,10 +400,9 @@ fn remove(directory: &Path, journal: Option<&HookJournalPort>) -> io::Result<boo
         return Err(io::Error::other("Codex configuration is busy"));
     };
     let marker_path = directory.join(MARKER);
-    let Some(marker) = read(&marker_path)? else {
+    let Some(marker) = read_json(&marker_path)? else {
         return Ok(false);
     };
-    let marker: Value = serde_json::from_str(&marker)?;
     let hooks_path = directory.join("hooks.json");
     let Some(_lock) = crate::atomic_file::try_lock(&hooks_path)? else {
         return Err(io::Error::other("Codex hook configuration is busy"));
@@ -436,9 +423,7 @@ fn remove(directory: &Path, journal: Option<&HookJournalPort>) -> io::Result<boo
             .is_some_and(serde_json::Map::is_empty)
         && let Some(raw) = read(&config_path)?
     {
-        let mut config = raw
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(io::Error::other)?;
+        let mut config = super::parse_toml(&raw)?;
         // 内联 TOML hooks 也持有这个 feature,即使 hooks.json 已空。
         if config.get("hooks").is_none()
             && let Some(features) = config
@@ -450,7 +435,7 @@ fn remove(directory: &Path, journal: Option<&HookJournalPort>) -> io::Result<boo
             config_after = Some(config.to_string());
         }
     }
-    let plans = [
+    let plans = collect_plans([
         plan_bytes("hooks", &hooks_path, Some(hooks.as_bytes()))?,
         config_after
             .as_deref()
@@ -459,10 +444,7 @@ fn remove(directory: &Path, journal: Option<&HookJournalPort>) -> io::Result<boo
             .flatten(),
         // marker 最后删除：它存在就代表卸载尚未完成。
         plan_bytes("marker", &marker_path, None)?,
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
+    ]);
     apply_plans(journal, HOOKS_UNINSTALL_KIND, &plans)?;
     Ok(true)
 }

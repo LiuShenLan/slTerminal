@@ -27,9 +27,6 @@ pub(crate) mod background_tasks;
 // 终端视图,设置/会话面归设置与会话域。
 #[allow(dead_code)]
 pub(crate) mod ai_agents;
-// 事件通道已接线;安装/检视面(settings.rs 等)的消费点归设置页
-// 设置域,桥接资产与自愈入口已落盘但尚无壳侧调用方。
-#[allow(dead_code)]
 pub(crate) mod ai_hook;
 // Claude/Codex 原生历史扫描;手动恢复面板的消费点归后续(命令面板)。
 #[allow(dead_code)]

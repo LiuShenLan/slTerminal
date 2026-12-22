@@ -326,6 +326,3 @@ mod config_guard_tests {
         assert_eq!(failures, vec![AgentHook::Claude], "移除失败必须显式报告");
     }
 }
-
-#[cfg(test)]
-mod invariant_tests {}

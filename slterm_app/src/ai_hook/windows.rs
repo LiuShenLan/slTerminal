@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::local::helper_path;
+use super::local::helper_command;
 use crate::ai_hook::{AiHookEvent, HOOK_EXE_ENV, PIPE_ENV, parse_envelope};
 
 // ─── 管道服务器 ─────────────────────────────────────────────────────────
@@ -134,10 +134,9 @@ pub(crate) fn prepare_process_environment() {
     // 为 opencode 插件导出 slterm-hook.exe 的路径(尽力而为:helper 找不到时,
     // 插件就像在 slTerminal 之外一样 no-op)。正斜杠:这条路径会被插值进插件
     // 内 Bun 的 `$` shell,与安装器写配置的 `helper_command` 形态一致。
-    if let Some(helper) = helper_path() {
-        let p = helper.display().to_string().replace('\\', "/");
+    if let Some(helper) = helper_command() {
         unsafe {
-            std::env::set_var(HOOK_EXE_ENV, &p);
+            std::env::set_var(HOOK_EXE_ENV, &helper);
         };
     }
 }

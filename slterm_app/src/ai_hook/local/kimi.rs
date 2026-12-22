@@ -35,10 +35,7 @@ const KIMI_HOOK_TIMEOUT: i64 = 10;
 
 /// kimi 的配置目录:`$KIMI_CODE_HOME`,否则 `~/.kimi-code`。
 pub(super) fn kimi_config_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("KIMI_CODE_HOME") {
-        return Some(PathBuf::from(dir));
-    }
-    Some(crate::platform::dirs::home_dir()?.join(".kimi-code"))
+    super::env_dir("KIMI_CODE_HOME").or_else(|| super::home_subdir(&[".kimi-code"]))
 }
 
 /// hook 条目的 command:`"<helper 绝对路径>" kimi`。路径用正斜杠,与
@@ -159,7 +156,7 @@ fn remove_from_doc(doc: &mut DocumentMut) -> bool {
 
 /// 设置页只读复用同一 TOML 规则,区分部分安装和完整配置。
 pub(super) fn inspect(raw: &str, helper: &Path) -> std::io::Result<(bool, bool)> {
-    let mut doc = raw.parse::<DocumentMut>().map_err(std::io::Error::other)?;
+    let mut doc = super::parse_toml(raw)?;
     let installed = remove_from_doc(&mut doc.clone());
     let current = install_into_doc(&mut doc, &hook_command(helper)) == Some(false);
     Ok((installed, current))
@@ -173,14 +170,8 @@ pub(super) fn ensure_kimi_hooks_in_checked(path: &Path, helper: &Path) -> std::i
             "Kimi hook configuration is busy",
         ));
     };
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(error),
-    };
-    let mut doc = raw
-        .parse::<DocumentMut>()
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let raw = super::read_optional(path)?.unwrap_or_default();
+    let mut doc = super::parse_toml(&raw)?;
     let command = hook_command(helper);
     let Some(changed) = install_into_doc(&mut doc, &command) else {
         return Err(std::io::Error::other(
@@ -190,36 +181,12 @@ pub(super) fn ensure_kimi_hooks_in_checked(path: &Path, helper: &Path) -> std::i
     if !changed {
         return Ok(false);
     }
-    // 首次改动留一份原始备份;新建文件没有可备份的原文,跳过。
-    if path.exists() {
-        let bak = path.with_extension("toml.slterm-bak");
-        if !bak.exists() {
-            super::backup_original(path, &bak)?;
-        }
-    }
-    super::write_atomic(path, &doc.to_string())?;
+    super::write_toml_with_backup(path, &doc)?;
     log::info!("ai_hook: kimi hooks installed into {}", path.display());
     Ok(true)
 }
 
-fn ensure_kimi_hooks_in(path: &Path, helper: &Path) -> bool {
-    ensure_kimi_hooks_in_checked(path, helper).unwrap_or_else(|error| {
-        log::warn!(
-            "ai_hook: preserving Kimi hook configuration for {}: {error}",
-            path.display()
-        );
-        false
-    })
-}
-
 /// 目录不存在 = kimi 未安装,不为它 scaffold 配置树(与 pi/opencode 一致)。
-fn ensure_kimi_hooks_in_dir(dir: &Path, helper: &Path) -> bool {
-    if !dir.exists() {
-        return false;
-    }
-    ensure_kimi_hooks_in(&dir.join("config.toml"), helper)
-}
-
 /// 自愈/安装入口。返回是否写了文件。
 /// 结果版本：区分未安装跳过与解析/锁/写失败，供自愈报告失败。
 pub(super) fn ensure_kimi_hooks_result() -> std::io::Result<bool> {
@@ -245,14 +212,10 @@ fn remove_kimi_hooks_in(path: &Path) -> std::io::Result<bool> {
     }
     let _lock = crate::atomic_file::try_lock(path)?
         .ok_or_else(|| std::io::Error::other("Kimi hook configuration is busy"))?;
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
+    let Some(raw) = super::read_optional(path)? else {
+        return Ok(false);
     };
-    let mut doc = raw
-        .parse::<DocumentMut>()
-        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    let mut doc = super::parse_toml(&raw)?;
     if !remove_from_doc(&mut doc) {
         return Ok(false);
     }
@@ -270,7 +233,7 @@ pub(super) fn remove_kimi_hooks() -> std::io::Result<bool> {
 
 #[cfg(test)]
 mod kimi_tests {
-    use super::{KIMI_EVENTS, KIMI_HOOK_TIMEOUT, ensure_kimi_hooks_in};
+    use super::{KIMI_EVENTS, KIMI_HOOK_TIMEOUT, ensure_kimi_hooks_in_checked};
 
     const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
 
@@ -291,7 +254,7 @@ mod kimi_tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
 
-        assert!(ensure_kimi_hooks_in(&path, helper()));
+        assert!(ensure_kimi_hooks_in_checked(&path, helper()).unwrap());
         let doc = parse(&path);
         let entries = doc["hooks"].as_array_of_tables().expect("hooks 是数组表");
         assert_eq!(entries.len(), KIMI_EVENTS.len());
@@ -328,7 +291,7 @@ timeout = 30
         )
         .unwrap();
 
-        assert!(ensure_kimi_hooks_in(&path, helper()));
+        assert!(ensure_kimi_hooks_in_checked(&path, helper()).unwrap());
         let doc = parse(&path);
         let entries = doc["hooks"].as_array_of_tables().unwrap();
         assert_eq!(
@@ -353,7 +316,7 @@ timeout = 30
         // 既有文件的首次改动留下了原始备份。
         let backup = std::fs::read_to_string(path.with_extension("toml.slterm-bak")).unwrap();
         assert!(backup.contains("D:/old/slTerminal"));
-        assert!(!ensure_kimi_hooks_in(&path, helper()));
+        assert!(!ensure_kimi_hooks_in_checked(&path, helper()).unwrap());
     }
 
     #[test]
@@ -363,10 +326,7 @@ timeout = 30
         let raw = "hooks = [{ event = \"Stop\", command = \"other-tool\" }]\n";
         std::fs::write(&path, raw).unwrap();
 
-        assert!(!ensure_kimi_hooks_in(&path, helper()));
+        assert!(ensure_kimi_hooks_in_checked(&path, helper()).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     }
 }
-
-#[cfg(test)]
-mod invariant_tests {}

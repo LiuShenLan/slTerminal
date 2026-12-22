@@ -76,6 +76,7 @@ impl AgentActivity {
     pub fn hook_seen(&self) -> bool {
         self.coverage != HookCoverage::None
     }
+    #[cfg(test)]
     pub fn primary_pid(&self) -> Option<u32> {
         self.owner.as_ref().and_then(|owner| owner.pid)
     }
@@ -110,19 +111,9 @@ impl AgentActivity {
         }
     }
 
-    /// 一次具体的运行时提交或被接受的确认启动工作。上一帧输入绝不能在工作
-    /// 开始之前造出一次完成。
-    pub fn submitted(&mut self) {
-        self.status = AgentStatus::Working;
-        self.source = AgentStatusSource::Process;
-        self.rule = None;
-        self.turn_observed = true;
-        self.pending_submit = true;
-        self.input_sent();
-    }
-
     /// 仅按下物理 Enter 也可以消掉一个菜单。它只准许观察一个新回合;本身
     /// 不是一次成功提交,也不是一次完成。
+    #[cfg(test)]
     pub fn input_sent(&mut self) {
         self.screen_armed = true;
         self.idle_samples = 0;

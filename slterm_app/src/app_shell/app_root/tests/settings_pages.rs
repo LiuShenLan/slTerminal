@@ -153,7 +153,7 @@ fn hooks_page_form_renders_events_and_removes_into_draft(cx: &mut TestAppContext
     loop {
         draw_frame(&mut window);
         if window.debug_bounds("settings-hooks-mode-form").is_some()
-            && root.read_with(cx, |root, _| !root.hook_drafts.is_empty())
+            && root.read_with(cx, |root, _| !root.hook_drafts.keys().is_empty())
         {
             break;
         }
