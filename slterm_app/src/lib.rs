@@ -54,9 +54,7 @@ pub(crate) mod diagnostics;
 // 有界前缀读取:内存上限先于解码生效。
 #[allow(dead_code)] // 生产消费归 Document 与文本视图阶段。
 pub(crate) mod document_io;
-// 加密备份:白名单收集/口令密封/先验后写恢复 + 选择性恢复
-// 与加密恢复点撤回。UI 入口归设置页安全分区,本模块只落引擎。
-#[allow(dead_code)]
+// 统一错误信封与脱敏文案。
 pub mod error;
 // git 子进程执行体 facade:仓库绑定、状态、Diff 与 GitShow 共用只读边界。
 #[allow(dead_code)] // 生产消费归文件与 Git 阶段。
@@ -76,8 +74,8 @@ pub(crate) mod math;
 #[allow(dead_code)] // AI 与恢复通知由后续协调器接入。
 pub(crate) mod notify;
 pub(crate) mod panic;
-// SQLite 持久化适配：连接、schema、损坏分流与 Online Backup；
-// 生产消费点归启动协调器与专用写线程，不在 GPUI 前台打开或写入。
+// 工作区单文件原子 JSON 持久化：损坏分流、恢复与专用写线程；
+// 生产消费点归启动协调器与写线程，不在 GPUI 前台打开或写入。
 #[allow(dead_code)]
 pub(crate) mod persistence;
 // DeepSeek/Kimi 套餐响应解析与展示值类型;不读取 CLI 认证材料。
