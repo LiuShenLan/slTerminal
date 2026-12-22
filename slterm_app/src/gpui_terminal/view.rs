@@ -14,8 +14,8 @@ pub(crate) use startup::{ReconnectView, RestoreLaunchOptions};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontStyle,
-    FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, PromptLevel, Render,
     ScrollWheelEvent, Size, StatefulInteractiveElement as _, Styled as _, UTF16Selection, Window,
     div, point, px,
@@ -27,7 +27,6 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use slterm_terminal::ansi::CursorStyle;
 use slterm_terminal::event::{Event as TermEvent, WindowSize};
 use slterm_terminal::event_loop::Msg;
 use slterm_terminal::grid::Scroll;
@@ -51,7 +50,7 @@ use crate::app_shell::app_root::command_registry::CommandId;
 use crate::app_shell::app_root::keybind_config::current_keybinds;
 use crate::app_shell::config::Settings;
 use crate::i18n::Message;
-use typography::{CELL_WIDTH_MODE, FONT_OFFSET, mono_font};
+use typography::{FONT_OFFSET, mono_fonts};
 
 /// 拖选越过网格上/下边界后的自动回滚:tick 间隔与「每远离 20px 加一行」的
 /// 速度分档取自旧壳常量(GPUI 的 `Pixels` 本就是逻辑像素,这里直接是逻辑口径)。
@@ -74,13 +73,6 @@ fn selection_scroll_lines(y: f32, top: f32, bottom: f32, max_lines: i32) -> i32 
     } else {
         0
     }
-}
-
-fn paste_requires_confirmation(text: &str) -> bool {
-    let dangerous_control = text
-        .chars()
-        .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'));
-    dangerous_control || text.contains(['\r', '\n'])
 }
 
 fn cursor_blink_allowed(
@@ -108,6 +100,35 @@ fn bell_channels(mode: slterm_settings::BellModeName) -> (bool, bool) {
         BellModeName::Audible => (false, true),
         BellModeName::Both => (true, true),
     }
+}
+
+fn ui_language(cx: &App) -> crate::i18n::UiLanguage {
+    cx.try_global::<Settings>()
+        .map(|settings| settings.language)
+        .unwrap_or_else(|| Settings::default().language)
+}
+
+fn overlay_chip(debug_selector: &'static str, palette: &Palette) -> gpui::Div {
+    div()
+        .debug_selector(move || debug_selector.to_owned())
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(palette.dim_foreground.opacity(0.6))
+        .bg(palette.background.opacity(0.96))
+        .text_sm()
+        .text_color(palette.foreground)
+}
+
+fn overlay_banner(debug_selector: &'static str) -> gpui::Div {
+    div()
+        .debug_selector(move || debug_selector.to_owned())
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .bg(gpui::opaque_grey(0.2, 0.9))
+        .text_sm()
 }
 
 /// BEL／OSC 9 终端事件 → 通知漏斗；其他事件不产生通知。
@@ -193,11 +214,9 @@ pub struct TerminalView {
     pub font_italic: Font,
     pub font_bold_italic: Font,
     pub font_size: Pixels,
-    #[allow(dead_code)] // 设置热应用换字体时重读;构造期消费后闲置。
     pub ligatures: bool,
     font_offset_x: f32,
     font_offset_y: f32,
-    line_height_multiplier: Option<f32>,
     pub palette: Arc<Palette>,
     command_line: CommandLineTracker,
     pub marked_text: Option<String>,
@@ -287,10 +306,6 @@ pub struct TerminalView {
     /// 重绘无效化(见 `process_event` 的 Wakeup 臂)。
     pub(super) output_visible: bool,
     _cursor_blink_subscriptions: [gpui::Subscription; 3],
-    /// 最近一次下发的默认光标样式。只在它真正变化时清理 shell 的
-    /// DECSCUSR/DEC mode 12 覆盖,避免无关设置变更打断 vim 等程序光标。
-    #[allow(dead_code)] // 下发消费点随主题/设置联动点亮;恒默认。
-    pub(super) default_cursor_style: CursorStyle,
 }
 
 impl TerminalView {
@@ -320,28 +335,18 @@ impl TerminalView {
                 > f32::EPSILON
             || self.ligatures != settings.ligatures;
         let dark_before = self.palette.is_dark();
-        self.font = mono_font(
-            &settings.font_family,
-            FontWeight::NORMAL,
-            FontStyle::Normal,
-            settings.ligatures,
-        );
-        self.font_bold = mono_font(
-            &settings.font_bold_family,
-            FontWeight::BOLD,
-            FontStyle::Normal,
-            settings.ligatures,
-        );
-        self.font_italic = mono_font(
-            &settings.font_italic_family,
-            FontWeight::NORMAL,
-            FontStyle::Italic,
-            settings.ligatures,
-        );
-        self.font_bold_italic = mono_font(
-            &settings.font_bold_italic_family,
-            FontWeight::BOLD,
-            FontStyle::Italic,
+        [
+            self.font,
+            self.font_bold,
+            self.font_italic,
+            self.font_bold_italic,
+        ] = mono_fonts(
+            [
+                &settings.font_family,
+                &settings.font_bold_family,
+                &settings.font_italic_family,
+                &settings.font_bold_italic_family,
+            ],
             settings.ligatures,
         );
         self.font_size = px(settings.effective_terminal_font_size_px());
@@ -361,17 +366,11 @@ impl TerminalView {
     }
 
     pub(super) fn cell_width_for_advance(&self, raw_width: f32, scale: f32) -> Pixels {
-        typography::effective_cell_width(raw_width, CELL_WIDTH_MODE, scale, self.font_offset_x)
+        typography::effective_cell_width(raw_width, scale, self.font_offset_x)
     }
 
     pub(super) fn line_height_for_metrics(&self, natural_height: f32, scale: f32) -> Pixels {
-        typography::line_height_for_view(
-            self.font_size,
-            self.line_height_multiplier,
-            natural_height,
-            self.font_offset_y,
-            scale,
-        )
+        typography::effective_line_height(natural_height, self.font_offset_y, scale)
     }
 
     /// 首帧前的当前单元格度量(与 element prepaint 同一公式:shape "M" 的
@@ -819,10 +818,9 @@ impl TerminalView {
 
     fn cursor_should_blink(&self) -> bool {
         self.frame.as_ref().is_some_and(|frame| {
-            let mode = frame.mode();
             cursor_blink_allowed(
                 frame.cursor_style().blinking,
-                mode.contains(TermMode::SHOW_CURSOR),
+                frame.mode().contains(TermMode::SHOW_CURSOR),
                 self.marked_text.is_some(),
                 self.cursor_window_active,
                 self.cursor_pane_focused,
@@ -918,26 +916,24 @@ impl TerminalView {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
-        let language = cx
-            .try_global::<Settings>()
-            .map(|settings| settings.language)
-            .unwrap_or_else(|| Settings::default().language);
+        let language = ui_language(cx);
         if text.len() > MAX_PASTE_BYTES {
             self.notice = Some(language.text(Message::TerminalPasteTooLarge).to_owned());
             cx.notify();
             return;
         }
-        let confirm = cx
-            .try_global::<Settings>()
-            .is_none_or(|settings| settings.multiline_paste_confirm)
-            && paste_requires_confirmation(&text);
-        if !confirm {
-            self.paste_now_impl(&text, true, cx);
-            return;
-        }
         let dangerous = text
             .chars()
             .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'));
+        let multiline = text.contains(['\r', '\n']);
+        let confirm = cx
+            .try_global::<Settings>()
+            .is_none_or(|settings| settings.multiline_paste_confirm)
+            && (dangerous || multiline);
+        if !confirm {
+            self.paste_now_impl(&text, cx);
+            return;
+        }
         let mut details = Vec::new();
         if dangerous {
             details.push(
@@ -946,7 +942,7 @@ impl TerminalView {
                     .to_owned(),
             );
         }
-        if text.contains(['\r', '\n']) {
+        if multiline {
             let lines = text.lines().count().max(1).to_string();
             details.push(language.format(Message::TerminalPasteConfirmLines, &[("lines", &lines)]));
         }
@@ -968,12 +964,12 @@ impl TerminalView {
                 view.pending_paste_task = None;
                 let same_process = target == view.binding.as_ref().map(TerminalBinding::target);
                 if answer == Ok(0) && same_process && view.exited.is_none() {
-                    view.paste_now_impl(&text, true, cx);
+                    view.paste_now_impl(&text, cx);
                 }
             });
         }));
     }
-    fn paste_now_impl(&mut self, text: &str, emit: bool, cx: &mut Context<'_, Self>) {
+    fn paste_now_impl(&mut self, text: &str, cx: &mut Context<'_, Self>) {
         let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
         let bytes = if self.term_mode().contains(TermMode::BRACKETED_PASTE) {
             let mut b = b"\x1b[200~".to_vec();
@@ -984,12 +980,8 @@ impl TerminalView {
         } else {
             normalized.into_bytes()
         };
-        if emit {
-            self.note_command_line_input(text);
-            self.write_user_text(text.to_owned(), true, bytes, cx);
-        } else {
-            self.write_input(bytes, cx);
-        }
+        self.note_command_line_input(text);
+        self.write_user_text(text.to_owned(), true, bytes, cx);
     }
 
     /// 按键进入行镜像：只跟踪可信编辑与提交边界，不改变按键编码。
@@ -1462,20 +1454,11 @@ impl Render for TerminalView {
             if let Some(search) = &self.terminal_search {
                 let current = search.selected.map_or(0, |index| index + 1);
                 root = root.child(
-                    div()
+                    overlay_chip("slterm-terminal-search", &self.palette)
                         .id("slterm-terminal-search")
-                        .debug_selector(|| "slterm-terminal-search".to_owned())
                         .absolute()
                         .top(crate::app_shell::ui_scale::px(8.0))
                         .right(crate::app_shell::ui_scale::px(8.0))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(self.palette.dim_foreground.opacity(0.6))
-                        .bg(self.palette.background.opacity(0.96))
-                        .text_sm()
-                        .text_color(self.palette.foreground)
                         .child(format!(
                             "搜索：{}  {}/{}{}",
                             search.query,
@@ -1500,28 +1483,14 @@ impl Render for TerminalView {
                 .gap(crate::app_shell::ui_scale::px(8.0));
             // 重连等可恢复失败：错误与画面并存，重试入口不被错误态吞掉。
             if let Some(error) = &self.error {
-                bottom_stack = bottom_stack.child(
-                    div()
-                        .debug_selector(|| "slterm-terminal-error".to_owned())
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(gpui::opaque_grey(0.2, 0.9))
-                        .text_sm()
-                        .child(error.clone()),
-                );
+                bottom_stack = bottom_stack
+                    .child(overlay_banner("slterm-terminal-error").child(error.clone()));
             }
             if let Some(notice) = &self.notice {
                 let view = cx.entity();
                 bottom_stack = bottom_stack.child(
-                    div()
+                    overlay_banner("slterm-terminal-notice")
                         .id("slterm-terminal-notice")
-                        .debug_selector(|| "slterm-terminal-notice".to_owned())
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(gpui::opaque_grey(0.2, 0.9))
-                        .text_sm()
                         .cursor_pointer()
                         .child(notice.clone())
                         .on_click(move |_, _, cx| {
@@ -1533,10 +1502,7 @@ impl Render for TerminalView {
                 );
             }
             if let Some(exited) = &self.exited {
-                let language = cx
-                    .try_global::<Settings>()
-                    .map(|settings| settings.language)
-                    .unwrap_or_else(|| Settings::default().language);
+                let language = ui_language(cx);
                 let reconnect_shortcut = current_keybinds(cx)
                     .first_display_combo(CommandId::ReconnectTerminal)
                     .map(|shortcut| {
@@ -1547,17 +1513,11 @@ impl Render for TerminalView {
                     });
                 let view = cx.entity();
                 bottom_stack = bottom_stack.child(
-                    div()
-                        .debug_selector(|| "slterm-terminal-exited".to_owned())
+                    overlay_banner("slterm-terminal-exited")
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap_2()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .bg(gpui::opaque_grey(0.2, 0.9))
-                        .text_sm()
                         .child(div().child(exited.clone()))
                         .child(
                             div()
@@ -1593,30 +1553,120 @@ impl Render for TerminalView {
             root = root.child(bottom_stack);
             // 复制成功后就地确认，1.5 秒瞬态；不进入通知队列与持久状态。
             if self.copy_feedback.is_copied() {
-                let language = cx
-                    .try_global::<Settings>()
-                    .map(|settings| settings.language)
-                    .unwrap_or_else(|| Settings::default().language);
+                let language = ui_language(cx);
                 root = root.child(
-                    div()
+                    overlay_chip("slterm-copy-feedback", &self.palette)
                         .id("slterm-copy-feedback")
-                        .debug_selector(|| "slterm-copy-feedback".to_owned())
                         .absolute()
                         .bottom(crate::app_shell::ui_scale::px(8.0))
                         .right(crate::app_shell::ui_scale::px(8.0))
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(self.palette.dim_foreground.opacity(0.6))
-                        .bg(self.palette.background.opacity(0.96))
-                        .text_sm()
-                        .text_color(self.palette.foreground)
                         .child(format!("✓ {}", language.text(Message::CommonCopied))),
                 );
             }
         }
         root
+    }
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+pub(super) mod test_support {
+    use super::*;
+
+    pub(super) fn init_gpui(cx: &mut gpui::TestAppContext, init_terminal: bool) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            if init_terminal {
+                crate::gpui_terminal::init(cx);
+            }
+            cx.set_global(Settings::default());
+            crate::app_shell::theme::apply_dark_theme(cx);
+        });
+    }
+
+    pub(super) fn missing_pty_launch() -> TerminalLaunch {
+        TerminalLaunch::Local {
+            cwd: None,
+            shell: Some(slterm_terminal::tty::Shell::new(
+                "slterm-test-missing-shell-executable".into(),
+                Vec::new(),
+            )),
+            shell_name: None,
+            explicit_command: false,
+        }
+    }
+
+    pub(super) fn restore_error_view(
+        launch: TerminalLaunch,
+        window: &mut Window,
+        cx: &mut Context<'_, TerminalView>,
+    ) -> TerminalView {
+        TerminalView::restore_error(
+            PaneId(1),
+            (80, 24),
+            launch,
+            "测试禁用真实 PTY".to_owned(),
+            window,
+            cx,
+        )
+    }
+
+    pub(super) fn install_worker_with_events(
+        view: &mut TerminalView,
+        terminals: &Rc<RefCell<super::super::registry::TerminalRegistry>>,
+        terminal_id: slterm_workspace::TerminalId,
+        cx: &mut Context<'_, TerminalView>,
+    ) -> super::super::event_mailbox::EventSender {
+        let (session, _commands, events, event_tx) = session::test_session_with_events();
+        let target = terminals
+            .borrow_mut()
+            .launch(terminal_id, || Ok::<_, std::io::Error>(session))
+            .unwrap();
+        view.frame = Some(Arc::new(
+            terminals.borrow().capture_frame(target, 0).unwrap(),
+        ));
+        view.binding = Some(TerminalBinding::new(terminals, target));
+        view._session_task = Some(super::super::session_pump::attach(target, events, cx));
+        event_tx
+    }
+
+    pub(super) fn press_key(
+        window: &mut gpui::VisualTestContext,
+        keystroke: gpui::Keystroke,
+    ) -> bool {
+        window
+            .update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(KeyDownEvent {
+                        keystroke,
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                )
+            })
+            .propagate
+    }
+
+    pub(super) fn pty_bytes(rx: &std::sync::mpsc::Receiver<Msg>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while let Ok(msg) = rx.try_recv() {
+            if let Msg::Input(input) = msg {
+                bytes.extend_from_slice(&input);
+            }
+        }
+        bytes
+    }
+
+    pub(super) fn feed(view: &mut TerminalView, bytes: &[u8]) {
+        view.feed_test_bytes(bytes);
+    }
+
+    pub(super) fn key(name: &str, modifiers: gpui::Modifiers) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers,
+            key: name.to_owned(),
+            key_char: None,
+        }
     }
 }
 

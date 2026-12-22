@@ -12,12 +12,8 @@ pub(super) fn win32_encodes_keystroke(ks: &Keystroke) -> bool {
     if ks.modifiers.control || ks.modifiers.alt || ks.modifiers.platform {
         return true;
     }
-    let key = ks.key.as_str();
-    if key == "space" || key == "/" {
-        return false;
-    }
-    let mut chars = key.chars();
-    !matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_alphanumeric())
+    !matches!(ks.key.as_str(), "space" | "/")
+        && !super::single_character_key(ks).is_some_and(|c| c.is_ascii_alphanumeric())
 }
 
 /// GPUI 键名 → Win32 虚拟键码及布局所需的修饰键。
@@ -146,16 +142,10 @@ pub(super) fn win32_input_record(ks: &Keystroke, key_down: bool) -> Option<Vec<u
     let (vk, layout_modifiers) = virtual_key_of(ks.key.as_str())?;
     // 扫描码问系统要,不硬编码:非 US 布局与笔记本键盘上这张表并不通用。
     let scan_code = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) };
-    let mut control_key_state = 0u32;
-    if ks.modifiers.shift || layout_modifiers & 1 != 0 {
-        control_key_state |= SHIFT_PRESSED;
-    }
-    if ks.modifiers.alt || layout_modifiers & 4 != 0 {
-        control_key_state |= LEFT_ALT_PRESSED;
-    }
-    if ks.modifiers.control || layout_modifiers & 2 != 0 {
-        control_key_state |= LEFT_CTRL_PRESSED;
-    }
+    let control_key_state = (u32::from(ks.modifiers.shift || layout_modifiers & 1 != 0)
+        * SHIFT_PRESSED)
+        | (u32::from(ks.modifiers.alt || layout_modifiers & 4 != 0) * LEFT_ALT_PRESSED)
+        | (u32::from(ks.modifiers.control || layout_modifiers & 2 != 0) * LEFT_CTRL_PRESSED);
     let key_down = u8::from(key_down);
     Some(
         format!(

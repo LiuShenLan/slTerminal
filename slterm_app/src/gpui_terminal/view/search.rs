@@ -188,8 +188,9 @@ impl TerminalView {
         else {
             return;
         };
-        let top = -(frame.render().display_offset as i32);
-        let bottom = top + i32::from(frame.render().rows) - 1;
+        let snap = frame.render();
+        let top = -(snap.display_offset as i32);
+        let bottom = top + i32::from(snap.rows) - 1;
         let line = matched.start().line.0;
         let delta = if line < top {
             top - line

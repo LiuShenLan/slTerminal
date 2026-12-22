@@ -33,25 +33,23 @@ struct WakeStateInner {
 impl WakeState {
     /// 保存最新帧；返回 true 表示需要向通道投递一条 Wakeup。
     fn enqueue_frame(&self, frame: Arc<TerminalFrame>) -> bool {
-        let mut state = self.0.lock().unwrap();
-        if state.tail_open && !state.frames.is_empty() {
-            if let Some(slot) = state.frames.back_mut() {
-                *slot = Some(frame);
-            }
-            return false;
-        }
-        state.frames.push_back(Some(frame));
-        state.tail_open = true;
-        true
+        self.enqueue(Some(frame))
     }
 
     /// 无帧刷新；返回 true 表示需要向通道投递一条 Wakeup。
     fn enqueue_wakeup(&self) -> bool {
+        self.enqueue(None)
+    }
+
+    fn enqueue(&self, frame: Option<Arc<TerminalFrame>>) -> bool {
         let mut state = self.0.lock().unwrap();
         if state.tail_open && !state.frames.is_empty() {
+            if let (Some(frame), Some(slot)) = (frame, state.frames.back_mut()) {
+                *slot = Some(frame);
+            }
             return false;
         }
-        state.frames.push_back(None);
+        state.frames.push_back(frame);
         state.tail_open = true;
         true
     }
@@ -126,7 +124,7 @@ pub(super) fn preserves_native_prompt(mut bytes: &[u8]) -> bool {
     };
     while let Some((&byte, rest)) = bytes.split_first() {
         if byte != 0x1b {
-            if byte.is_ascii_control() && (byte == 27 || !editing_control(u16::from(byte))) {
+            if byte.is_ascii_control() && !editing_control(u16::from(byte)) {
                 return false;
             }
             bytes = rest;

@@ -13,12 +13,10 @@ struct PreparedTerminal {
     palette: Arc<Palette>,
     copy_on_select: bool,
     ligatures: bool,
-    default_cursor_style: CursorStyle,
     cell_w: Pixels,
     line_h: Pixels,
     initial: WindowSize,
     initial_cwd: String,
-    initial_title: String,
     cwd_fallback: bool,
     shell_program: Option<String>,
 }
@@ -149,16 +147,10 @@ impl TerminalView {
                     options.recovery_root,
                 );
                 let spawned = spawned.expect("恢复 Launch 必须执行一次 PTY 创建");
-                let startup = match spawned {
-                    Ok(spawned) => match Self::bind_spawned(registry, terminal_id, spawned) {
-                        Ok(bound) => SessionStartup::Spawn(Ok(bound)),
-                        Err(error) => SessionStartup::Spawn(Err(error)),
-                    },
-                    Err(error) => SessionStartup::Spawn(Err(
-                        crate::gpui_terminal::registry::RegistryError::Launch(error),
-                    )),
-                };
-                return Self::from_prepared(prepared, startup, window, cx);
+                let startup = spawned
+                    .map_err(crate::gpui_terminal::registry::RegistryError::Launch)
+                    .and_then(|spawned| Self::bind_spawned(registry, terminal_id, spawned));
+                return Self::from_prepared(prepared, SessionStartup::Spawn(startup), window, cx);
             }
             Err(error) => SessionStartup::Spawn(Err(error)),
         };
@@ -211,8 +203,7 @@ impl TerminalView {
     ) {
         // 字体、调色板与终端启动配置来自全局 Settings(bootstrap 装载)。
         // Settings 白名单外项取模块常量(设置键回填点):
-        // 字宽模式恒 Compact、偏移恒 (0,0)、行高倍率恒 None、shell 恒 None
-        // (走 core pwsh→powershell→cmd 探测链)。
+        // 字体偏移恒 (0,0)、shell 恒 None(走 core pwsh→powershell→cmd 探测链)。
         let (
             families,
             font_size,
@@ -246,7 +237,6 @@ impl TerminalView {
                 session::LocalOptionsPolicy::default(),
             ),
         };
-        let default_cursor_style = term_config.default_cursor_style;
         let (cell_w, line_h) = Self::cell_metrics(window, cx);
         // 像素口径与 viewport 上报一致(设备 px),避免首帧一次像素级差异。
         let scale = window.scale_factor();
@@ -256,13 +246,14 @@ impl TerminalView {
             cell_width: (cell_w.as_f32() * scale).round().max(1.0) as u16,
             cell_height: (line_h.as_f32() * scale).round().max(1.0) as u16,
         };
-        let (initial_cwd, initial_title, cwd_fallback, spawned, shell_program) = match launch {
+        let (initial_cwd, cwd_fallback, spawned, shell_program) = match launch {
             TerminalLaunch::Local {
                 cwd,
                 shell,
                 shell_name,
                 explicit_command,
             } => {
+                let _ = shell_name;
                 let mut initial_cwd = cwd
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
@@ -299,10 +290,7 @@ impl TerminalView {
                 } else {
                     (None, None)
                 };
-                // 自定义标题只在展示层优先；视图从空标题开始接收 OSC。
-                let _ = shell_name;
-                let title = String::new();
-                (initial_cwd, title, cwd_fallback, spawned, shell_program)
+                (initial_cwd, cwd_fallback, spawned, shell_program)
             }
         };
         (
@@ -313,12 +301,10 @@ impl TerminalView {
                 palette,
                 copy_on_select,
                 ligatures,
-                default_cursor_style,
                 cell_w,
                 line_h,
                 initial,
                 initial_cwd,
-                initial_title,
                 cwd_fallback,
                 shell_program,
             },
@@ -339,12 +325,10 @@ impl TerminalView {
             palette,
             copy_on_select,
             ligatures,
-            default_cursor_style,
             cell_w,
             line_h,
             initial,
             initial_cwd,
-            initial_title,
             cwd_fallback,
             shell_program,
         } = prepared;
@@ -396,6 +380,8 @@ impl TerminalView {
         ];
 
         let command_line = CommandLineTracker::new(shell_program.as_deref());
+        let [font, font_bold, font_italic, font_bold_italic] =
+            mono_fonts(families.each_ref().map(String::as_str), ligatures);
         let mut view = Self {
             pane_id,
             binding,
@@ -404,35 +390,19 @@ impl TerminalView {
             selection_cleared: false,
             shell_program,
             focus_handle,
-            font: mono_font(
-                &families[0],
-                FontWeight::NORMAL,
-                FontStyle::Normal,
-                ligatures,
-            ),
-            font_bold: mono_font(&families[1], FontWeight::BOLD, FontStyle::Normal, ligatures),
-            font_italic: mono_font(
-                &families[2],
-                FontWeight::NORMAL,
-                FontStyle::Italic,
-                ligatures,
-            ),
-            font_bold_italic: mono_font(
-                &families[3],
-                FontWeight::BOLD,
-                FontStyle::Italic,
-                ligatures,
-            ),
+            font,
+            font_bold,
+            font_italic,
+            font_bold_italic,
             font_size,
             ligatures,
             font_offset_x: FONT_OFFSET.0,
             font_offset_y: FONT_OFFSET.1,
-            line_height_multiplier: None,
             palette,
             command_line,
             marked_text: None,
             ime_bounds: Bounds::default(),
-            title: initial_title,
+            title: String::new(),
             title_snapshot: None,
             command_title_active: false,
             cwd_fallback,
@@ -476,7 +446,6 @@ impl TerminalView {
             cursor_pane_focused,
             output_visible: true,
             _cursor_blink_subscriptions: cursor_blink_subscriptions,
-            default_cursor_style,
         };
         // 出生即把亮暗种进 Term:`Term::color_scheme_dark` 的默认值是「暗」,
         // 若不种,第一次真实翻转会被 `set_color_scheme` 的同值去重吞掉,
@@ -554,6 +523,7 @@ mod startup_tests {
 
     use gpui::{AppContext as _, Context, IntoElement, Render, TestAppContext, Window, div};
 
+    use super::super::test_support;
     use super::*;
 
     struct StartupHarness;
@@ -584,25 +554,18 @@ mod startup_tests {
         cx: &'a mut TestAppContext,
         shell_name: Option<&str>,
     ) -> (gpui::Entity<TerminalView>, &'a mut gpui::VisualTestContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            cx.set_global(Settings::default());
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        test_support::init_gpui(cx, false);
         let (_root, window) = cx.add_window_view(|_window, _cx| StartupHarness);
         let shell_name = shell_name.map(str::to_owned);
         let terminal = window.update(|window, cx| {
             cx.new(|cx| {
-                TerminalView::restore_error(
-                    PaneId(1),
-                    (80, 24),
+                test_support::restore_error_view(
                     TerminalLaunch::Local {
                         cwd: None,
                         shell: None,
                         shell_name,
                         explicit_command: false,
                     },
-                    "测试禁用真实 PTY".to_owned(),
                     window,
                     cx,
                 )
@@ -645,11 +608,7 @@ mod startup_tests {
     #[gpui::test]
     fn terminal_launch_failure_is_returned(cx: &mut TestAppContext) {
         let parent_env = session::ParentEnvGuard::set(None, Some("slterm-test-parent-colorterm"));
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            cx.set_global(Settings::default());
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
+        test_support::init_gpui(cx, false);
         let failed = Rc::new(Cell::new(false));
         let registry = Rc::new(RefCell::new(
             crate::gpui_terminal::registry::TerminalRegistry::default(),

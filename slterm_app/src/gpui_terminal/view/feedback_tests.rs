@@ -3,6 +3,7 @@
 //! 与 key_tests 同纪律:经 `window.dispatch_event` 走完整焦点链与动作解析,
 //! 不直接调 `on_key_down`;断言对象是 PTY 字节、事件与最终画面。
 
+use super::test_support::{key as key_with, press_key, pty_bytes};
 use super::*;
 use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
 use gpui_component::Root;
@@ -24,14 +25,7 @@ pub(super) fn open_terminal_for_test(
     Receiver<Msg>,
     Rc<RefCell<crate::gpui_terminal::registry::TerminalRegistry>>,
 ) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        if init_gpui_terminal {
-            crate::gpui_terminal::init(cx);
-        }
-        cx.set_global(Settings::default());
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    test_support::init_gpui(cx, init_gpui_terminal);
     let mut slot = None;
     let mut rx_slot = None;
     let registry = Rc::new(RefCell::new(
@@ -39,22 +33,7 @@ pub(super) fn open_terminal_for_test(
     ));
     let (_root, window) = cx.add_window_view(|window, cx| {
         let terminal = cx.new(|cx| {
-            TerminalView::restore_error(
-                PaneId(1),
-                (80, 24),
-                TerminalLaunch::Local {
-                    cwd: None,
-                    shell: Some(slterm_terminal::tty::Shell::new(
-                        "slterm-test-missing-shell-executable".into(),
-                        Vec::new(),
-                    )),
-                    shell_name: None,
-                    explicit_command: false,
-                },
-                "测试禁用真实 PTY".to_owned(),
-                window,
-                cx,
-            )
+            test_support::restore_error_view(test_support::missing_pty_launch(), window, cx)
         });
         terminal.update(cx, |view, _| {
             let (session, receiver) = session::test_session();
@@ -100,26 +79,11 @@ fn open(
 }
 
 fn dispatch(window: &mut VisualTestContext, keystroke: gpui::Keystroke) -> bool {
-    window
-        .update(|window, cx| {
-            window.dispatch_event(
-                gpui::PlatformInput::KeyDown(KeyDownEvent {
-                    keystroke,
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            )
-        })
-        .propagate
+    press_key(window, keystroke)
 }
 
 fn key(name: &str) -> gpui::Keystroke {
-    gpui::Keystroke {
-        modifiers: Modifiers::default(),
-        key: name.to_owned(),
-        key_char: None,
-    }
+    key_with(name, Modifiers::default())
 }
 
 /// 真实键入形态:key-down 先到,文本再经 IME 提交路径落进终端,并把同等
@@ -141,16 +105,6 @@ fn type_text(terminal: &Entity<TerminalView>, window: &mut VisualTestContext, te
         });
     }
     window.run_until_parked();
-}
-
-fn pty_bytes(rx: &Receiver<Msg>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    while let Ok(msg) = rx.try_recv() {
-        if let Msg::Input(input) = msg {
-            bytes.extend_from_slice(&input);
-        }
-    }
-    bytes
 }
 
 /// BEL 行为关闭时不得再向通知漏斗投递。

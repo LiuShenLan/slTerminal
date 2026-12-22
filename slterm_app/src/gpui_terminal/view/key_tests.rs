@@ -5,6 +5,7 @@
 //! `window.dispatch_event` 真实派发(完整 keymap 匹配 + 焦点链),禁直接
 //! 调 `on_key_down`。解析层断言归 keymap.rs 的解析矩阵,不在这里重复。
 
+use super::test_support::{feed, key, press_key as press, pty_bytes};
 use super::*;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use slterm_terminal::event_loop::Msg;
@@ -31,48 +32,6 @@ fn open(
         true,
         true,
     )
-}
-
-/// 不经 PTY 直接喂字节进 Term(测试注入的标准姿势)。
-fn feed(view: &mut TerminalView, bytes: &[u8]) {
-    view.feed_test_bytes(bytes);
-}
-
-/// 真实派发一次 key-down,返回是否继续冒泡(false = 终端已消费)。
-fn press(window: &mut VisualTestContext, keystroke: gpui::Keystroke) -> bool {
-    window
-        .update(|window, cx| {
-            window.dispatch_event(
-                gpui::PlatformInput::KeyDown(KeyDownEvent {
-                    keystroke,
-                    is_held: false,
-                    prefer_character_input: false,
-                }),
-                cx,
-            )
-        })
-        .propagate
-}
-
-/// 手工构造键:`key_char` 恒 None——GPUI Windows 丢弃控制字符文本
-/// (Ctrl+C 的 ETX 即其中之一),这正是真实 key-down 到达终端的形态。
-fn key(name: &str, modifiers: Modifiers) -> gpui::Keystroke {
-    gpui::Keystroke {
-        modifiers,
-        key: name.to_owned(),
-        key_char: None,
-    }
-}
-
-/// 排干 test_session 的 PTY 接收端,拼出已下发字节。
-fn pty_bytes(rx: &Receiver<Msg>) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    while let Ok(msg) = rx.try_recv() {
-        if let Msg::Input(input) = msg {
-            bytes.extend_from_slice(&input);
-        }
-    }
-    bytes
 }
 
 fn clipboard_text(window: &mut VisualTestContext) -> Option<String> {

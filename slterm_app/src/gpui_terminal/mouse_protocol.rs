@@ -30,17 +30,7 @@ pub struct ReportMods {
 impl ReportMods {
     /// xterm 修饰位:shift +4、alt +8、ctrl +16。
     fn value(self) -> u8 {
-        let mut mods = 0;
-        if self.shift {
-            mods += 4;
-        }
-        if self.alt {
-            mods += 8;
-        }
-        if self.control {
-            mods += 16;
-        }
-        mods
+        4 * u8::from(self.shift) + 8 * u8::from(self.alt) + 16 * u8::from(self.control)
     }
 }
 

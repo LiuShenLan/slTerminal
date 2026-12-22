@@ -6,22 +6,20 @@
 //! 定位合同:字形落在 `列号 × cell_width`。逐格塑形逐格绘制(连字
 //! 合并塑形随 ligatures 模块归 06);编辑、光标和选区不能改变无关格的原点。
 //!
-//! 裁剪:主题矫正器、OSC8 链接装饰(点击授权归 pointer)、内联图片(02 开放问题 4)、
-//! overlay 滚动条、bell 闪烁、app_cursor 臂(已裁决删除)、
-//! CJK 字体族/cjk_bold_regular(06)。仅暗色定位:光标/选区色直取 palette,
-//! 不做亮暗 alpha 分档。
+//! 仅暗色定位:光标/选区色直取 palette,不做亮暗 alpha 分档。
 
 use gpui::{
-    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla,
-    InspectorElementId, LayoutId, Pixels, Rgba, SharedString, Style, TextRun, UnderlineStyle,
-    Window, fill, point, px, relative, size,
+    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    LayoutId, Pixels, Rgba, SharedString, Style, TextRun, UnderlineStyle, Window, fill, point, px,
+    relative, size,
 };
 use slterm_terminal::ansi::CursorShape;
-use slterm_terminal::render::{CellRun, TerminalFrame, boxdraw};
+use slterm_terminal::render::{CellRun, boxdraw};
 use slterm_terminal::term::search::Match;
 
 use super::cursor_painter::{CursorPaint, paint_box_glyph};
 use super::view::TerminalView;
+use super::view::typography::shape_cell_sample;
 
 pub struct TerminalElement {
     view: gpui::Entity<TerminalView>,
@@ -31,14 +29,6 @@ impl TerminalElement {
     pub fn new(view: gpui::Entity<TerminalView>) -> Self {
         Self { view }
     }
-
-    /// 读取 worker 已发布的最新不可变帧；绘制路径不接触实时网格。
-    ///
-    /// 分段只反映内容与宽度类,绝不掺入光标状态:per-cell 绘制下反色只是
-    /// 换色,若让闪烁相位改变分段,整行会随闪烁重塑形而跳字。
-    fn snapshot(&self, cx: &mut App) -> Option<std::sync::Arc<TerminalFrame>> {
-        self.view.read(cx).frame.clone()
-    }
 }
 
 pub struct TermLayout {
@@ -46,8 +36,6 @@ pub struct TermLayout {
     line_height: Pixels,
     rows: usize,
     cols: usize,
-    #[allow(dead_code)] // 命中区域本体:光标悬停样式等消费者随链接族归 07/09。
-    hitbox: Hitbox,
 }
 
 impl gpui::IntoElement for TerminalElement {
@@ -96,19 +84,7 @@ impl Element for TerminalElement {
             let view = self.view.read(cx);
             (view.font.clone(), view.font_size)
         };
-        let sample = window.text_system().shape_line(
-            SharedString::new_static("M"),
-            font_size,
-            &[TextRun {
-                len: 1,
-                font,
-                color: Hsla::default(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            }],
-            None,
-        );
+        let sample = shape_cell_sample(window.text_system(), font, font_size);
         let scale = window.scale_factor();
         let view = self.view.read(cx);
         let cell_width = view.cell_width_for_advance(sample.width.as_f32(), scale);
@@ -127,8 +103,6 @@ impl Element for TerminalElement {
                 cx,
             );
         });
-
-        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
         let view = self.view.read(cx);
         // 有界、自愿开启的取证:PTY resize trace 无法区分「prepaint 没到」与
@@ -158,7 +132,6 @@ impl Element for TerminalElement {
             line_height,
             rows: view.grid_rows(),
             cols: view.grid_cols(),
-            hitbox,
         }
     }
 
@@ -172,21 +145,35 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let theme = self.view.read(cx).palette.clone();
         // 元素不画底色:容器统一负责底色层,元素只画单元格背景、文字与
         // 光标——默认背景的格子保持透明。
-
-        let focus_handle = self.view.read(cx).focus_handle.clone();
+        let (theme, focus_handle, cursor_visible, frame, fonts, font_size, marked) = {
+            let view = self.view.read(cx);
+            (
+                view.palette.clone(),
+                view.focus_handle.clone(),
+                view.cursor_visible(),
+                view.frame.clone(),
+                [
+                    view.font.clone(),
+                    view.font_bold.clone(),
+                    view.font_italic.clone(),
+                    view.font_bold_italic.clone(),
+                ],
+                view.font_size,
+                view.marked_text
+                    .as_deref()
+                    .filter(|m| !m.is_empty())
+                    .map(single_line),
+            )
+        };
         window.handle_input(
             &focus_handle,
             gpui::ElementInputHandler::new(bounds, self.view.clone()),
             cx,
         );
-
         let focused = focus_handle.is_focused(window);
-        // 只有光标本身参与闪烁;IME 预编辑仍复用同一个坐标锚点。
-        let cursor_visible = self.view.read(cx).cursor_visible();
-        let Some(frame) = self.snapshot(cx) else {
+        let Some(frame) = frame else {
             return;
         };
         let snap = frame.render();
@@ -203,15 +190,10 @@ impl Element for TerminalElement {
         };
 
         let cursor_paint = snap.cursor.as_ref().map(|cursor| CursorPaint {
-            rect: Bounds::new(
-                point(
-                    bounds.origin.x + layout.cell_width * cursor.col as f32,
-                    bounds.origin.y + layout.line_height * cursor.row as f32,
-                ),
-                size(
-                    layout.cell_width * if cursor.wide { 2.0 } else { 1.0 },
-                    layout.line_height,
-                ),
+            rect: cell_rect(
+                cursor.row as usize,
+                cursor.col as usize,
+                if cursor.wide { 2 } else { 1 },
             ),
             shape: cursor.shape,
             focused,
@@ -270,7 +252,6 @@ impl Element for TerminalElement {
                 }
             }
         }
-        let mut painted_selection: Vec<(u16, usize, usize)> = Vec::new();
         for run in &snap.selection_runs {
             if run.start >= run.end {
                 continue;
@@ -283,15 +264,16 @@ impl Element for TerminalElement {
                 ),
                 theme.selection,
             ));
-            painted_selection.push((run.row, run.start as usize, run.end as usize));
         }
         let selection_foreground = theme.selection_foreground;
         let selected_foreground = |row: u16, col: u16| -> Option<Rgba> {
             let foreground = selection_foreground?;
-            painted_selection
+            snap.selection_runs
                 .iter()
-                .any(|(run_row, start, end)| {
-                    *run_row == row && *start <= col as usize && (col as usize) < *end
+                .any(|run| {
+                    run.row == row
+                        && run.start as usize <= col as usize
+                        && (col as usize) < run.end as usize
                 })
                 .then_some(foreground)
         };
@@ -300,16 +282,7 @@ impl Element for TerminalElement {
             cursor.paint_background(window);
         }
 
-        let (font, bold_font, italic_font, bold_italic_font, font_size) = {
-            let view = self.view.read(cx);
-            (
-                view.font.clone(),
-                view.font_bold.clone(),
-                view.font_italic.clone(),
-                view.font_bold_italic.clone(),
-                view.font_size,
-            )
-        };
+        let [font, bold_font, italic_font, bold_italic_font] = fonts;
         let pick_font = |bold: bool, italic: bool| match (bold, italic) {
             (false, false) => font.clone(),
             (true, false) => bold_font.clone(),
@@ -424,10 +397,8 @@ impl Element for TerminalElement {
 
             // IME 组合文本锚点与预编辑串:跟随光标源网格单元格。
             let anchor = cell_rect(cursor.row as usize, cursor.col as usize, 1);
-            let marked = self.view.read(cx).marked_text.clone();
             self.view.update(cx, |view, _| view.ime_bounds = anchor);
-            if let Some(marked) = marked.filter(|m| !m.is_empty()) {
-                let marked = single_line(&marked);
+            if let Some(marked) = marked {
                 let run = TextRun {
                     len: marked.len(),
                     font: font.clone(),
@@ -482,11 +453,6 @@ fn visible_search_range(
     let start = matches.partition_point(|matched| matched.end().line.0 < top);
     let end = start + matches[start..].partition_point(|matched| matched.start().line.0 <= bottom);
     start..end
-}
-
-#[cfg(test)]
-fn visible_search_matches(matches: &[Match], display_offset: usize, rows: usize) -> &[Match] {
-    &matches[visible_search_range(matches, display_offset, rows)]
 }
 
 /// 设备像素吸附:几何由渲染合同裁定时,绘制原点对齐物理像素边界。
@@ -580,12 +546,12 @@ mod search_highlight_tests {
             TermPoint::new(Line(2), Column(0))..=TermPoint::new(Line(2), Column(2)),
             TermPoint::new(Line(9), Column(0))..=TermPoint::new(Line(9), Column(2)),
         ];
-        let visible = visible_search_matches(&matches, 2, 5);
+        let visible = &matches[visible_search_range(&matches, 2, 5)];
         assert_eq!(visible.len(), 3);
         assert_eq!(visible[0], matches[1]);
         assert_eq!(visible[2], matches[3]);
 
-        let none = visible_search_matches(&matches, 100, 3);
+        let none = &matches[visible_search_range(&matches, 100, 3)];
         assert!(none.is_empty(), "滚动到无匹配区域时不得遍历全部匹配");
     }
 }

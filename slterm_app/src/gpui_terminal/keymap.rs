@@ -12,17 +12,19 @@ use slterm_terminal::term::TermMode;
 
 /// xterm 修饰参数:1 + shift(1) + alt(2) + ctrl(4)。
 fn modifier_param(ks: &Keystroke) -> u8 {
-    let mut param = 1;
-    if ks.modifiers.shift {
-        param += 1;
+    let mods = &ks.modifiers;
+    1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.control)
+}
+
+fn single_character_key(ks: &Keystroke) -> Option<char> {
+    if ks.key == "space" {
+        return Some(' ');
     }
-    if ks.modifiers.alt {
-        param += 2;
+    let mut chars = ks.key.chars();
+    match (chars.next(), chars.next()) {
+        (Some(character), None) => Some(character),
+        _ => None,
     }
-    if ks.modifiers.control {
-        param += 4;
-    }
-    param
 }
 
 fn cursor_key(ks: &Keystroke, mode: &TermMode, letter: char) -> Vec<u8> {
@@ -57,14 +59,10 @@ fn function_key(ks: &Keystroke, index: u8) -> Option<Vec<u8>> {
                 format!("\x1b[1;{param}{letter}").into_bytes()
             })
         }
-        5 => Some(tilde_key(ks, 15)),
-        6 => Some(tilde_key(ks, 17)),
-        7 => Some(tilde_key(ks, 18)),
-        8 => Some(tilde_key(ks, 19)),
-        9 => Some(tilde_key(ks, 20)),
-        10 => Some(tilde_key(ks, 21)),
-        11 => Some(tilde_key(ks, 23)),
-        12 => Some(tilde_key(ks, 24)),
+        5..=12 => Some(tilde_key(
+            ks,
+            [15, 17, 18, 19, 20, 21, 23, 24][(index - 5) as usize],
+        )),
         _ => None,
     }
 }
@@ -109,24 +107,22 @@ fn kitty_escape(ks: &Keystroke, mode: &TermMode) -> Option<Vec<u8>> {
 }
 
 /// 默认多行和弦对无协商键盘协议的字节流读者同样有效。
-fn is_ctrl_enter(ks: &Keystroke) -> bool {
+fn plain_enter(ks: &Keystroke, shift: bool, control: bool) -> bool {
     let mods = &ks.modifiers;
     ks.key == "enter"
-        && mods.control
-        && !mods.shift
+        && mods.shift == shift
+        && mods.control == control
         && !mods.alt
         && !mods.platform
         && !mods.function
 }
 
+fn is_ctrl_enter(ks: &Keystroke) -> bool {
+    plain_enter(ks, false, true)
+}
+
 fn is_shift_enter(ks: &Keystroke) -> bool {
-    let mods = &ks.modifiers;
-    ks.key == "enter"
-        && mods.shift
-        && !mods.control
-        && !mods.alt
-        && !mods.platform
-        && !mods.function
+    plain_enter(ks, true, false)
 }
 
 pub(super) fn encode_for_program(
@@ -189,16 +185,11 @@ fn kitty_sequence(ks: &Keystroke, mode: &TermMode) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let base = if ks.key == "space" {
-        ' '
-    } else {
-        let mut characters = ks.key.chars();
-        match (characters.next(), characters.next()) {
-            (Some(character), None) if character.is_ascii_graphic() => {
-                character.to_ascii_lowercase()
-            }
-            _ => return None,
+    let base = match single_character_key(ks) {
+        Some(character) if ks.key == "space" || character.is_ascii_graphic() => {
+            character.to_ascii_lowercase()
         }
+        _ => return None,
     };
     let character = if ks.modifiers.shift {
         ks.key_char
@@ -329,37 +320,24 @@ pub fn encode(ks: &Keystroke, mode: &TermMode) -> Option<Vec<u8>> {
         "delete" => return Some(tilde_key(ks, 3)),
         "pageup" => return Some(tilde_key(ks, 5)),
         "pagedown" => return Some(tilde_key(ks, 6)),
-        key if key.len() == 2 && key.starts_with('f') => {
-            if let Ok(n) = key[1..].parse::<u8>() {
-                return function_key(ks, n);
-            }
-        }
-        key if key.len() == 3 && key.starts_with('f') => {
-            if let Ok(n) = key[1..].parse::<u8>() {
-                return function_key(ks, n);
-            }
+        key if key.starts_with('f')
+            && (2..=3).contains(&key.len())
+            && let Ok(n) = key[1..].parse::<u8>() =>
+        {
+            return function_key(ks, n);
         }
         _ => {}
     }
 
     // Ctrl 组合:定位到基础字符后映射 C0。
-    if mods.control {
-        let base = if ks.key.as_str() == "space" {
-            Some(' ')
+    if mods.control
+        && let Some(byte) = single_character_key(ks).and_then(ctrl_char)
+    {
+        return Some(if mods.alt {
+            vec![0x1b, byte]
         } else {
-            let mut chars = ks.key.chars();
-            match (chars.next(), chars.next()) {
-                (Some(c), None) => Some(c),
-                _ => None,
-            }
-        };
-        if let Some(byte) = base.and_then(ctrl_char) {
-            return Some(if mods.alt {
-                vec![0x1b, byte]
-            } else {
-                vec![byte]
-            });
-        }
+            vec![byte]
+        });
     }
 
     // Alt+可打印字符:ESC 前缀(Windows 上 AltGr 会同时置 alt+control,

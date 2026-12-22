@@ -8,16 +8,12 @@ use std::sync::Arc;
 use gpui::TestAppContext;
 use slterm_workspace::TerminalId;
 
+use super::test_support::{self, restore_error_view};
 use super::*;
 
 #[gpui::test]
 fn terminal_hidden_output_backpressure(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::gpui_terminal::init(cx);
-        cx.set_global(Settings::default());
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    test_support::init_gpui(cx, true);
     let terminals = Rc::new(RefCell::new(
         crate::gpui_terminal::registry::TerminalRegistry::default(),
     ));
@@ -25,36 +21,14 @@ fn terminal_hidden_output_backpressure(cx: &mut TestAppContext) {
     let notifications = Rc::new(Cell::new(0));
     let mut event_tx_slot = None;
     let (terminal, window) = cx.add_window_view(|window, cx| {
-        let mut view = TerminalView::restore_error(
-            PaneId(1),
-            (80, 24),
-            TerminalLaunch::Local {
-                cwd: None,
-                shell: Some(slterm_terminal::tty::Shell::new(
-                    "slterm-test-missing-shell-executable".into(),
-                    Vec::new(),
-                )),
-                shell_name: None,
-                explicit_command: false,
-            },
-            "测试禁用真实 PTY".to_owned(),
-            window,
+        let mut view = restore_error_view(test_support::missing_pty_launch(), window, cx);
+        event_tx_slot = Some(test_support::install_worker_with_events(
+            &mut view,
+            &terminals,
+            terminal_id,
             cx,
-        );
-        let (session, _commands, events, event_tx) = session::test_session_with_events();
-        let target = terminals
-            .borrow_mut()
-            .launch(terminal_id, || Ok::<_, std::io::Error>(session))
-            .unwrap();
-        view.frame = Some(Arc::new(
-            terminals.borrow().capture_frame(target, 0).unwrap(),
-        ));
-        view.binding = Some(TerminalBinding::new(&terminals, target));
-        view._session_task = Some(crate::gpui_terminal::session_pump::attach(
-            target, events, cx,
         ));
         view.set_output_visible(false, cx);
-        event_tx_slot = Some(event_tx);
         view
     });
     let observed = Rc::clone(&notifications);

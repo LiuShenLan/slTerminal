@@ -5,7 +5,6 @@ use super::*;
 impl TerminalView {
     /// 宿主宣告:下一次网格变化来自结构性布局改动,直接提交、不去抖。
     /// 见 `structural_resize` 字段注释。
-    #[allow(dead_code)] // 调用点 = 分屏/zoom 的结构变更;无生产者。
     pub fn mark_structural_resize(&mut self) {
         self.structural_resize = true;
     }
@@ -168,10 +167,6 @@ impl TerminalView {
     /// 模态循环内持续派发布局,时间去抖(150ms settle)与布局批次同周期,
     /// 挡不住中间提交;因此按手势门控:左键仍按住就不提交,settle 定时器
     /// 自我续期到松手为止。
-    fn drag_gesture_active() -> bool {
-        crate::platform::keyboard::primary_button_down()
-    }
-
     fn schedule_settled_resize(&mut self, cx: &mut Context<'_, Self>) {
         self.resize_epoch = self.resize_epoch.wrapping_add(1);
         let epoch = self.resize_epoch;
@@ -185,7 +180,7 @@ impl TerminalView {
                     if view.resize_epoch != epoch {
                         return false;
                     }
-                    let gate = Self::drag_gesture_active();
+                    let gate = crate::platform::keyboard::primary_button_down();
                     if std::env::var_os("SLTERM_RESIZE_TRACE").is_some() {
                         crate::app_shell::try_write_stderr(format_args!(
                             "[slterm:resize-trace] settle-timer gate={gate}"

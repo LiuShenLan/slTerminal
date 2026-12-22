@@ -317,26 +317,24 @@ impl TerminalBinding {
         self.target
     }
 
-    pub fn send(&self, command: Msg) -> Result<(), RegistryError> {
+    fn registry(&self) -> Result<Rc<RefCell<TerminalRegistry>>, RegistryError> {
         self.registry
             .upgrade()
-            .ok_or(RegistryError::TerminalNotFound)?
-            .borrow()
-            .send(self.target, command)
+            .ok_or(RegistryError::TerminalNotFound)
+    }
+
+    pub fn send(&self, command: Msg) -> Result<(), RegistryError> {
+        self.registry()?.borrow().send(self.target, command)
     }
 
     pub fn observe_input(&self, preserves_prompt: bool) -> Result<(), RegistryError> {
-        self.registry
-            .upgrade()
-            .ok_or(RegistryError::TerminalNotFound)?
+        self.registry()?
             .borrow()
             .observe_input(self.target, preserves_prompt)
     }
 
     pub fn mark_process_exited(&self) -> Result<(), RegistryError> {
-        self.registry
-            .upgrade()
-            .ok_or(RegistryError::TerminalNotFound)?
+        self.registry()?
             .borrow_mut()
             .mark_process_exited(self.target)
     }
@@ -353,27 +351,21 @@ impl TerminalBinding {
         &self,
         revision: u64,
     ) -> Result<slterm_terminal::render::TerminalFrame, RegistryError> {
-        self.registry
-            .upgrade()
-            .ok_or(RegistryError::TerminalNotFound)?
+        self.registry()?
             .borrow()
             .capture_frame(self.target, revision)
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn apply_test_command(&self, command: &Msg) -> Result<bool, RegistryError> {
-        self.registry
-            .upgrade()
-            .ok_or(RegistryError::TerminalNotFound)?
+        self.registry()?
             .borrow()
             .apply_test_command(self.target, command)
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn feed_test_bytes(&self, bytes: &[u8]) -> Result<(), RegistryError> {
-        self.registry
-            .upgrade()
-            .ok_or(RegistryError::TerminalNotFound)?
+        self.registry()?
             .borrow()
             .feed_test_bytes(self.target, bytes)
     }
@@ -472,20 +464,16 @@ mod registry_tests {
             .into_previous()
             .shutdown()
             .expect("旧 worker 必须显式关闭");
+        let current = registry
+            .target(terminal_id)
+            .expect("重连后必须存在当前目标");
         registry
-            .send(
-                replacement_target(&registry, terminal_id),
-                Msg::Input(Cow::Owned(b"current".to_vec())),
-            )
+            .send(current, Msg::Input(Cow::Owned(b"current".to_vec())))
             .unwrap();
         assert!(matches!(
             second_receiver.unwrap().recv(),
             Ok(Msg::Input(bytes)) if bytes.as_ref() == b"current"
         ));
-    }
-
-    fn replacement_target(registry: &TerminalRegistry, id: TerminalId) -> TerminalTarget {
-        registry.target(id).expect("重连后必须存在当前目标")
     }
 
     #[test]

@@ -1,8 +1,6 @@
 //! PTY 会话接线:`Term` + `EventLoop` + ConPTY,全部来自 `slterm_terminal`。
 //!
-//! 事件出口是 futures channel,GPUI 前台任务可 `await` 事件。SSH 变体消亡
-//! (`TerminalLaunch::Ssh` 不再存在,上游 `spawn_ssh`/stages/
-//! remote_reader 一并裁剪——按理想终态重设计时另立)。
+//! 事件出口是 futures channel,GPUI 前台任务可 `await` 事件。
 
 use std::sync::Arc;
 
@@ -138,6 +136,26 @@ pub struct TerminalSession {
 }
 
 impl TerminalSession {
+    fn new(
+        term: SharedTerminal,
+        notifier: Notifier,
+        native_prompt: super::event_mailbox::NativePromptState,
+        process: tty::ProcessIdentity,
+        event_loop: Option<EventLoopHandle<tty::Pty, EventProxy>>,
+    ) -> Self {
+        Self {
+            term,
+            notifier,
+            native_prompt,
+            process,
+            _event_loop: event_loop,
+            #[cfg(all(test, feature = "gpui-test-support"))]
+            test_stream: std::sync::Mutex::new(
+                slterm_terminal::event_loop::StreamProcessor::default(),
+            ),
+        }
+    }
+
     pub fn process_identity(&self) -> tty::ProcessIdentity {
         self.process
     }
@@ -187,6 +205,41 @@ impl TerminalSession {
 pub type SpawnedSession = (TerminalSession, super::event_mailbox::EventReceiver);
 
 #[cfg(all(test, feature = "gpui-test-support"))]
+const TEST_GRID: GridSize = GridSize {
+    columns: 80,
+    screen_lines: 24,
+};
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+fn test_session_from_term(
+    term: SharedTerminal,
+    proxy: &EventProxy,
+    pid: u32,
+) -> (
+    TerminalSession,
+    std::sync::mpsc::Receiver<slterm_terminal::event_loop::Msg>,
+) {
+    let (sender, receiver) = slterm_terminal::event_loop::EventLoopSender::standalone().unwrap();
+    let session = TerminalSession::new(
+        term,
+        Notifier(sender),
+        proxy.events.native_prompt.clone(),
+        tty::ProcessIdentity::new(std::num::NonZeroU32::new(pid).unwrap(), u64::from(pid)),
+        None,
+    );
+    (session, receiver)
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
+fn test_term(proxy: &EventProxy) -> SharedTerminal {
+    Arc::new(FairMutex::new(Term::new(
+        Config::default(),
+        &TEST_GRID,
+        proxy.clone(),
+    )))
+}
+
+#[cfg(all(test, feature = "gpui-test-support"))]
 pub(crate) fn test_session() -> (
     TerminalSession,
     std::sync::mpsc::Receiver<slterm_terminal::event_loop::Msg>,
@@ -205,31 +258,8 @@ pub(super) fn test_session_with_events() -> (
     let (events, event_rx) = super::event_mailbox::channel();
     let event_tx = events.clone();
     let proxy = EventProxy { events };
-    let term = Term::new(
-        Config::default(),
-        &GridSize {
-            columns: 80,
-            screen_lines: 24,
-        },
-        proxy.clone(),
-    );
-    let (sender, receiver) = slterm_terminal::event_loop::EventLoopSender::standalone().unwrap();
-    (
-        TerminalSession {
-            term: Arc::new(FairMutex::new(term)),
-            notifier: Notifier(sender),
-            native_prompt: proxy.events.native_prompt.clone(),
-            process: tty::ProcessIdentity::new(std::num::NonZeroU32::new(1).unwrap(), 1),
-            _event_loop: None,
-            #[cfg(all(test, feature = "gpui-test-support"))]
-            test_stream: std::sync::Mutex::new(
-                slterm_terminal::event_loop::StreamProcessor::default(),
-            ),
-        },
-        receiver,
-        event_rx,
-        event_tx,
-    )
+    let (session, receiver) = test_session_from_term(test_term(&proxy), &proxy, 1);
+    (session, receiver, event_rx, event_tx)
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -250,31 +280,10 @@ pub(crate) fn test_reconnect_session(
             drop(terminal);
             term
         }
-        None => Arc::new(FairMutex::new(Term::new(
-            Config::default(),
-            &GridSize {
-                columns: 80,
-                screen_lines: 24,
-            },
-            proxy.clone(),
-        ))),
+        None => test_term(&proxy),
     };
-    let (sender, receiver) = slterm_terminal::event_loop::EventLoopSender::standalone().unwrap();
-    (
-        TerminalSession {
-            term,
-            notifier: Notifier(sender),
-            native_prompt: proxy.events.native_prompt.clone(),
-            process: tty::ProcessIdentity::new(std::num::NonZeroU32::new(2).unwrap(), 2),
-            _event_loop: None,
-            #[cfg(all(test, feature = "gpui-test-support"))]
-            test_stream: std::sync::Mutex::new(
-                slterm_terminal::event_loop::StreamProcessor::default(),
-            ),
-        },
-        receiver,
-        event_rx,
-    )
+    let (session, receiver) = test_session_from_term(term, &proxy, 2);
+    (session, receiver, event_rx)
 }
 
 /// 本地终端启动策略：环境刷新、系统代理注入与 ConPTY 输入模式。
@@ -509,17 +518,7 @@ fn spawn_on_term(
     let event_loop = event_loop.spawn();
 
     Ok((
-        TerminalSession {
-            term,
-            notifier,
-            native_prompt,
-            process,
-            _event_loop: Some(event_loop),
-            #[cfg(all(test, feature = "gpui-test-support"))]
-            test_stream: std::sync::Mutex::new(
-                slterm_terminal::event_loop::StreamProcessor::default(),
-            ),
-        },
+        TerminalSession::new(term, notifier, native_prompt, process, Some(event_loop)),
         rx,
     ))
 }
@@ -552,6 +551,14 @@ mod shutdown_tests {
         }
     }
 
+    fn wait_for(what: &str, timeout: std::time::Duration, mut ready: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + timeout;
+        while !ready() {
+            assert!(std::time::Instant::now() < deadline, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn reconnect_preserves_scrollback_and_uses_the_new_event_stream() {
         fn frame_text(frame: &slterm_terminal::render::TerminalFrame) -> String {
@@ -570,35 +577,25 @@ mod shutdown_tests {
             .notifier
             .notify(b"echo SLTERM-BEFORE-RECONNECT\r".to_vec())
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let ready = match old_events.try_recv() {
-                Ok(slterm_terminal::event::Event::Frame(frame)) => {
-                    frame_text(&frame).contains("SLTERM-BEFORE-RECONNECT")
-                }
-                _ => false,
-            };
-            if ready {
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "旧 PTY 必须先输出");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for(
+            "旧 PTY 必须先输出",
+            std::time::Duration::from_secs(10),
+            || {
+                matches!(old_events.try_recv(), Ok(slterm_terminal::event::Event::Frame(frame))
+                if frame_text(&frame).contains("SLTERM-BEFORE-RECONNECT"))
+            },
+        );
         old_session.notifier.notify(b"exit\r".to_vec()).unwrap();
-        let exit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        loop {
-            if matches!(
-                old_events.try_recv(),
-                Ok(slterm_terminal::event::Event::Exit)
-            ) {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < exit_deadline,
-                "旧 PTY 必须先退出"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for(
+            "旧 PTY 必须先退出",
+            std::time::Duration::from_secs(15),
+            || {
+                matches!(
+                    old_events.try_recv(),
+                    Ok(slterm_terminal::event::Event::Exit)
+                )
+            },
+        );
 
         let (new_session, mut new_events) = spawn_reconnect(
             real_window_size(),
@@ -610,35 +607,26 @@ mod shutdown_tests {
             .notifier
             .notify(b"echo SLTERM-AFTER-RECONNECT\r".to_vec())
             .unwrap();
-        let reconnect_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let ready = match new_events.try_recv() {
-                Ok(slterm_terminal::event::Event::Frame(frame)) => {
-                    frame_text(&frame).contains("SLTERM-AFTER-RECONNECT")
-                }
-                _ => false,
-            };
-            if ready {
-                let frame = new_session.capture_frame(100);
-                let text = frame_text(&frame);
-                assert!(text.contains("SLTERM-BEFORE-RECONNECT"));
-                assert!(
-                    frame
-                        .render()
-                        .box_glyphs
-                        .iter()
-                        .any(|glyph| glyph.ch == '─'),
-                    "重连必须插入新会话分隔"
-                );
-                assert!(text.contains("SLTERM-AFTER-RECONNECT"));
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < reconnect_deadline,
-                "新 PTY 事件流必须可用"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for(
+            "新 PTY 事件流必须可用",
+            std::time::Duration::from_secs(10),
+            || {
+                matches!(new_events.try_recv(), Ok(slterm_terminal::event::Event::Frame(frame))
+                if frame_text(&frame).contains("SLTERM-AFTER-RECONNECT"))
+            },
+        );
+        let frame = new_session.capture_frame(100);
+        let text = frame_text(&frame);
+        assert!(text.contains("SLTERM-BEFORE-RECONNECT"));
+        assert!(
+            frame
+                .render()
+                .box_glyphs
+                .iter()
+                .any(|glyph| glyph.ch == '─'),
+            "重连必须插入新会话分隔"
+        );
+        assert!(text.contains("SLTERM-AFTER-RECONNECT"));
         old_session.shutdown().unwrap();
         new_session.shutdown().unwrap();
     }
@@ -675,17 +663,8 @@ mod shutdown_tests {
             .expect("真实 EventLoop 应创建");
         let notifier = Notifier(event_loop.channel());
         let event_loop = event_loop.spawn_panicking_for_test();
-        let session = TerminalSession {
-            term,
-            notifier,
-            native_prompt,
-            process,
-            _event_loop: Some(event_loop),
-            #[cfg(all(test, feature = "gpui-test-support"))]
-            test_stream: std::sync::Mutex::new(
-                slterm_terminal::event_loop::StreamProcessor::default(),
-            ),
-        };
+        let session =
+            TerminalSession::new(term, notifier, native_prompt, process, Some(event_loop));
 
         let panic = session
             .shutdown()
@@ -695,6 +674,3 @@ mod shutdown_tests {
         assert_eq!(*panic, "测试注入的 PTY reader panic");
     }
 }
-
-#[cfg(all(test, feature = "gpui-test-support"))]
-mod test_stream_tests {}

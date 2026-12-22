@@ -1,8 +1,4 @@
 //! 指针交互:选区、鼠标协议上报、滚轮滚动、选区拖拽自动回滚。
-//!
-//! 裁剪(归属见字段节):滚动条 overlay 族(scrollbar_thumb/grab/
-//! drag,随分屏渲染扩)、补全浮层族(08)、
-//! focus_follows_mouse(06 设置键)、Ctrl+滚轮字号缩放(06,登记设置意图)。
 
 use slterm_terminal::index::{Column, Line, Side};
 
@@ -22,13 +18,11 @@ fn openable_hyperlink(uri: &str) -> bool {
     if scheme.eq_ignore_ascii_case("mailto") {
         return !target.is_empty();
     }
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
-        return false;
-    }
-    target
-        .strip_prefix("//")
-        .and_then(|authority| authority.split(['/', '?', '#']).next())
-        .is_some_and(|host| !host.is_empty())
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && target
+            .strip_prefix("//")
+            .and_then(|authority| authority.split(['/', '?', '#']).next())
+            .is_some_and(|host| !host.is_empty())
 }
 
 impl TerminalView {
@@ -87,6 +81,18 @@ impl TerminalView {
         };
         if let Some(bytes) = mouse_protocol::report(&mode, point, button, pressed, mods) {
             self.write_bytes(bytes);
+        }
+    }
+
+    fn report_button(
+        &mut self,
+        position: Point<Pixels>,
+        button: u8,
+        pressed: bool,
+        mods: &gpui::Modifiers,
+    ) {
+        if self.mouse_mode_active(mods) {
+            self.send_mouse_report(position, button, pressed, mods);
         }
     }
 
@@ -220,6 +226,15 @@ impl TerminalView {
         }
     }
 
+    fn finish_selection(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.selecting = false;
+        // 指针不在终端上,只补选中即复制这一条收尾。
+        if self.copy_on_select {
+            self.copy_selection(false, window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn on_mouse_up(
         &mut self,
         event: &MouseUpEvent,
@@ -228,7 +243,7 @@ impl TerminalView {
     ) {
         self.stop_selection_scroll();
         if !self.selecting && self.mouse_mode_active(&event.modifiers) {
-            self.send_mouse_report(
+            self.report_button(
                 event.position,
                 mouse_protocol::BUTTON_LEFT,
                 false,
@@ -236,11 +251,7 @@ impl TerminalView {
             );
             return;
         }
-        self.selecting = false;
-        if self.copy_on_select {
-            self.copy_selection(false, window, cx);
-        }
-        cx.notify();
+        self.finish_selection(window, cx);
     }
 
     /// 指针在终端之外松手(按下后甩出窗口——Windows 平台按下即
@@ -257,24 +268,7 @@ impl TerminalView {
         if !self.selecting {
             return;
         }
-        self.selecting = false;
-        // 指针不在终端上,只补选中即复制这一条收尾。
-        if self.copy_on_select {
-            self.copy_selection(false, window, cx);
-        }
-        cx.notify();
-    }
-
-    /// 网格的上下边界(窗口坐标),自动回滚的触发线。与上游同义:
-    /// 卡内 8px 呼吸边距之内就已经算「出了网格」。
-    pub(super) fn grid_vertical_bounds(&self) -> (f32, f32) {
-        let top = self.origin.y.as_f32();
-        (top, top + self.line_height.as_f32() * self.rows as f32)
-    }
-
-    pub(super) fn selection_scroll_lines_at(&self, y: f32) -> i32 {
-        let (top, bottom) = self.grid_vertical_bounds();
-        selection_scroll_lines(y, top, bottom, self.rows as i32)
+        self.finish_selection(window, cx);
     }
 
     /// 选区拖拽全程常驻的自动回滚链:按下即起,松手才停。
@@ -349,7 +343,9 @@ impl TerminalView {
             return true;
         }
         let position = window.mouse_position();
-        let lines = self.selection_scroll_lines_at(position.y.as_f32());
+        let top = self.origin.y.as_f32();
+        let bottom = top + self.line_height.as_f32() * self.rows as f32;
+        let lines = selection_scroll_lines(position.y.as_f32(), top, bottom, self.rows as i32);
         if lines == 0 {
             return true;
         }
@@ -379,14 +375,16 @@ impl TerminalView {
         if self.binding.is_none() {
             return;
         }
-        if self.mouse_mode_active(&event.modifiers) && !event.modifiers.control {
-            self.send_mouse_report(
+        if !event.modifiers.control {
+            self.report_button(
                 event.position,
                 mouse_protocol::BUTTON_RIGHT,
                 true,
                 &event.modifiers,
             );
-            return;
+            if self.mouse_mode_active(&event.modifiers) {
+                return;
+            }
         }
         cx.emit(TerminalViewEvent::ContextMenuRequested {
             position: event.position,
@@ -400,8 +398,8 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.mouse_mode_active(&event.modifiers) && !event.modifiers.control {
-            self.send_mouse_report(
+        if !event.modifiers.control {
+            self.report_button(
                 event.position,
                 mouse_protocol::BUTTON_RIGHT,
                 false,
@@ -420,14 +418,12 @@ impl TerminalView {
         cx: &mut Context<'_, Self>,
     ) {
         window.focus(&self.focus_handle, cx);
-        if self.mouse_mode_active(&event.modifiers) {
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::BUTTON_MIDDLE,
-                true,
-                &event.modifiers,
-            );
-        }
+        self.report_button(
+            event.position,
+            mouse_protocol::BUTTON_MIDDLE,
+            true,
+            &event.modifiers,
+        );
         cx.notify();
     }
 
@@ -437,14 +433,12 @@ impl TerminalView {
         _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.mouse_mode_active(&event.modifiers) {
-            self.send_mouse_report(
-                event.position,
-                mouse_protocol::BUTTON_MIDDLE,
-                false,
-                &event.modifiers,
-            );
-        }
+        self.report_button(
+            event.position,
+            mouse_protocol::BUTTON_MIDDLE,
+            false,
+            &event.modifiers,
+        );
         cx.notify();
     }
 

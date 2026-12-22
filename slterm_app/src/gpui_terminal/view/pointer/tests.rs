@@ -3,6 +3,7 @@
 //! 走 builder 模板:draw 后读回写好的布局字段取真实坐标,事件经
 //! `simulate_*` 命中测试派发,不直接调 handler。
 
+use super::super::test_support::feed;
 use super::*;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use slterm_terminal::event_loop::Msg;
@@ -27,11 +28,6 @@ fn open(
         false,
         false,
     )
-}
-
-/// 不经 PTY 直接喂字节进 Term(测试注入的标准姿势)。
-fn feed(view: &mut TerminalView, bytes: &[u8]) {
-    view.feed_test_bytes(bytes);
 }
 
 /// 指定网格行列的单元格内横向 x_frac 处(窗口坐标)。

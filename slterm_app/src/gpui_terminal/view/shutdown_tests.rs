@@ -4,44 +4,26 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::str::FromStr as _;
+use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
 use gpui::TestAppContext;
 use slterm_workspace::TerminalId;
 
+use super::test_support::{self, restore_error_view};
 use super::*;
 
 /// View Drop 只解除订阅，不停止 Registry 持有的 worker；显式退休后才可关闭。
 #[gpui::test]
 fn view_drop_detaches_without_stopping_the_registry_worker(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::gpui_terminal::init(cx);
-        cx.set_global(Settings::default());
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    test_support::init_gpui(cx, true);
     let terminals = Rc::new(RefCell::new(
         crate::gpui_terminal::registry::TerminalRegistry::default(),
     ));
     let terminal_id = TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e05").unwrap();
     let mut receiver_slot = None;
     let (terminal, window) = cx.add_window_view(|window, cx| {
-        let mut view = TerminalView::restore_error(
-            PaneId(1),
-            (80, 24),
-            TerminalLaunch::Local {
-                cwd: None,
-                shell: Some(slterm_terminal::tty::Shell::new(
-                    "slterm-test-missing-shell-executable".into(),
-                    Vec::new(),
-                )),
-                shell_name: None,
-                explicit_command: false,
-            },
-            "测试禁用真实 PTY".to_owned(),
-            window,
-            cx,
-        );
+        let mut view = restore_error_view(test_support::missing_pty_launch(), window, cx);
         let (session, receiver) = session::test_session();
         view.install_test_worker(&terminals, terminal_id, session);
         receiver_slot = Some(receiver);
@@ -71,46 +53,16 @@ fn view_drop_detaches_without_stopping_the_registry_worker(cx: &mut TestAppConte
 /// 进程退出只退休输入；订阅必须继续交付退出后的滚动与选区帧。
 #[gpui::test]
 fn process_exit_keeps_delivering_display_frames(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        gpui_component::init(cx);
-        crate::gpui_terminal::init(cx);
-        cx.set_global(Settings::default());
-        crate::app_shell::theme::apply_dark_theme(cx);
-    });
+    test_support::init_gpui(cx, true);
     let terminals = Rc::new(RefCell::new(
         crate::gpui_terminal::registry::TerminalRegistry::default(),
     ));
     let terminal_id = TerminalId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e07").unwrap();
     let mut event_tx_slot = None;
     let (terminal, window) = cx.add_window_view(|window, cx| {
-        let mut view = TerminalView::restore_error(
-            PaneId(1),
-            (80, 24),
-            TerminalLaunch::Local {
-                cwd: None,
-                shell: Some(slterm_terminal::tty::Shell::new(
-                    "slterm-test-missing-shell-executable".into(),
-                    Vec::new(),
-                )),
-                shell_name: None,
-                explicit_command: false,
-            },
-            "测试禁用真实 PTY".to_owned(),
-            window,
-            cx,
-        );
-        let (session, _commands, events, event_tx) = session::test_session_with_events();
-        let target = terminals
-            .borrow_mut()
-            .launch(terminal_id, || Ok::<_, std::io::Error>(session))
-            .unwrap();
-        view.frame = Some(Arc::new(
-            terminals.borrow().capture_frame(target, 0).unwrap(),
-        ));
-        view.binding = Some(TerminalBinding::new(&terminals, target));
-        view._session_task = Some(crate::gpui_terminal::session_pump::attach(
-            target, events, cx,
-        ));
+        let mut view = restore_error_view(test_support::missing_pty_launch(), window, cx);
+        let event_tx =
+            test_support::install_worker_with_events(&mut view, &terminals, terminal_id, cx);
         event_tx.send(slterm_terminal::event::Event::Exit);
         event_tx_slot = Some(event_tx);
         view
