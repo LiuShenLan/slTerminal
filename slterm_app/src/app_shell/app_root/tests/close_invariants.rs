@@ -3,7 +3,7 @@
 use super::close::open_local_close_root;
 use super::close::{application_markdown_fixture, flush_when_ready};
 use super::documents::open_document;
-use super::settings_overlay::{focus_workspace, open_settings};
+use super::settings_support::{focus_workspace, open_settings};
 use super::*;
 use crate::ai_hook::draft_host::{HooksDraft, HooksDraftKey, HooksDraftLayer, HooksDraftOwner};
 use crate::app_shell::app_root::CloseRejectReason;
@@ -568,7 +568,7 @@ fn retrying_close_failures_resumes_exit_and_clears_taskbar(cx: &mut TestAppConte
              BEGIN SELECT RAISE(ABORT, 'injected project cleanup failure'); END;"
         ),
     );
-    assert!(super::project_close::remove_project(&root, &mut window, PROJECT_B).is_ok());
+    assert!(super::project_support::remove_project(&root, &mut window, PROJECT_B).is_ok());
     wait_until(&mut window, cx, |_, cx| {
         root.read_with(cx, |root, _| root.close_failure_key().is_some())
     });

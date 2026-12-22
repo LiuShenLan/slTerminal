@@ -42,11 +42,6 @@ impl DiffRowPlaceholders {
         self.total == 0
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn total(&self) -> usize {
-        self.total
-    }
-
     fn anchors(&self) -> &[(usize, u32)] {
         &self.anchors
     }
@@ -170,17 +165,6 @@ impl DocumentTextView {
             self.scroll_line = clamped;
             cx.notify();
         }
-    }
-
-    /// 测试与同步入口共用同一滚动行语义。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn scroll_to_line_for_test(&mut self, line: usize, cx: &mut Context<'_, Self>) {
-        let previous = self.scroll_line;
-        self.scroll_line = line.min(self.display_row_count().unwrap_or(line).saturating_sub(1));
-        if self.scroll_line != previous {
-            cx.emit(DocumentTextEvent::Scrolled(self.scroll_line));
-        }
-        cx.notify();
     }
 
     /// 折叠后的原始行总数：非换行即逻辑行，换行为折行显示行。

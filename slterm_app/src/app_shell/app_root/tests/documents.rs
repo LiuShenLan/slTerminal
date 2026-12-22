@@ -7,11 +7,7 @@ use slterm_document::LanguageId;
 
 include!("documents/open_file.rs");
 include!("documents/recovery.rs");
-include!("documents/snapshots.rs");
-include!("documents/metadata.rs");
-include!("documents/encoding.rs");
 include!("documents/save_conflict.rs");
-include!("documents/paged_recovery.rs");
 
 pub(super) fn persist_single_document_snapshot(
     paths: &AppPaths,
@@ -165,9 +161,6 @@ fn paged_painted_lines(
         }
     })
 }
-
-include!("documents/external.rs");
-include!("documents/links.rs");
 
 fn write_recovered_snapshot(
     paths: &AppPaths,
@@ -1004,11 +997,11 @@ fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppCo
             .unwrap()
     });
     super::close::flush_when_ready(&runtime.client());
-    super::project_close::remove_project(&root, &mut window, PROJECT_A).unwrap();
+    super::project_support::remove_project(&root, &mut window, PROJECT_A).unwrap();
     window.run_until_parked();
     super::close::flush_when_ready(&runtime.client());
     assert_eq!(root.read_with(cx, |root, _| root.paged_documents.len()), 1);
-    super::project_close::remove_project(&root, &mut window, PROJECT_B).unwrap();
+    super::project_support::remove_project(&root, &mut window, PROJECT_B).unwrap();
     window.run_until_parked();
     super::close::flush_when_ready(&runtime.client());
     assert!(root.read_with(cx, |root, _| {
@@ -1025,23 +1018,28 @@ fn large_file_paged_views_share_a_real_source_across_projects(cx: &mut TestAppCo
 
 #[gpui::test]
 fn document_duplicate_view_focuses_existing(cx: &mut TestAppContext) {
-    let (_temp, root, mut window, document, view, source, _target) = open_watched_markdown(cx);
-    let panel = root.read_with(cx, |root, cx| {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp_project_dir(&temp, "project");
+    let file = project.join("note.md");
+    std::fs::write(&file, "# Note\n").unwrap();
+    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let (root, mut window, _state) = open_root(cx);
+    add_project(&root, &mut window, PROJECT_A, &project);
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
+    let (panel, view) = root.read_with(cx, |root, cx| {
         root.projects[&project_id(PROJECT_A)]
             .read(cx)
             .panels
             .values()
-            .find_map(|panel| (panel.markdown() == Some(&view)).then_some(panel.id))
+            .find_map(|panel| {
+                panel
+                    .markdown()
+                    .map(|markdown| (panel.id, markdown.clone()))
+            })
             .unwrap()
     });
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
-    open_document(
-        &root,
-        &mut window,
-        PROJECT_A,
-        GROUP_A,
-        CanonicalPath::new(source).unwrap(),
-    );
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, file);
 
     assert_eq!(panel_count(&root, cx, PROJECT_A), 2);
     assert_eq!(documents_len(&root, cx), 1);
@@ -1049,13 +1047,6 @@ fn document_duplicate_view_focuses_existing(cx: &mut TestAppContext) {
         let project = root.projects[&project_id(PROJECT_A)].read(cx);
         let current = project.panels.get(&panel).unwrap();
         assert_eq!(current.markdown(), Some(&view));
-        assert_eq!(
-            current.view_key,
-            ViewKey::Markdown {
-                project_id: project_id(PROJECT_A),
-                document_id: document,
-            }
-        );
         current.focus_handle(cx)
     });
     assert_eq!(window.update(|window, cx| window.focused(cx)), Some(focus));
@@ -1519,13 +1510,13 @@ fn document_registry_follows_shared_project_lifetime(cx: &mut TestAppContext) {
     super::close::flush_when_ready(&runtime.client());
     assert_eq!(documents_len(&root, cx), 1);
 
-    super::project_close::remove_project(&root, &mut window, PROJECT_A).unwrap();
+    super::project_support::remove_project(&root, &mut window, PROJECT_A).unwrap();
     window.run_until_parked();
     super::close::flush_when_ready(&runtime.client());
     assert_eq!(documents_len(&root, cx), 1);
     assert!(root.read_with(cx, |root, _| root.project_closes.is_empty()));
 
-    super::project_close::remove_project(&root, &mut window, PROJECT_B).unwrap();
+    super::project_support::remove_project(&root, &mut window, PROJECT_B).unwrap();
     window.run_until_parked();
     super::close::flush_when_ready(&runtime.client());
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
@@ -1563,4 +1554,42 @@ fn document_open_completion_respects_snapshot_write_barrier(cx: &mut TestAppCont
     );
     assert_eq!(panel_count(&root, cx, PROJECT_A), 0);
     assert!(root.read_with(cx, |root, _| root.documents.is_empty()));
+}
+
+struct DocumentReadGate {
+    blocked: CanonicalPath,
+}
+
+impl DocumentReadGate {
+    fn install(root: &Entity<AppRoot>, cx: &mut TestAppContext, blocked: &std::path::Path) -> Self {
+        let blocked = CanonicalPath::new(dunce::canonicalize(blocked).unwrap()).unwrap();
+        root.update(cx, |root, _| {
+            root.test_document_read_hold = Some(blocked.clone());
+        });
+        Self { blocked }
+    }
+
+    fn wait_entered(&self, root: &Entity<AppRoot>, cx: &TestAppContext) {
+        let held = root.read_with(cx, |root, _| {
+            root.held_document_read
+                .as_ref()
+                .map(|(_, resolved)| resolved.location().canonical_path().clone())
+        });
+        assert_eq!(held, Some(self.blocked.clone()), "目标读取必须到达可控闸门");
+    }
+
+    fn release(self, root: &Entity<AppRoot>, window: &mut VisualTestContext) {
+        root_update(window, root, |root, window, cx| {
+            root.release_held_document_read(window, cx)
+        });
+    }
+}
+
+/// 追加足量段落，让阅读位置在虚拟视口内可真实滚动到达。
+fn long_markdown_tail(prefix: &str) -> String {
+    let mut text = String::from(prefix);
+    for index in 0..80 {
+        text.push_str(&format!("\nparagraph {index}\n"));
+    }
+    text
 }

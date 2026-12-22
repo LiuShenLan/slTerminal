@@ -611,29 +611,9 @@ impl AgentFilesRuntime {
         self.scan_failed = failed;
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn scan_failed(&self) -> bool {
-        self.scan_failed
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn roots_error(&self) -> Option<crate::agent_root_service::AgentRootLoadError> {
-        self.roots_error
-    }
-
     pub(super) fn set_filter(&mut self, filter: &str) {
         self.filter.clear();
         self.filter.push_str(filter);
-    }
-
-    /// 当前显示根的显示名，调试与测试共用。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn visible_root_names(&self) -> Vec<String> {
-        self.roots
-            .iter()
-            .filter(|root| self.matches_root(root))
-            .map(|root| root.display_name.clone())
-            .collect()
     }
 
     /// 撤销单根：移除模型、休眠树、在途请求与全部身份的分区。

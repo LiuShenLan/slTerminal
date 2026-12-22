@@ -95,14 +95,4 @@ impl AppRoot {
             cx.notify();
         }
     }
-
-    /// 测试接缝：跳过 worker 读取，直接注入一轮屏幕样本。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn poll_agent_screen_with_samples(
-        &mut self,
-        samples: Vec<(PaneId, String)>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.apply_agent_screen_samples(samples, cx);
-    }
 }

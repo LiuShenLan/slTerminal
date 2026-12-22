@@ -1299,30 +1299,6 @@ impl AppRoot {
         cx.notify();
     }
 
-    /// 测试重置为待加载态：模拟首次加载失败前的状态。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn reset_agent_files_config_loading_for_test(&mut self) {
-        self.agent_files_config = AgentFilesConfig::default();
-        self.agent_files_config_loaded = false;
-        self.agent_files_config_saving = false;
-        self.agent_files_config_error = None;
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn block_agent_files_load_for_test(&mut self) {
-        self.agent_files_load_blocked_for_test = true;
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_agent_files_loading_hook_for_test(&mut self, load: AgentFilesConfigLoadHook) {
-        self.agent_files_load_for_test = Some(load);
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_agent_files_saving_for_test(&mut self, saving: bool) {
-        self.agent_files_config_saving = saving;
-    }
-
     /// 页级恢复默认：只复位当前 CLI 展示配置与它自己的内置根清单。
     pub(super) fn reset_agent_basic_page(
         &mut self,

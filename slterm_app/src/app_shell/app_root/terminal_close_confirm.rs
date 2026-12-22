@@ -66,15 +66,6 @@ pub(super) enum TerminalCloseResume {
 }
 
 impl AppRoot {
-    /// 测试注入子进程探针；只替换判断，不改变聚合与关闭链。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn set_terminal_busy_probe_for_test(
-        &mut self,
-        probe: std::rc::Rc<dyn Fn(u32) -> bool>,
-    ) {
-        self.terminal_busy_probe_for_test = Some(probe);
-    }
-
     /// 终端当前是否处于运行中：已退出记录不再确认。
     fn terminal_busy_state(&self, terminal_id: TerminalId, cx: &App) -> Option<TerminalBusyState> {
         let record = self.snapshot.terminal(terminal_id)?;

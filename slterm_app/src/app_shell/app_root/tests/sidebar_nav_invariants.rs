@@ -1,7 +1,7 @@
 //! 侧栏导航与历史恢复不变量：回退提示、越界拒绝、重复请求、焦点与删除收敛。
 
 use super::harness::{open_agent_history, open_root_with_windows};
-use super::nav::open_nav;
+use super::nav_support::open_nav;
 use super::*;
 use crate::platform::windows_integration::FakeWindowsIntegration;
 use gpui::Focusable as _;

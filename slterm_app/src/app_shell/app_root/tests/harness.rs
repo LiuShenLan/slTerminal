@@ -45,34 +45,8 @@ pub(super) fn assert_session_finished<P: std::borrow::Borrow<PanelId>>(
     ));
 }
 
-pub(super) fn terminal_close_phase(root: &AppRoot, terminal: &str) -> slterm_workspace::ClosePhase {
-    root.terminal_closes[&terminal_id(terminal)]
-        .coordinator
-        .phase()
-}
-
 pub(super) fn application_close_phase(root: &AppRoot) -> slterm_workspace::ClosePhase {
     root.application_close.as_ref().unwrap().coordinator.phase()
-}
-
-pub(super) fn close_batch_count(root: &Entity<AppRoot>, cx: &TestAppContext) -> usize {
-    root.read_with(cx, |root, _| root.terminal_close_batches.len())
-}
-
-pub(super) fn close_intent_status(connection: &rusqlite::Connection) -> String {
-    connection
-        .query_row("SELECT commit_status FROM close_intents", [], |row| {
-            row.get::<_, String>(0)
-        })
-        .unwrap()
-}
-
-pub(super) fn close_intent_count(connection: &rusqlite::Connection) -> i64 {
-    connection
-        .query_row("SELECT COUNT(*) FROM close_intents", [], |row| {
-            row.get::<_, i64>(0)
-        })
-        .unwrap()
 }
 
 pub(super) fn poll_close_failure(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
@@ -130,13 +104,6 @@ pub(super) fn wait_for_root(
     }
 }
 
-pub(super) fn assert_terminal_closes_empty(root: &Entity<AppRoot>, cx: &TestAppContext) {
-    root.read_with(cx, |root, cx| {
-        assert_eq!(root.panel_count(project_id(PROJECT_A), cx), 0);
-        assert!(root.terminal_closes.is_empty());
-    });
-}
-
 pub(super) fn stored_snapshot(paths: &AppPaths) -> ProjectSnapshot {
     WorkspaceDatabase::open(paths)
         .unwrap()
@@ -162,13 +129,6 @@ pub(super) fn stored_close_intent(
         .load_close_intent(close_id)
         .unwrap()
         .unwrap()
-}
-
-pub(super) fn stored_project_registered(paths: &AppPaths, project: &str) -> bool {
-    stored_snapshot(paths)
-        .registry()
-        .project(project_id(project))
-        .is_some()
 }
 
 pub(super) fn park_both(window: &mut VisualTestContext, cx: &TestAppContext) {
@@ -286,16 +246,6 @@ pub(super) fn replace_editor_range_in_window(
     });
 }
 
-pub(super) fn replace_editor_text_in_window(
-    editor: &Entity<crate::app_shell::text_view::DocumentTextView>,
-    window: &mut Window,
-    cx: &mut App,
-    text: &str,
-) {
-    let length = editor.read(cx).input_text_for_test().len();
-    replace_editor_range_in_window(editor, window, cx, Some(0..length), text);
-}
-
 pub(super) fn insert_editor_text_in_window(
     editor: &Entity<crate::app_shell::text_view::DocumentTextView>,
     window: &mut Window,
@@ -312,14 +262,6 @@ pub(super) fn replace_editor_range(
     text: &str,
 ) {
     window.update(|window, cx| replace_editor_range_in_window(editor, window, cx, range, text));
-}
-
-pub(super) fn replace_editor_text(
-    editor: &Entity<crate::app_shell::text_view::DocumentTextView>,
-    window: &mut VisualTestContext,
-    text: &str,
-) {
-    window.update(|window, cx| replace_editor_text_in_window(editor, window, cx, text));
 }
 
 pub(super) fn insert_editor_text(
@@ -352,17 +294,6 @@ pub(super) fn terminal_entity<C: gpui::AppContext>(
     })
 }
 
-pub(super) fn terminal_has_live_worker_in(
-    root: &AppRoot,
-    cx: &App,
-    project: &str,
-    terminal: &str,
-) -> bool {
-    terminal_entity_in(root, cx, project, terminal)
-        .read(cx)
-        .has_live_worker()
-}
-
 pub(super) fn project_editor_in(
     root: &AppRoot,
     project: &str,
@@ -382,22 +313,6 @@ pub(super) fn project_editor(
     project: &str,
 ) -> Entity<crate::app_shell::text_view::DocumentTextView> {
     root.read_with(cx, |root, cx| project_editor_in(root, project, cx))
-}
-
-pub(super) fn double_click(window: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>) {
-    window.simulate_event(gpui::MouseDownEvent {
-        position,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-        first_mouse: false,
-    });
-    window.simulate_event(gpui::MouseUpEvent {
-        position,
-        modifiers: Modifiers::default(),
-        button: MouseButton::Left,
-        click_count: 2,
-    });
 }
 
 pub(super) fn panel_view(
@@ -450,29 +365,6 @@ pub(super) fn has_notice(
     })
 }
 
-pub(super) fn clear_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
-    crate::notify::reset_in_app_notices_for_test();
-    root.update(cx, |root, cx| {
-        root.in_app_notices.clear();
-        cx.notify();
-    });
-}
-
-pub(super) fn pump(window: &mut VisualTestContext, cx: &TestAppContext) {
-    for _ in 0..8 {
-        window.run_until_parked();
-        cx.run_until_parked();
-    }
-    draw_frame(window);
-}
-
-pub(super) fn terminal_view(project: &str, terminal: &str) -> ViewKey {
-    ViewKey::Terminal {
-        project_id: project_id(project),
-        terminal_id: terminal_id(terminal),
-    }
-}
-
 pub(super) fn canonical(path: impl AsRef<std::path::Path>) -> CanonicalPath {
     CanonicalPath::new(dunce::canonicalize(path.as_ref()).unwrap()).unwrap()
 }
@@ -517,16 +409,6 @@ pub(super) fn open_agent_history(
     })
 }
 
-/// 隔离对话框按真实左键命中控件，覆盖按钮路由而不是直达处理器。
-pub(super) fn click_selector(window: &mut VisualTestContext, selector: &'static str) {
-    draw_frame(window);
-    let bounds = window
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("缺少界面元素 {selector}"));
-    window.simulate_click(bounds.center(), Modifiers::default());
-    draw_frame(window);
-}
-
 pub(super) fn group_selector(id: &str) -> &'static str {
     Box::leak(format!("app-root-group-{id}").into_boxed_str())
 }
@@ -554,15 +436,6 @@ pub(super) fn wait_ready(label: &str, mut ready: impl FnMut() -> bool) {
         label,
         std::time::Duration::from_secs(8),
         std::time::Duration::from_millis(25),
-        &mut ready,
-    );
-}
-
-pub(super) fn wait_external_ready(label: &str, mut ready: impl FnMut() -> bool) {
-    wait_ready_with(
-        label,
-        std::time::Duration::from_secs(5),
-        std::time::Duration::from_millis(10),
         &mut ready,
     );
 }
@@ -605,30 +478,6 @@ pub(super) fn first_editor_document(
     })
 }
 
-pub(super) fn start_shell_event_pump(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-) -> std::sync::mpsc::SyncSender<crate::app_shell::SltermShellEvent> {
-    let (sender, receiver) = std::sync::mpsc::sync_channel(64);
-    root_update(window, root, |root, window, cx| {
-        root.start_shell_event_pump(receiver, window.window_handle(), cx);
-    });
-    sender
-}
-
-pub(super) fn wait_ready_then(
-    label: &str,
-    mut ready: impl FnMut() -> bool,
-    mut after: impl FnMut(),
-) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    while !ready() {
-        assert!(std::time::Instant::now() < deadline, "{label}");
-        std::thread::sleep(std::time::Duration::from_millis(25));
-        after();
-    }
-}
-
 pub(super) fn ctrl_click_at(window: &mut VisualTestContext, point: gpui::Point<gpui::Pixels>) {
     window.simulate_click(
         point,
@@ -637,10 +486,6 @@ pub(super) fn ctrl_click_at(window: &mut VisualTestContext, point: gpui::Point<g
             ..Default::default()
         },
     );
-}
-
-pub(super) fn poll_notices(root: &Entity<AppRoot>, cx: &mut TestAppContext) {
-    root.update(cx, |root, cx| root.poll_in_app_notices(cx));
 }
 
 pub(super) fn documents_len(root: &Entity<AppRoot>, cx: &TestAppContext) -> usize {
@@ -669,16 +514,6 @@ pub(super) fn session_text(
     })
 }
 
-pub(super) fn session_is_dirty(
-    root: &Entity<AppRoot>,
-    cx: &TestAppContext,
-    document: slterm_document::DocumentId,
-) -> bool {
-    root.read_with(cx, |root, _| {
-        root.documents.session(document).unwrap().is_dirty()
-    })
-}
-
 pub(super) fn root_with_project(
     cx: &mut TestAppContext,
     project: &str,
@@ -690,8 +525,8 @@ pub(super) fn root_with_project(
 }
 
 pub(super) fn open_settings_overlay(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
-    super::settings_overlay::focus_workspace(root, window);
-    super::settings_overlay::open_settings(window);
+    super::settings_support::focus_workspace(root, window);
+    super::settings_support::open_settings(window);
     draw_frame(window);
 }
 

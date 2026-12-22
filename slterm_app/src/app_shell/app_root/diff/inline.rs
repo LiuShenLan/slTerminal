@@ -230,8 +230,4 @@ fn number_slot(line: Option<usize>) -> AnyElement {
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
-impl DiffView {
-    pub(crate) fn inline_runs_for_test(&self) -> Vec<(String, Hsla, Option<Hsla>)> {
-        INLINE_RUNS.with(|runs| runs.borrow().clone())
-    }
-}
+impl DiffView {}

@@ -1,7 +1,5 @@
 //! SettingsView 的 Hooks 草稿、编辑模式与诊断瞬态通道。
 
-#[cfg(all(test, feature = "gpui-test-support"))]
-use gpui::Focusable as _;
 use gpui::{Context, Entity, Window};
 use gpui_component::input::InputState;
 
@@ -115,27 +113,7 @@ impl SettingsView {
         self.hooks_form.toggle_event_collapsed(event);
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn hooks_form_ref(
-        &self,
-    ) -> &super::super::hooks_page::HooksFormState {
-        &self.hooks_form
-    }
-
     pub(in crate::app_shell::app_root) fn hooks_input(&self) -> Option<&Entity<InputState>> {
         self.hooks_input.as_ref()
-    }
-
-    /// 测试把真实键盘焦点交给 Hooks JSON 编辑器。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn focus_hooks_input_for_test(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(input) = &self.hooks_input {
-            let handle = input.read(cx).focus_handle(cx);
-            handle.focus(window, cx);
-        }
     }
 }

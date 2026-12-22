@@ -43,11 +43,6 @@ impl KeybindConfig {
         }
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn pairs(&self) -> Vec<(String, String)> {
-        self.rows.clone()
-    }
-
     pub(crate) fn value(&self) -> Value {
         keybind_value(&self.rows)
     }

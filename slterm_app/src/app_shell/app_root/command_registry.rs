@@ -622,26 +622,6 @@ impl CommandRegistry {
         &TERMINAL_DEFINITIONS
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn panel_cycle_bindings_for_test() -> Vec<KeyBinding> {
-        PANEL_DEFINITIONS
-            .iter()
-            .map(|definition| {
-                KeyBinding::load(
-                    definition.keystroke,
-                    (definition.action)(),
-                    definition
-                        .context
-                        .map(|context| KeyBindingContextPredicate::parse(context).unwrap().into()),
-                    false,
-                    None,
-                    &DummyKeyboardMapper,
-                )
-                .expect("面板循环键位必须有效")
-            })
-            .collect()
-    }
-
     pub(crate) fn register_bindings(cx: &mut App) {
         let mut definitions = BTreeSet::new();
         let mut bindings = BTreeSet::new();

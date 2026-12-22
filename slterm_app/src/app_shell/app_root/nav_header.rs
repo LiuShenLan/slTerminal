@@ -158,18 +158,6 @@ impl SideView {
             .and_then(|runtime| runtime.filter.as_ref())
             .map(|filter| filter.input.clone())
     }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn nav_filter_query(&self) -> Option<&str> {
-        self.nav
-            .as_ref()
-            .map(|runtime| runtime.filter_query.as_str())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn nav_scroll_handle(&self) -> Option<gpui::ScrollHandle> {
-        self.nav.as_ref().map(|runtime| runtime.scroll.clone())
-    }
 }
 
 /// 导航刷新按钮：与 F5 同入口，只复核运行投影。

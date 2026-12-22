@@ -7,7 +7,7 @@ use slterm_path::CanonicalPath;
 use slterm_sidebar::DirectoryStatus;
 use slterm_workspace::SideViewId;
 
-use super::agent_files_ops::{
+use super::agent_files_support::{
     click, ctrl_click, custom_root, draw, open_agent_files_root, open_agent_files_root_view,
     open_agent_files_view, right_click, selector, wait_for_bounds, wait_for_row,
 };

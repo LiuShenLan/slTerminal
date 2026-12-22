@@ -49,7 +49,7 @@ fn wait_until(
     cx: &TestAppContext,
     predicate: impl FnMut(&AppRoot) -> bool,
 ) {
-    super::agent_files_ops::wait_until(root, window, cx, "套餐余量状态", predicate);
+    super::agent_files_support::wait_until(root, window, cx, "套餐余量状态", predicate);
 }
 
 fn open_plan_balance(root: &Entity<AppRoot>, window: &mut VisualTestContext) {

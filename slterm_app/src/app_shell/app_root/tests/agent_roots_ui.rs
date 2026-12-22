@@ -42,7 +42,7 @@ fn wait_until(
     cx: &TestAppContext,
     predicate: impl FnMut(&AppRoot) -> bool,
 ) {
-    super::agent_files_ops::wait_until(root, window, cx, "AgentRoot 状态", predicate);
+    super::agent_files_support::wait_until(root, window, cx, "AgentRoot 状态", predicate);
 }
 
 /// Agent 基础页提供根管理入口并列出已登记自定义根，Esc 关闭。
@@ -232,7 +232,7 @@ fn agent_roots_dialog_edits_custom_root_runtime_files(cx: &mut TestAppContext) {
     let (root_entity, mut window, _state) = open_root(cx);
     let saved = Arc::new(Mutex::new(Vec::<Vec<AgentRoot>>::new()));
     let captured = Arc::clone(&saved);
-    let (_, config_hook) = super::agent_files_ops::saved_configs();
+    let (_, config_hook) = super::agent_files_support::saved_configs();
     root_entity.update(cx, |root, _| {
         root.replace_agent_global_dirs_for_test(Vec::new());
         root.replace_custom_agent_roots_for_test(vec![custom_entry]);
@@ -550,7 +550,7 @@ fn agent_roots_delete_clears_runtime_names_and_editor_target(cx: &mut TestAppCon
     let entry = custom_root(1, "RuntimeRoot", &custom);
     let id = entry.id();
     let (root_entity, mut window, _) = open_root(cx);
-    let (saved_configs, config_hook) = super::agent_files_ops::saved_configs();
+    let (saved_configs, config_hook) = super::agent_files_support::saved_configs();
     let mut seeded = slterm_settings::AgentFilesConfig::default();
     seeded.set_runtime_names(id, vec!["settings.json".into()]);
     root_entity.update(cx, |root, _| {

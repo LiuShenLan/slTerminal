@@ -92,14 +92,4 @@ impl AppRoot {
             cx.notify();
         }
     }
-
-    /// 测试接缝：直接注入一轮扫描结果，绕过后台进程快照。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn apply_agent_identity_samples_for_test(
-        &mut self,
-        samples: Vec<(PaneId, Option<Option<String>>)>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.apply_agent_identity_samples(samples, cx);
-    }
 }

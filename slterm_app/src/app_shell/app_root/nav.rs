@@ -665,11 +665,6 @@ impl AppRoot {
         });
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn nav_gate_skips_for_test(&self) -> super::nav::NavGateSkips {
-        self.nav_gate_skips
-    }
-
     /// 导航激活入口：与命令目录共用同一激活链。
     pub(super) fn handle_nav_activate(
         &mut self,
@@ -1480,16 +1475,6 @@ impl AppRoot {
             log::debug!("导航历史恢复任务未登记");
         }
         Ok(())
-    }
-
-    /// 未归属确认面：遮罩拦截背景命中，Escape 等同取消。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn nav_restore_confirm_roots_for_test(
-        &self,
-    ) -> Option<(CanonicalPath, CanonicalPath)> {
-        self.nav_restore_confirm
-            .as_ref()
-            .map(|confirm| (confirm.project_root.clone(), confirm.session_cwd.clone()))
     }
 
     pub(super) fn render_nav_restore_confirm(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {

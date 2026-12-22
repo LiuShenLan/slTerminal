@@ -1613,17 +1613,6 @@ impl AppRoot {
         let _ = self.drive_batch_close(batch_id, cx);
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn finish_batch_stop_for_test(
-        &mut self,
-        batch_id: Uuid,
-        attempt: CloseAttempt,
-        result: Vec<(TerminalId, std::thread::Result<()>)>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.finish_batch_stop(batch_id, attempt, result, cx);
-    }
-
     fn start_batch_advance(
         &mut self,
         batch_id: Uuid,

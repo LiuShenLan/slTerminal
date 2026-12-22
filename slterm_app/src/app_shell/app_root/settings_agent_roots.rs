@@ -883,16 +883,6 @@ impl AppRoot {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn agent_roots_runtime_input_value_for_test(
-        &self,
-        cx: &gpui::App,
-    ) -> Option<String> {
-        self.agent_roots_dialog
-            .as_ref()
-            .map(|dialog| dialog.runtime_input.read(cx).value().to_string())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn agent_roots_dialog_error_for_test(&self) -> Option<Message> {
         self.agent_roots_dialog
             .as_ref()

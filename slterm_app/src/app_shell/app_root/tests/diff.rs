@@ -50,17 +50,6 @@ fn open_diff_in(
         .unwrap()
 }
 
-fn current_binding(repository: &std::path::Path) -> RepositoryBinding {
-    let root = CanonicalPath::new(dunce::canonicalize(repository).unwrap()).unwrap();
-    crate::git::GitFacade::default()
-        .repository_binding(
-            &root,
-            &[slterm_path::PathGrant::repo_root(root.clone())],
-            crate::app_shell::authorization::current_generation(),
-        )
-        .unwrap()
-}
-
 fn persist_diff_layout(
     paths: &AppPaths,
     repository: &std::path::Path,
@@ -146,8 +135,4 @@ fn diff_view_in(
     })
 }
 
-include!("diff/editor.rs");
-include!("diff/navigation.rs");
-include!("diff/lifecycle.rs");
 include!("diff/recovery.rs");
-include!("diff/controls.rs");

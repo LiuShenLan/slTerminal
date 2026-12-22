@@ -12,6 +12,4 @@
 
 ## 验收与测试
 
-- `commit_delete_requires_confirmation_and_cancel_keeps_file`、`commit_untracked_permanent_delete_requires_confirmation` 覆盖完整路径确认与默认取消。
-- `commit_rollback_dirty_document_can_continue_without_saving`、`commit_rollback_dirty_document_saves_before_execution` 覆盖脏正文丢弃与保存后继续写。
-- `commit_initial_failure_shows_error_and_retry`、`commit_stale_status_exposes_refresh_entry`、`commit_filter_no_match_shows_typed_empty_state`、`commit_home_end_and_page_keys_move_selection`、`commit_f5_refreshes_status_and_bypasses_cache` 覆盖状态错误、过期、过滤空态与键盘。
+- 保留合同由本目录与保留的虚拟窗口合同用例覆盖：破坏性写必须先经确认面且默认取消；脏 Document 保存／丢弃后才继续原写意图；状态失败／过期、过滤空态与键盘移动分型；行激活与可用态共享同一策略入口。

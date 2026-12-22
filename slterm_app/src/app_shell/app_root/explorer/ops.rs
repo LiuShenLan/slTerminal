@@ -588,49 +588,6 @@ impl AppRoot {
         cx.notify();
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn inject_explorer_status_failure_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let target = self
-            .side_views
-            .instance(slterm_workspace::SideViewId::Explorer)
-            .cloned()
-            .and_then(|view| view.read(cx).explorer_status_target());
-        let Some((project, root, generation)) = target else {
-            return;
-        };
-        self.finish_explorer_status(
-            project,
-            root,
-            generation,
-            Err(crate::git::GitError::Command("injected".to_owned())),
-            window,
-            cx,
-        );
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn inject_explorer_status_failure_for_target_test(
-        &mut self,
-        project: ProjectId,
-        root: CanonicalPath,
-        generation: u64,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.finish_explorer_status(
-            project,
-            root,
-            generation,
-            Err(crate::git::GitError::Command("injected".to_owned())),
-            window,
-            cx,
-        );
-    }
-
     /// watcher 与文件操作后的同一状态刷新入口；隐藏视图也保持投影正确。
     pub(in crate::app_shell::app_root) fn refresh_explorer_status_for_project(
         &mut self,

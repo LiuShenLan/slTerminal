@@ -51,20 +51,12 @@ impl DocumentTextView {
         brackets::take_scan_count_for_test()
     }
 
-    pub(crate) fn wrap_locked_for_test(&self) -> bool {
-        self.wrap_locked
-    }
-
     pub(crate) fn painted_lines_for_test(&self) -> Vec<String> {
         self.painted_lines.borrow().clone()
     }
 
     pub(crate) fn visual_row_count_for_test(&self) -> Option<usize> {
         self.display_row_count()
-    }
-
-    pub(crate) fn placeholder_row_count_for_test(&self) -> usize {
-        self.diff_placeholders.total()
     }
 
     pub(crate) fn visual_row_of_raw_for_test(&self, raw: usize) -> Option<usize> {
@@ -147,13 +139,6 @@ impl DocumentTextView {
             self.document_id,
             self.selection.range(),
         )
-    }
-
-    pub(crate) fn content_mask_width_for_test(&self) -> Option<f32> {
-        self.painted_content_mask
-            .borrow()
-            .as_ref()
-            .map(|mask| f32::from(mask.bounds.size.width))
     }
 
     pub(crate) fn git_marks_for_test(&self) -> Vec<(usize, GitMarkKind)> {

@@ -17,8 +17,4 @@
 
 ## 验收与测试
 
-- `explorer_single_click_directory_toggles_and_selects`、`explorer_directory_double_click_does_not_open_terminal` 覆盖点击、双击、多选与菜单打开。
-- `explorer_menu_creates_renames_and_deletes_through_shared_executor`、`explorer_menu_copy_paste_uses_the_shared_service` 覆盖共享执行体与真实落盘。
-- `explorer_git_status_and_ignored_entries_are_rendered` 覆盖状态投影、忽略行始终显示与忽略目录展开；`explorer_filter_index_includes_ignored_entries` 覆盖过滤索引进入忽略目录。
-- `explorer_filter_index_finds_nested_files_and_keeps_ancestors`、`explorer_filter_no_match_uses_typed_empty_state`、`explorer_filter_index_failure_offers_retry` 覆盖过滤索引的深层命中、祖先保留、无匹配与失败重试。
-- `explorer_tree_rows_align_columns_and_render_indent_guides`、`agent_files_tree_rows_share_depth_layout_and_guides`、`inline_create_rows_align_with_target_directory_depth` 覆盖共享树行几何、辅助线与内联新建缩进。
+- 保留合同由 Explorer 动作与策略单元用例及共享文件操作合同覆盖：单击切换目录并单选、双击目录不二次切换；新建、重命名、删除、复制、粘贴只经共享执行体；Git 状态与忽略投影、过滤索引深层命中、祖先保留、无匹配与失败重试；共享树行几何、辅助线与内联新建缩进。

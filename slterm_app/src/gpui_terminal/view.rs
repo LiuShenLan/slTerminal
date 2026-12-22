@@ -817,17 +817,6 @@ impl TerminalView {
             .unwrap_or_default()
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn has_reconnect_separator(&self) -> bool {
-        self.frame.as_ref().is_some_and(|frame| {
-            frame
-                .render()
-                .box_glyphs
-                .iter()
-                .any(|glyph| glyph.ch == '─')
-        })
-    }
-
     pub(crate) const fn used_cwd_fallback(&self) -> bool {
         self.cwd_fallback
     }

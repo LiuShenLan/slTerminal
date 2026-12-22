@@ -189,12 +189,7 @@ pub(super) struct ViewRefreshTicket {
     generation: u64,
 }
 
-impl ViewRefreshTicket {
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) const fn generation(self) -> u64 {
-        self.generation
-    }
-}
+impl ViewRefreshTicket {}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ViewRefreshOutcome {
@@ -315,36 +310,11 @@ impl TaskService {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn view_refresh_generation_for_test(&self, owner: ViewTaskOwner) -> Option<u64> {
-        self.view_refreshes
-            .get(&owner)
-            .map(|state| state.generation)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn current_view_refresh_ticket_for_test(
-        &self,
-        owner: ViewTaskOwner,
-    ) -> Option<ViewRefreshTicket> {
-        self.view_refreshes
-            .get(&owner)
-            .and_then(|state| state.in_flight)
-            .map(|generation| ViewRefreshTicket { owner, generation })
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn project_open_task_count(&self) -> usize {
         self.tasks
             .keys()
             .filter(|id| matches!(id, TaskId::ProjectOpen(_)))
             .count()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn task_identity(&self, id: TaskId) -> Option<usize> {
-        self.tasks
-            .get(&id)
-            .map(|entry| Rc::as_ptr(&entry.cancellation.0) as usize)
     }
 
     /// 可见时至多一个在途复核；其余请求只保留合并位。

@@ -264,37 +264,6 @@ impl super::super::side_view::SideView {
         }
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn explorer_filter_ready_for_test(&self) -> bool {
-        self.explorer
-            .as_ref()
-            .is_some_and(|runtime| runtime.filter_index_matches().is_some())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn explorer_filter_truncated_for_test(&self) -> bool {
-        self.explorer
-            .as_ref()
-            .is_some_and(ExplorerRuntime::filter_index_truncated)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn explorer_inject_filter_index_failure_for_test(
-        &mut self,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = &mut self.explorer else {
-            return;
-        };
-        if !runtime.filter_active() {
-            return;
-        }
-        if let Some(index) = &mut runtime.index {
-            index.state = FilterIndexState::Failed;
-        }
-        cx.notify();
-    }
-
     /// 索引构建失败后的显式重试：重读根并重建同一查询。
     pub(in crate::app_shell::app_root) fn explorer_retry_filter_index(
         &mut self,

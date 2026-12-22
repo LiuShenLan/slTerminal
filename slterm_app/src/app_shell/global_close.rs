@@ -110,17 +110,6 @@ impl GlobalCloseClient {
             })?;
         Ok(response)
     }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn disconnected_for_test() -> Self {
-        let (requests, receiver) = mpsc::sync_channel(GLOBAL_CLOSE_CAPACITY);
-        drop(receiver);
-        let (open_lifecycle, _open_lifecycle_rx) = mpsc::sync_channel(1);
-        Self {
-            requests,
-            _open_lifecycle: open_lifecycle,
-        }
-    }
 }
 
 trait InstanceEndpoint: Send {

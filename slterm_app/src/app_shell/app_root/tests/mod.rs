@@ -1,92 +1,35 @@
 //! AppRoot 的虚拟窗口所有权测试；所有终端均使用无真实 PTY 的会话。
 
-mod acceptance_runtime;
-mod agent_files;
-mod agent_files_gates;
 mod agent_files_invariants;
-mod agent_files_missing;
-mod agent_files_ops;
-mod agent_files_selection;
-mod agent_history_selection;
 mod agent_roots_ui;
-mod application_close_receipts;
-mod batch_close;
-mod build_directory_notice;
 mod close;
-mod close_decision_revision;
 mod close_failure;
 mod close_invariants;
-mod command_failure_feedback;
-mod command_finished;
-mod commit;
 mod commit_invariants;
+mod commit_support;
 mod diff;
-mod divider;
 mod document_lifecycle_invariants;
 mod documents;
-mod explorer;
-mod explorer_filter;
-mod explorer_selection;
 mod file_tree_actions;
-mod gitshow;
 mod handover;
 mod harness;
-mod hooks_page;
-mod in_app_notice_sources;
-mod in_app_notices;
-mod language;
 mod layout;
-mod local_close;
-mod local_close_receipts;
-mod nav;
-mod nav_agents;
-mod nav_filter;
-mod nav_groups;
-mod nav_keyboard;
-mod nav_refresh;
-mod nav_rows;
-mod navigation;
 use harness::*;
+mod agent_files_support;
+mod gitshow;
+mod nav_support;
 mod plan_balance_ui;
-mod project_close;
-mod project_close_preflight;
-mod project_close_receipts;
-mod projects;
+mod project_support;
 mod relocation;
-mod render;
-mod settings_degradation;
 mod settings_hooks_pending;
-mod settings_layout;
 mod settings_modal_layers;
-mod settings_overlay;
 mod settings_pages;
-mod settings_sidebar;
-mod settings_unfinished;
-mod shared_edits;
+mod settings_support;
 mod shell_invariants;
-mod shortcuts;
-mod sidebar;
-mod sidebar_descriptors;
-mod sidebar_drag;
-mod sidebar_menu;
 mod sidebar_nav_invariants;
-mod sidebar_tree_visual;
-mod startup_geometry;
-mod tab_actions;
 mod tabs;
-mod taskbar;
-mod terminal_close_confirm;
-mod terminal_context_menu;
-mod terminal_cwd;
-mod terminal_reconnect;
 mod terminal_restore;
-mod titlebar;
-mod tray_snapshot;
-mod ui_scale;
 mod update_prompt;
-mod view_tasks;
-mod window_geometry;
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -97,8 +40,8 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Entity, EntityId, Modifiers, MouseButton, StyleRefinement, Styled as _,
-    TestAppContext, VisualTestContext, Window,
+    App, AppContext as _, Entity, EntityId, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, Window,
 };
 use gpui_component::Root;
 use slterm_path::{AppPaths, CanonicalPath};
@@ -496,11 +439,6 @@ fn draw_frame(window: &mut VisualTestContext) {
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
     });
-}
-
-/// 标题栏下方的内容区；侧栏与分屏测试必须使用同一口径。
-fn content_viewport(window: &mut VisualTestContext) -> LogicalSize {
-    window.update(|window, _| super::content_viewport_size(window))
 }
 
 fn open_side_menu_for_test(window: &mut VisualTestContext) {

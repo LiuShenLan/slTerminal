@@ -210,14 +210,6 @@ impl GitShowView {
         }
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn text_view_for_test(&self) -> Option<Entity<DocumentTextView>> {
-        match &self.body {
-            GitShowBody::Text(view) => Some(view.clone()),
-            _ => None,
-        }
-    }
-
     pub(crate) fn begin_load(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.generation

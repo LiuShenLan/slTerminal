@@ -3,7 +3,7 @@
 use slterm_settings::json::Value;
 
 use super::open_root_with_windows;
-pub(super) use super::settings_overlay::{focus_workspace, open_settings};
+pub(super) use super::settings_support::{focus_workspace, open_settings};
 use super::*;
 use crate::platform::windows_integration::FakeWindowsIntegration;
 use std::sync::Arc;

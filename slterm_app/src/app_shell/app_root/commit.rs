@@ -642,28 +642,6 @@ impl SideView {
             .unwrap_or_default()
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn commit_show_ignored(&self) -> bool {
-        self.commit
-            .as_ref()
-            .is_some_and(|runtime| runtime.show_ignored)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn commit_group_collapsed(&self, group: CommitGroup) -> bool {
-        self.commit
-            .as_ref()
-            .is_some_and(|runtime| runtime.collapsed[CommitRuntime::group_index(group)])
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn commit_filter(&self) -> &str {
-        self.commit
-            .as_ref()
-            .map(|runtime| runtime.filter.as_str())
-            .unwrap_or_default()
-    }
-
     pub(super) fn commit_generation_for_refresh(&self) -> Option<u64> {
         self.commit.as_ref().map(|runtime| runtime.generation)
     }
@@ -694,31 +672,6 @@ impl SideView {
 
     pub(super) fn commit_scroll_handle(&self) -> Option<&gpui::ScrollHandle> {
         self.commit.as_ref().map(|runtime| &runtime.scroll_handle)
-    }
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn commit_filter_input(
-        &self,
-    ) -> Option<gpui::Entity<gpui_component::input::InputState>> {
-        self.commit
-            .as_ref()
-            .and_then(|runtime| runtime.filter_input.clone())
-    }
-
-    /// 测试接缝：注入失败回执；`clear_rows` 模拟首载无旧数据。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn inject_commit_status_failure_for_test(
-        &mut self,
-        clear_rows: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some((_, root, generation)) = self.commit_refresh_target() else {
-            return;
-        };
-        if clear_rows && let Some(runtime) = &mut self.commit {
-            runtime.rows.clear();
-            runtime.repo_root = None;
-        }
-        self.commit_apply_status(generation, root, Err(CommitStatusError::Failure), cx);
     }
 
     /// 键盘分流：过滤输入持有焦点时导航键归输入框。

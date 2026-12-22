@@ -1525,69 +1525,6 @@ impl AppRoot {
         cx.notify();
     }
 
-    /// 测试观测：该草稿键是否已被 watcher 标记为外部修改。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_external_modified_for_test(&self, key: HooksDraftKey) -> bool {
-        self.hooks_editor.external_modified.contains(&key)
-    }
-
-    /// 测试观测：该面板是否仍持有 Hooks 文档或诊断。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_state_has_panel_entries(&self, panel: slterm_workspace::PanelId) -> bool {
-        self.hooks_editor
-            .documents
-            .keys()
-            .chain(self.hooks_editor.errors.keys())
-            .any(|key| key.panel() == Some(panel))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_editor_loading_for_test(&self, key: HooksDraftKey) -> bool {
-        self.hooks_editor.loading.contains(&key)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_editor_saving_for_test(&self, key: HooksDraftKey) -> bool {
-        self.hooks_editor.saving.contains(&key)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_editor_has_document_for_test(&self, key: HooksDraftKey) -> bool {
-        self.hooks_editor.documents.contains_key(&key)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_editor_has_error_for_test(&self, key: HooksDraftKey) -> bool {
-        self.hooks_editor.errors.contains_key(&key)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_editor_has_external_check_for_test(&self, key: HooksDraftKey) -> bool {
-        self.hooks_editor.external_checks.contains(&key)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_document_path_for_test(&self, key: HooksDraftKey) -> Option<PathBuf> {
-        self.hooks_editor
-            .documents
-            .get(&key)
-            .map(|document| document.path().to_path_buf())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn hooks_project_unavailable_for_test(&self, project: ProjectId) -> bool {
-        self.hooks_editor.unavailable_roots.contains(&project)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn set_hooks_saving_for_test(&mut self, key: HooksDraftKey, saving: bool) {
-        if saving {
-            self.hooks_editor.saving.insert(key);
-        } else {
-            self.hooks_editor.saving.remove(&key);
-        }
-    }
-
     #[cfg(test)]
     #[allow(dead_code)] // 消费点 = gpui 功能测试；非 UI 测试构建不引用注入端口。
     pub(crate) fn replace_hooks_claude_dir_for_test(&mut self, dir: PathBuf) {

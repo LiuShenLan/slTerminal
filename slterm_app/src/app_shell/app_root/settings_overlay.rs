@@ -299,17 +299,7 @@ impl SettingsView {
         self.overlay
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) const fn view_key(&self) -> ViewKey {
-        ViewKey::AppSettingsOverlay
-    }
-
     pub(super) const fn current_page(&self) -> SettingsPageId {
-        self.selected_page
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) const fn selected_page_for_test(&self) -> SettingsPageId {
         self.selected_page
     }
 
@@ -586,67 +576,6 @@ impl SettingsView {
         }
         self.sync_task_inputs(window, cx);
         self.syncing_inputs = false;
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn input_value_for_test(&self, key: &str, cx: &App) -> Option<String> {
-        self.inputs
-            .get(key)
-            .map(|input| input.read(cx).value().to_string())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn field_invalid_for_test(&self, key: &str) -> bool {
-        self.invalid_fields.contains_key(key)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn status_messages_for_test(
-        &self,
-        cx: &App,
-    ) -> Vec<crate::settings_state::SettingsStatusLine> {
-        self.status_messages(cx)
-    }
-
-    /// 测试把真实键盘焦点交给字段输入框；生产路径由鼠标命中或键盘导航送焦。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn focus_input_for_test(
-        &self,
-        key: &str,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(input) = self.inputs.get(key) {
-            let handle = input.read(cx).focus_handle(cx);
-            handle.focus(window, cx);
-        }
-    }
-
-    /// 测试直接以文本走与输入框相同的提交路径。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn commit_text_for_test(
-        &mut self,
-        key: &'static str,
-        text: &str,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.commit_field(key, Value::String(text.to_owned()), cx);
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn input_is_focused_for_test(&self, key: &str, window: &Window, cx: &App) -> bool {
-        self.inputs
-            .get(key)
-            .is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn select_page_for_test(
-        &mut self,
-        page: SettingsPageId,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.select_page(page, cx);
     }
 
     /// 输入框内容是否已经对应当前草稿键与同步代次。

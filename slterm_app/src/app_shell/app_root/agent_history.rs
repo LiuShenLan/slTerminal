@@ -96,14 +96,6 @@ pub(super) struct AgentHistoryEntry {
 }
 
 impl AgentHistoryEntry {
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn project(&self) -> Option<ProjectId> {
-        match &self.group {
-            HistoryEntryGroup::Project { id, .. } => Some(*id),
-            _ => None,
-        }
-    }
-
     pub(super) fn group_label(&self) -> &str {
         self.group.label("")
     }
@@ -187,14 +179,6 @@ impl AgentHistoryRuntime {
         let pixels = (-self.scroll_handle.offset().y.as_f32()).max(0.0);
         crate::app_shell::ui_scale::scroll_to_logical(gpui::px(pixels))
     }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn group_labels_for_test(&self) -> Vec<String> {
-        self.rows
-            .iter()
-            .map(|entry| entry.group_label().to_owned())
-            .collect()
-    }
 }
 
 impl SideView {
@@ -277,18 +261,6 @@ impl SideView {
         runtime.scan_state = HistoryScanState::Ready;
         runtime.truncated = truncated;
         cx.notify();
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_history_set_scan_result(
-        &mut self,
-        rows: Vec<AgentHistoryEntry>,
-        project_order: Vec<ProjectId>,
-        truncated: bool,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.agent_history_set_rows(rows, project_order, cx);
-        self.agent_history_mark_ready(truncated, cx);
     }
 
     /// 手动刷新：取消并替换在途扫描，只保留最新代次。
@@ -1260,54 +1232,10 @@ fn render_history_row(
 
 impl SideView {
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_history_filter_input_for_test(
-        &self,
-    ) -> Option<gpui::Entity<gpui_component::input::InputState>> {
-        self.agent_history
-            .as_ref()
-            .and_then(|runtime| runtime.filter_input.clone())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(super) fn agent_history_selected_for_test(&self) -> Option<PathBuf> {
         self.agent_history
             .as_ref()
             .and_then(|runtime| runtime.selected.clone())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_history_group_labels_for_test(&self) -> Vec<String> {
-        self.agent_history
-            .as_ref()
-            .map(|runtime| runtime.group_labels_for_test())
-            .unwrap_or_default()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_history_scan_state_for_test(&self) -> HistoryScanState {
-        self.agent_history
-            .as_ref()
-            .map(|runtime| runtime.scan_state)
-            .unwrap_or(HistoryScanState::Failed)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_history_rendered_logos_for_test(&self) -> Vec<Option<&'static str>> {
-        RENDERED_HISTORY_LOGOS.with(|logos| logos.borrow().clone())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_history_detail_labels_for_test(&self, language: UiLanguage) -> Vec<String> {
-        self.agent_history
-            .as_ref()
-            .map(|runtime| {
-                runtime
-                    .rows
-                    .iter()
-                    .map(|entry| row_detail(entry, language))
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     /// 关闭检查点前把滚动位置写回持久状态。

@@ -2,7 +2,7 @@
 
 use super::close::flush_when_ready;
 use super::close::open_local_close_root;
-use super::project_close::remove_project;
+use super::project_support::remove_project;
 use super::*;
 use crate::app_shell::app_root::CloseRejectReason;
 use crate::app_shell::app_root::close_failure::{CloseFailureMode, ForceExitPrompt};

@@ -905,13 +905,6 @@ impl AppRoot {
         self.agent_files_save_for_test = Some(save);
     }
 
-    pub(crate) fn set_agent_roots_scan_for_test(
-        &mut self,
-        scan: std::sync::Arc<dyn Fn() -> crate::agent_root_service::AgentRootsScan + Send + Sync>,
-    ) {
-        self.agent_roots_scan_for_test = Some(scan);
-    }
-
     fn rebuild_agent_root_registry_for_test(&mut self) {
         let dirs = self.agent_global_dirs.clone().unwrap_or_default();
         let (registry, unresolved, missing_roots) =

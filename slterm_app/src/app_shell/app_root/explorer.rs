@@ -1036,13 +1036,6 @@ impl SideView {
         );
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_status_failed(&self) -> bool {
-        self.explorer
-            .as_ref()
-            .is_some_and(|runtime| runtime.status_error)
-    }
-
     /// 标记状态需要后台刷新；由 1 Hz 节拍或 watcher 事件消费。
     pub(super) fn explorer_mark_status_stale(&mut self) {
         if let Some(runtime) = &mut self.explorer {
@@ -1093,91 +1086,6 @@ impl SideView {
             .map(|(path, label, ignored)| (path, (label, ignored)))
             .collect();
         cx.notify();
-    }
-
-    /// 测试注入目录读取在途；渲染据此显示加载占位。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_set_reading_for_test(&mut self, reading: bool) {
-        if let Some(runtime) = &mut self.explorer {
-            runtime.reading = reading;
-        }
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_repo_root(&self) -> Option<&CanonicalPath> {
-        self.explorer
-            .as_ref()
-            .and_then(|runtime| runtime.repo_root.as_ref())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_tree_root(&self) -> Option<&CanonicalPath> {
-        self.explorer
-            .as_ref()
-            .map(|runtime| runtime.tree.root_path())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_visible_paths(&self) -> Vec<CanonicalPath> {
-        self.explorer
-            .as_ref()
-            .map(|runtime| {
-                runtime
-                    .tree
-                    .visible_rows()
-                    .into_iter()
-                    .map(|row| row.path)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_status_entries(&self) -> usize {
-        self.explorer
-            .as_ref()
-            .map(|runtime| runtime.status_entries)
-            .unwrap_or_default()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_is_expanded(&self, path: &CanonicalPath) -> bool {
-        self.explorer
-            .as_ref()
-            .is_some_and(|runtime| runtime.tree.is_expanded(path))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_selected(&self) -> Option<&CanonicalPath> {
-        self.explorer
-            .as_ref()
-            .and_then(|runtime| runtime.tree.selected())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_status_error_for_test(&self) -> bool {
-        self.explorer
-            .as_ref()
-            .is_some_and(|runtime| runtime.status_error)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_notice_for_test(&self) -> Option<Message> {
-        self.explorer.as_ref().and_then(|runtime| runtime.notice)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_status_char_for_test(&self, path: &CanonicalPath) -> Option<char> {
-        self.explorer
-            .as_ref()
-            .and_then(|runtime| runtime.status.get(path).map(|(label, _)| *label))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn explorer_is_ignored_for_test(&self, path: &CanonicalPath) -> bool {
-        self.explorer
-            .as_ref()
-            .is_some_and(|runtime| path_is_ignored(&runtime.status, path))
     }
 
     pub(super) fn explorer_multi_selection(&self) -> Option<&BTreeSet<CanonicalPath>> {

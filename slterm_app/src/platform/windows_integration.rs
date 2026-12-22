@@ -577,15 +577,6 @@ impl FakeWindowsIntegration {
         self.lock().tray_enabled
     }
 
-    /// 当前实际启动项状态（GPUI 测试不经 trait 导入即可断言）。
-    #[cfg(feature = "gpui-test-support")]
-    pub(crate) fn current_login_start_state(&self) -> LoginStartState {
-        self.lock()
-            .login_start
-            .clone()
-            .unwrap_or(LoginStartState::Disabled)
-    }
-
     fn lock(&self) -> std::sync::MutexGuard<'_, FakeState> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
     }

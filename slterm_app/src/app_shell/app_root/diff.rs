@@ -841,13 +841,6 @@ impl DiffView {
             .expect("Diff 固定绑定与展示参数必须随面板存活")
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn right_view(&self) -> &Entity<DocumentTextView> {
-        self.right
-            .as_ref()
-            .expect("right_view 只用于可编辑工作区侧测试")
-    }
-
     /// 外部变化同步工作区侧实体；Diff 复合视图不复制正文。
     pub(super) fn external_right_views(
         &self,
@@ -872,21 +865,6 @@ impl DiffView {
 
     pub(super) fn right_is_paged(&self) -> bool {
         self.right_paged.is_some()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn head_view_for_test(&self) -> Entity<GitShowView> {
-        self.left.clone()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn view_lease_generation_for_test(&self) -> u64 {
-        self.view_lease.generation_for_test()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn change_state_for_test(&self) -> (usize, Option<usize>) {
-        (self.change_locations().len(), self.active_change)
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -924,23 +902,12 @@ impl DiffView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn shared_identity_for_test(&self) -> DocumentId {
-        super::documents::view_document_id(self.view_lease.key())
-            .expect("Diff 视图键必须携带 DocumentId")
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn shared_text_for_test(&self, cx: &App) -> String {
         self.right
             .as_ref()
             .expect("shared_text_for_test 只用于可编辑工作区侧测试")
             .read(cx)
             .input_text_for_test()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn head_bytes_option_for_test(&self) -> Option<std::sync::Arc<[u8]>> {
-        self.head.as_ref().map(|head| head.bytes.clone())
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -1198,36 +1165,6 @@ impl DiffView {
         } else if self.diff_error || side_unavailable {
             self.schedule_diff_now(cx);
         }
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn inline_row_count_for_test(&self) -> usize {
-        self.inline_rows().len()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn scroll_right_for_test(&mut self, line: usize, cx: &mut Context<'_, Self>) {
-        let Some(right) = &self.right else {
-            return;
-        };
-        right.update(cx, |view, cx| view.scroll_to_line_for_test(line, cx));
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn worktree_scroll_line_for_test(&self, cx: &App) -> Option<usize> {
-        self.right
-            .as_ref()
-            .map(|right| right.read(cx).scroll_state_for_test().0)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn head_scroll_line_for_test(&self, cx: &App) -> usize {
-        self.left.read(cx).transients_for_test(cx).0
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn head_loaded_for_test(&self) -> bool {
-        self.head.is_some()
     }
 }
 

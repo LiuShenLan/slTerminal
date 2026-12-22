@@ -7,8 +7,6 @@
 use crate::app_shell::ui_scale as ui;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[cfg(all(test, feature = "gpui-test-support"))]
-use gpui::Focusable as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
@@ -1093,28 +1091,6 @@ fn render_pending_handler(
 impl SettingsView {
     fn hooks_form_key(&self) -> Option<HooksDraftKey> {
         self.hooks_key()
-    }
-
-    /// 测试把真实键盘焦点交给指定表单输入；生产路径由鼠标命中或键盘导航送焦。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn focus_form_input_for_test(
-        &self,
-        selector: &str,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
-        let input = self
-            .hooks_form_ref()
-            .inputs
-            .iter()
-            .find(|(key, _)| key.selector() == selector)
-            .map(|(_, input)| input.clone());
-        let Some(input) = input else {
-            return false;
-        };
-        let handle = input.read(cx).focus_handle(cx);
-        handle.focus(window, cx);
-        true
     }
 
     /// 表单输入写回同一草稿；非法值只留行内诊断，不写模型。

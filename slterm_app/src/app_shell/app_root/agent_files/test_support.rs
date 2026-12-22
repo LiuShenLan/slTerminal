@@ -1,6 +1,5 @@
 //! AgentFiles 测试访问器；仅在 gpui-test-support 测试构建启用。
 
-use gpui::ScrollHandle;
 use slterm_path::CanonicalPath;
 use slterm_settings::AgentRootId;
 use slterm_sidebar::DirectoryStatus;
@@ -10,48 +9,6 @@ use super::super::side_view::SideView;
 use super::InputState;
 
 impl SideView {
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_root_status_for_test(
-        &self,
-        root_id: AgentRootId,
-    ) -> Option<DirectoryStatus> {
-        self.agent_files
-            .as_ref()?
-            .roots
-            .iter()
-            .find(|root| root.root_id == root_id)
-            .map(|root| root.tree.directory_status(&root.path))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_visible_roots_for_test(&self) -> Vec<String> {
-        self.agent_files
-            .as_ref()
-            .map(|runtime| runtime.visible_root_names())
-            .unwrap_or_default()
-    }
-
-    /// 根层可见条目名；与渲染共用同一可见性投影。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_visible_entries_for_test(
-        &self,
-        root_id: AgentRootId,
-    ) -> Vec<String> {
-        let Some(runtime) = self.agent_files.as_ref() else {
-            return Vec::new();
-        };
-        let Some(root) = runtime.root_for_id(root_id) else {
-            return Vec::new();
-        };
-        root.tree
-            .visible_rows()
-            .into_iter()
-            .filter(|row| row.path.as_path().parent() == Some(root.path.as_path()))
-            .filter(|row| root.visibility.allows_entry(&row.name))
-            .map(|row| row.name)
-            .collect()
-    }
-
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(in crate::app_shell::app_root) fn agent_files_menu_input_for_test(
         &self,
@@ -68,40 +25,6 @@ impl SideView {
         &self,
     ) -> Option<crate::i18n::Message> {
         self.agent_files.as_ref()?.notice
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_missing_names_for_test(&self) -> Vec<String> {
-        self.agent_files
-            .as_ref()
-            .map(|runtime| {
-                runtime
-                    .missing_roots()
-                    .map(|root| root.display_name.clone())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_missing_expanded_for_test(&self) -> bool {
-        self.agent_files
-            .as_ref()
-            .is_some_and(|runtime| runtime.missing_expanded)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_scan_failed_for_test(&self) -> bool {
-        self.agent_files
-            .as_ref()
-            .is_some_and(|runtime| runtime.scan_failed())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_roots_error_for_test(&self) -> bool {
-        self.agent_files
-            .as_ref()
-            .is_some_and(|runtime| runtime.roots_error().is_some())
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -138,28 +61,6 @@ impl SideView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_row_visible_for_test(
-        &self,
-        name: &str,
-    ) -> bool {
-        self.agent_files.as_ref().is_some_and(|runtime| {
-            runtime
-                .roots
-                .iter()
-                .any(|root| root.tree.visible_rows().iter().any(|row| row.name == name))
-        })
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_scroll_handle_for_test(
-        &self,
-    ) -> Option<ScrollHandle> {
-        self.agent_files
-            .as_ref()
-            .map(|runtime| runtime.scroll_handle.clone())
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(in crate::app_shell::app_root) fn agent_files_multi_selection_is_empty_for_test(
         &self,
     ) -> bool {
@@ -184,16 +85,6 @@ impl SideView {
             .as_ref()
             .map(|runtime| runtime.roots.iter().map(|root| root.root_id).collect())
             .unwrap_or_default()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn agent_files_set_multi_selection_for_test(
-        &mut self,
-        path: CanonicalPath,
-    ) {
-        if let Some(runtime) = &mut self.agent_files {
-            runtime.multi_selection.insert(path);
-        }
     }
 
     pub(in crate::app_shell::app_root) fn agent_files_visible_paths_for_test(
