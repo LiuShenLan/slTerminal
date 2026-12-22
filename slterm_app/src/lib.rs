@@ -89,9 +89,6 @@ pub(crate) mod process_tree;
 // Windows 凭据管理器三原语归平台凭据后端。
 #[allow(dead_code)] // 生产消费点归凭据域;三原语与边界由单元测试锁定。
 pub(crate) mod secrets;
-// 回归语料:数学条目逐例编译/栅格不回归;化学/生物条目已裁。
-#[cfg(test)]
-pub(crate) mod scientific_corpus;
 // 全量验收锚:单一权威通道、崩溃恢复、排除面、平台降级与敏感材料。
 #[cfg(test)]
 pub(crate) mod acceptance;

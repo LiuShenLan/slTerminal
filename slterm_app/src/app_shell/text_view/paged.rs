@@ -286,16 +286,6 @@ impl PagedTextView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn painted_lines_for_test(&self) -> Vec<(usize, Option<String>)> {
-        self.painted_lines.borrow().clone()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn painted_selection_quads_for_test(&self) -> usize {
-        *self.painted_selection_quads.borrow()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn scroll_state_for_test(&self) -> (usize, usize, Range<usize>, bool) {
         (
             self.scroll_line,
@@ -303,11 +293,6 @@ impl PagedTextView {
             self.selection.range(),
             self.pending_motion.is_some(),
         )
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn view_state_dirty_for_test(&self) -> bool {
-        self.view_state_dirty
     }
 
     pub(crate) fn close(&mut self) {
