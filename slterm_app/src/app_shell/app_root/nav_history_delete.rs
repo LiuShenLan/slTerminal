@@ -4,14 +4,9 @@
 
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, MouseButton, ParentElement as _,
-    Styled as _, Window, div,
-};
-use gpui_component::ActiveTheme as _;
+use gpui::{AnyElement, Context, FocusHandle, Window};
 use slterm_workspace::SideViewId;
 
-use crate::app_shell::ui_scale as ui;
 use crate::i18n::Message;
 
 use super::AppRoot;
@@ -64,10 +59,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let Some(confirm) = self.nav_history_delete_confirm.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&confirm.registration, window, cx)?;
+        let confirm = self.nav_history_delete_confirm.take();
+        self.close_modal_state(confirm, |confirm| &confirm.registration, window, cx)?;
         Ok(())
     }
 
@@ -157,79 +150,22 @@ impl AppRoot {
             Message::NavHistoryDeleteConfirmDetail,
             &[("title", &confirm.title)],
         );
-        let dialog = div()
-            .debug_selector(|| "nav-history-delete-confirm".to_owned())
-            .track_focus(&confirm.focus_handle)
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.cancel_nav_history_delete_confirm(window, cx)
-                {
-                    log::warn!("导航历史删除确认取消失败: {error:?}");
-                }
-            }))
-            .w(ui::px(440.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .text_sm()
-                    .child(language.text(Message::NavHistoryDeleteConfirmTitle)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(detail),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("nav-history-delete-cancel")
-                            .debug_selector(|| "nav-history-delete-cancel".to_owned())
-                            .cursor_pointer()
-                            .px_2()
-                            .child(language.text(Message::EditorCancel))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|root, _, window, cx| {
-                                    if let Err(error) =
-                                        root.cancel_nav_history_delete_confirm(window, cx)
-                                    {
-                                        log::warn!("导航历史删除确认取消失败: {error:?}");
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("nav-history-delete-accept")
-                            .debug_selector(|| "nav-history-delete-accept".to_owned())
-                            .cursor_pointer()
-                            .px_2()
-                            .child(language.text(Message::NavHistoryDeleteConfirmAccept))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|root, _, window, cx| {
-                                    if let Err(error) =
-                                        root.accept_nav_history_delete_confirm(window, cx)
-                                    {
-                                        log::warn!("导航历史删除确认失败: {error:?}");
-                                    }
-                                }),
-                            ),
-                    ),
-            );
-        Some(super::render::modal_backdrop_top(cx, 120.0, dialog))
+        Some(super::nav_actions::render_modal_dialog(
+            cx,
+            super::nav_actions::ModalDialog {
+                selector: "nav-history-delete-confirm",
+                width: 440.0,
+                focus_handle: &confirm.focus_handle,
+                label: "导航历史删除确认",
+                cancel_id: "nav-history-delete-cancel",
+                accept_id: "nav-history-delete-accept",
+                title: Message::NavHistoryDeleteConfirmTitle,
+                detail: Some(detail),
+                accept: Message::NavHistoryDeleteConfirmAccept,
+                extra: Vec::new(),
+            },
+            AppRoot::cancel_nav_history_delete_confirm,
+            AppRoot::accept_nav_history_delete_confirm,
+        ))
     }
 }

@@ -1,6 +1,6 @@
 //! 侧栏导航与历史恢复不变量：回退提示、越界拒绝、重复请求、焦点与删除收敛。
 
-use super::harness::{open_agent_history, open_root_with_windows};
+use super::harness::{open_agent_history, open_root_with_windows, project_root};
 use super::*;
 use crate::platform::windows_integration::FakeWindowsIntegration;
 use std::sync::Arc;
@@ -21,27 +21,43 @@ fn write_claude_session(home: &std::path::Path, name: &str, title: &str, cwd: &s
     .unwrap();
 }
 
+fn wait_until(
+    window: &mut VisualTestContext,
+    cx: &TestAppContext,
+    label: &str,
+    mut ready: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        park_both(window, cx);
+        draw_frame(window);
+        if ready(window) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{label}");
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+}
+
 fn wait_history_row(
     root: &Entity<AppRoot>,
     window: &mut VisualTestContext,
     cx: &TestAppContext,
     title: &str,
 ) -> usize {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        park_both(window, cx);
-        draw_frame(window);
-        if let Some(index) = root.read_with(cx, |root, _| {
-            root.agent_history.iter().position(|row| row.title == title)
-        }) {
-            return index;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "历史扫描必须发现会话: {title}"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    let mut found: Option<usize> = None;
+    wait_until(
+        window,
+        cx,
+        &format!("历史扫描必须发现会话: {title}"),
+        |_| {
+            found = root.read_with(cx, |root, _| {
+                root.agent_history.iter().position(|row| row.title == title)
+            });
+            found.is_some()
+        },
+    );
+    found.unwrap()
 }
 
 fn wait_terminals(
@@ -50,19 +66,9 @@ fn wait_terminals(
     cx: &TestAppContext,
     expected: usize,
 ) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        park_both(window, cx);
-        draw_frame(window);
-        if root.read_with(cx, |root, _| root.snapshot().terminals().count()) >= expected {
-            return;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "历史恢复必须完成终端创建"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    wait_until(window, cx, "历史恢复必须完成终端创建", |_| {
+        root.read_with(cx, |root, _| root.snapshot().terminals().count()) >= expected
+    });
 }
 
 fn restore_row_by_enter(window: &mut VisualTestContext, index: usize) {
@@ -83,6 +89,35 @@ fn poll_notices(root: &Entity<AppRoot>, window: &mut VisualTestContext, cx: &Tes
     }
 }
 
+fn open_history_root(
+    cx: &mut TestAppContext,
+    home: std::path::PathBuf,
+    project: &str,
+    dir: impl AsRef<std::path::Path>,
+) -> (Entity<AppRoot>, VisualTestContext, CanonicalPath) {
+    let windows = Arc::new(FakeWindowsIntegration::default());
+    let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
+    root.update(cx, |root, _| root.set_session_home_for_test(home));
+    add_project(&root, &mut window, project, dir);
+    let root_path = project_root(&root, cx, project_id(project));
+    (root, window, root_path)
+}
+
+fn assert_restored_terminal_cwd(
+    root: &Entity<AppRoot>,
+    cx: &TestAppContext,
+    root_path: &CanonicalPath,
+) {
+    root.read_with(cx, |root, _| {
+        let terminal = root
+            .snapshot()
+            .terminals()
+            .find(|terminal| terminal.project_id() == project_id(PROJECT_A))
+            .expect("回退必须创建终端");
+        assert_eq!(terminal.cwd(), root_path, "cwd 失效必须回退真实项目根");
+    });
+}
+
 /// cwd 失效时回退项目根并明确提示，不得伪装成功或重定位文案。
 #[gpui::test]
 fn history_restore_missing_cwd_falls_back_to_project_root_with_warning(cx: &mut TestAppContext) {
@@ -91,32 +126,14 @@ fn history_restore_missing_cwd_falls_back_to_project_root_with_warning(cx: &mut 
     let gone_cwd = project_dir.join("deleted-cwd");
     let home = temp.path().join("home");
     write_claude_session(&home, "missing-cwd.jsonl", "回退会话", &gone_cwd);
-    let windows = Arc::new(FakeWindowsIntegration::default());
-    let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    root.update(cx, |root, _| root.set_session_home_for_test(home));
-    add_project(&root, &mut window, PROJECT_A, &project_dir);
-    let project_root = root.read_with(cx, |root, _| {
-        root.snapshot()
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .root()
-            .clone()
-    });
+    let (root, mut window, project_root) = open_history_root(cx, home, PROJECT_A, &project_dir);
     let _view = open_agent_history(&root, &mut window, cx);
     let index = wait_history_row(&root, &mut window, cx, "回退会话");
     restore_row_by_enter(&mut window, index);
     wait_terminals(&root, &mut window, cx, 1);
     poll_notices(&root, &mut window, cx);
 
-    root.read_with(cx, |root, _| {
-        let terminal = root
-            .snapshot()
-            .terminals()
-            .find(|terminal| terminal.project_id() == project_id(PROJECT_A))
-            .expect("回退必须创建终端");
-        assert_eq!(terminal.cwd(), &project_root, "cwd 失效必须回退真实项目根");
-    });
+    assert_restored_terminal_cwd(&root, cx, &project_root);
     assert!(
         has_notice(&root, cx, crate::i18n::Message::NotifyTerminalCwdFallback),
         "回退项目根必须明确提示"
@@ -160,18 +177,7 @@ fn history_restore_rejects_junction_escape_from_project_root(cx: &mut TestAppCon
     create_junction(&link, &outside);
     let home = temp.path().join("home");
     write_claude_session(&home, "junction.jsonl", "越界会话", &link);
-    let windows = Arc::new(FakeWindowsIntegration::default());
-    let (root, mut window) = open_root_with_windows(cx, AppRootPersistence::empty(None), windows);
-    root.update(cx, |root, _| root.set_session_home_for_test(home));
-    add_project(&root, &mut window, PROJECT_A, &project_dir);
-    let project_root = root.read_with(cx, |root, _| {
-        root.snapshot()
-            .registry()
-            .project(project_id(PROJECT_A))
-            .unwrap()
-            .root()
-            .clone()
-    });
+    let (root, mut window, project_root) = open_history_root(cx, home, PROJECT_A, &project_dir);
     let _view = open_agent_history(&root, &mut window, cx);
     let index = wait_history_row(&root, &mut window, cx, "越界会话");
     restore_row_by_enter(&mut window, index);
@@ -230,28 +236,23 @@ fn history_restore_duplicate_reports_busy_and_stale_receipt_is_rejected(cx: &mut
         root.relocate_project_from_request(project_id(PROJECT_B), new_root.clone(), false, cx)
             .unwrap();
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        poll_notices(&root, &mut window, cx);
-        let busy = has_notice(
-            &root,
-            cx,
-            crate::i18n::Message::NotifyAgentHistoryRestoreBusy,
-        );
-        let stale = has_notice(
-            &root,
-            cx,
-            crate::i18n::Message::NotifyAgentHistoryRestoreStale,
-        );
-        if busy && stale {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "重复请求必须提示忙碌，根改绑后的旧回执必须按陈旧拒绝"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
+    wait_until(
+        &mut window,
+        cx,
+        "重复请求必须提示忙碌，根改绑后的旧回执必须按陈旧拒绝",
+        |window| {
+            poll_notices(&root, window, cx);
+            has_notice(
+                &root,
+                cx,
+                crate::i18n::Message::NotifyAgentHistoryRestoreBusy,
+            ) && has_notice(
+                &root,
+                cx,
+                crate::i18n::Message::NotifyAgentHistoryRestoreStale,
+            )
+        },
+    );
     assert_eq!(
         root.read_with(cx, |root, _| root.snapshot().terminals().count()),
         0,

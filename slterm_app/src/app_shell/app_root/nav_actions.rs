@@ -1,19 +1,144 @@
 //! 导航项目菜单动作、重命名焦点生命周期、移除确认面与历史恢复辅助。
 
-use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, Context, Focusable as _, InteractiveElement as _, MouseButton, ParentElement as _,
-    Styled as _, Window, div,
+    AnyElement, Context, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement as _,
+    MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_path::CanonicalPath;
-use slterm_workspace::ProjectId;
+use slterm_workspace::{ProjectId, SideViewId};
 
 use super::AppRoot;
 use super::nav::NavProjectMenuAction;
 use super::navigation;
 use super::task_service::TaskId;
 use crate::i18n::Message;
+
+/// 确认对话框规格：标题、说明与两个动作共用同一焦点模态外壳。
+pub(super) struct ModalDialog<'a> {
+    pub(super) selector: &'static str,
+    pub(super) width: f32,
+    pub(super) focus_handle: &'a FocusHandle,
+    pub(super) label: &'static str,
+    pub(super) cancel_id: &'static str,
+    pub(super) accept_id: &'static str,
+    pub(super) title: Message,
+    pub(super) detail: Option<String>,
+    pub(super) accept: Message,
+    pub(super) extra: Vec<AnyElement>,
+}
+
+/// 统一模态确认面：Escape 等同取消，动作失败只记脱敏诊断。
+pub(super) fn render_modal_dialog(
+    cx: &Context<'_, AppRoot>,
+    dialog: ModalDialog<'_>,
+    cancel: impl Fn(
+        &mut AppRoot,
+        &mut Window,
+        &mut Context<'_, AppRoot>,
+    ) -> Result<(), super::commands::AppRootError>
+    + Clone
+    + 'static,
+    confirm: impl Fn(
+        &mut AppRoot,
+        &mut Window,
+        &mut Context<'_, AppRoot>,
+    ) -> Result<(), super::commands::AppRootError>
+    + 'static,
+) -> AnyElement {
+    let ModalDialog {
+        selector,
+        width,
+        focus_handle,
+        label,
+        cancel_id,
+        accept_id,
+        title,
+        detail,
+        accept,
+        extra,
+    } = dialog;
+    let language = cx.global::<crate::app_shell::config::Settings>().language;
+    let mut children = vec![
+        div()
+            .text_sm()
+            .child(language.text(title))
+            .into_any_element(),
+    ];
+    if let Some(detail) = detail {
+        children.push(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(detail)
+                .into_any_element(),
+        );
+    }
+    children.extend(extra);
+    let escape_cancel = cancel.clone();
+    let dialog = div()
+        .debug_selector(move || selector.to_owned())
+        .track_focus(focus_handle)
+        .on_key_down(
+            cx.listener(move |root, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && let Err(error) = escape_cancel(root, window, cx)
+                {
+                    log::warn!("{label}取消失败: {error:?}");
+                }
+            }),
+        )
+        .w(crate::app_shell::ui_scale::px(width))
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .bg(cx.theme().background)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_color(cx.theme().foreground)
+        .children(children)
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .child(
+                    div()
+                        .id(cancel_id)
+                        .debug_selector(move || cancel_id.to_owned())
+                        .cursor_pointer()
+                        .px_2()
+                        .child(language.text(Message::EditorCancel))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |root, _, window, cx| {
+                                if let Err(error) = cancel(root, window, cx) {
+                                    log::warn!("{label}取消失败: {error:?}");
+                                }
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(accept_id)
+                        .debug_selector(move || accept_id.to_owned())
+                        .cursor_pointer()
+                        .px_2()
+                        .child(language.text(accept))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |root, _, window, cx| {
+                                if let Err(error) = confirm(root, window, cx) {
+                                    log::warn!("{label}失败: {error:?}");
+                                }
+                            }),
+                        ),
+                ),
+        );
+    super::render::modal_backdrop_top(cx, 120.0, dialog)
+}
 
 impl AppRoot {
     pub(super) fn run_nav_project_menu_action(
@@ -85,6 +210,17 @@ impl AppRoot {
         }
     }
 
+    fn nav_side_view(&self) -> Option<gpui::Entity<super::side_view::SideView>> {
+        self.side_views.instance(SideViewId::Nav).cloned()
+    }
+
+    fn reset_nav_rename_draft(&mut self, cx: &mut Context<'_, Self>) {
+        self.cleanup_nav_rename_focus(cx);
+        if let Some(view) = self.nav_side_view() {
+            view.update(cx, |view, cx| view.nav_cancel_rename(cx));
+        }
+    }
+
     pub(super) fn begin_nav_rename(
         &mut self,
         project_id: ProjectId,
@@ -93,25 +229,14 @@ impl AppRoot {
     ) -> Result<(), super::commands::AppRootError> {
         // 不得覆盖未注销的旧焦点注册：先清理旧草稿与焦点节点。
         if self.nav_rename_focus.is_some() {
-            self.cleanup_nav_rename_focus(cx);
-            if let Some(view) = self
-                .side_views
-                .instance(slterm_workspace::SideViewId::Nav)
-                .cloned()
-            {
-                view.update(cx, |view, cx| view.nav_cancel_rename(cx));
-            }
+            self.reset_nav_rename_draft(cx);
         }
         #[allow(unreachable_code)]
         let Some(project) = self.snapshot.registry().project(project_id) else {
             return Err(super::commands::AppRootError::MissingPanel);
         };
         let name = project.display_name().to_owned();
-        let Some(view) = self
-            .side_views
-            .instance(slterm_workspace::SideViewId::Nav)
-            .cloned()
-        else {
+        let Some(view) = self.nav_side_view() else {
             return Err(super::commands::AppRootError::MissingPanel);
         };
         view.update(cx, |view, cx| {
@@ -134,28 +259,14 @@ impl AppRoot {
         let token = registration.token();
         self.nav_rename_focus = Some(registration);
         if let Err(error) = self.focus_manager.request_focus(token, window, cx) {
-            self.cleanup_nav_rename_focus(cx);
-            if let Some(view) = self
-                .side_views
-                .instance(slterm_workspace::SideViewId::Nav)
-                .cloned()
-            {
-                view.update(cx, |view, cx| view.nav_cancel_rename(cx));
-            }
+            self.reset_nav_rename_draft(cx);
             return Err(error.into());
         }
         Ok(())
     }
 
     pub(super) fn finish_nav_rename(&mut self, cx: &mut Context<'_, Self>) {
-        self.cleanup_nav_rename_focus(cx);
-        if let Some(view) = self
-            .side_views
-            .instance(slterm_workspace::SideViewId::Nav)
-            .cloned()
-        {
-            view.update(cx, |view, cx| view.nav_cancel_rename(cx));
-        }
+        self.reset_nav_rename_draft(cx);
     }
 
     pub(super) fn cleanup_nav_rename_focus(&mut self, cx: &mut Context<'_, Self>) {
@@ -229,10 +340,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
-        let Some(confirm) = self.nav_remove_confirm.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&confirm.registration, window, cx)?;
+        let confirm = self.nav_remove_confirm.take();
+        self.close_modal_state(confirm, |confirm| &confirm.registration, window, cx)?;
         Ok(())
     }
 
@@ -265,76 +374,23 @@ impl AppRoot {
                 ("count", &count.to_string()),
             ],
         );
-        let dialog = div()
-            .debug_selector(|| "nav-remove-confirm".to_owned())
-            .track_focus(&confirm.focus_handle)
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.cancel_nav_remove_confirm(window, cx)
-                {
-                    log::warn!("项目移除确认取消失败: {error:?}");
-                }
-            }))
-            .w(ui::px(420.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .text_sm()
-                    .child(language.text(Message::NavRemoveConfirmTitle)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(detail),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("nav-remove-cancel")
-                            .debug_selector(|| "nav-remove-cancel".to_owned())
-                            .cursor_pointer()
-                            .px_2()
-                            .child(language.text(Message::EditorCancel))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|root, _, window, cx| {
-                                    if let Err(error) = root.cancel_nav_remove_confirm(window, cx) {
-                                        log::warn!("项目移除确认取消失败: {error:?}");
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("nav-remove-accept")
-                            .debug_selector(|| "nav-remove-accept".to_owned())
-                            .cursor_pointer()
-                            .px_2()
-                            .child(language.text(Message::NavRemoveConfirmAccept))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|root, _, window, cx| {
-                                    if let Err(error) = root.accept_nav_remove_confirm(window, cx) {
-                                        log::warn!("项目移除确认失败: {error:?}");
-                                    }
-                                }),
-                            ),
-                    ),
-            );
-        Some(super::render::modal_backdrop_top(cx, 120.0, dialog))
+        Some(render_modal_dialog(
+            cx,
+            ModalDialog {
+                selector: "nav-remove-confirm",
+                width: 420.0,
+                focus_handle: &confirm.focus_handle,
+                label: "项目移除确认",
+                cancel_id: "nav-remove-cancel",
+                accept_id: "nav-remove-accept",
+                title: Message::NavRemoveConfirmTitle,
+                detail: Some(detail),
+                accept: Message::NavRemoveConfirmAccept,
+                extra: Vec::new(),
+            },
+            AppRoot::cancel_nav_remove_confirm,
+            AppRoot::accept_nav_remove_confirm,
+        ))
     }
 }
 

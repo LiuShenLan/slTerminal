@@ -7,9 +7,10 @@ use gpui::{
     Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
-use slterm_workspace::{ProjectId, ProjectRootStatus, TerminalId};
+use slterm_workspace::{ProjectId, TerminalId};
 
 use super::nav::NavProjectRow;
+use super::nav_header::nav_row_matches;
 use super::side_view::SideView;
 use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
@@ -22,15 +23,6 @@ pub(super) struct NavAgentRow {
     pub(super) kind: Option<crate::ai_agents::AgentKind>,
 }
 
-pub(super) struct NavProjectSync {
-    pub(super) id: ProjectId,
-    pub(super) display_name: String,
-    pub(super) active: bool,
-    pub(super) root_status: ProjectRootStatus,
-    pub(super) root_display: String,
-    pub(super) agents: Vec<NavAgentRow>,
-}
-
 /// 过滤后的项目与可见 agent 序号：项目名命中显示全部子行，否则只保留命中子行。
 ///
 /// agent 子行同时匹配标题、英文状态词与当前语言的状态标签。
@@ -41,14 +33,14 @@ pub(super) fn visible_projects(
 ) -> Vec<(usize, Vec<usize>)> {
     let mut rows = Vec::new();
     for (project_index, project) in projects.iter().enumerate() {
-        let project_matches = super::nav_header::nav_row_matches(&project.display_name, query);
+        let project_matches = nav_row_matches(&project.display_name, query);
         let matching_agents: Vec<usize> = project
             .agents
             .iter()
             .enumerate()
             .filter(|(_, agent)| {
                 query.is_empty()
-                    || super::nav_header::nav_row_matches(&agent.title, query)
+                    || nav_row_matches(&agent.title, query)
                     || agent.kind.is_some_and(|kind| kind_matches(kind, query))
                     || status_matches(agent.status, query, language)
             })
@@ -69,12 +61,12 @@ pub(super) fn visible_projects(
 
 /// CLI 身份过滤：显示名、slug 与别名等价。
 fn kind_matches(kind: crate::ai_agents::AgentKind, query: &str) -> bool {
-    super::nav_header::nav_row_matches(kind.display_name(), query)
-        || super::nav_header::nav_row_matches(kind.slug(), query)
+    nav_row_matches(kind.display_name(), query)
+        || nav_row_matches(kind.slug(), query)
         || kind
             .aliases()
             .iter()
-            .any(|alias| super::nav_header::nav_row_matches(alias, query))
+            .any(|alias| nav_row_matches(alias, query))
 }
 
 /// 状态词过滤：英文 slug 与当前语言的状态标签等价。
@@ -91,10 +83,29 @@ fn status_matches(
         AgentStatus::Idle => "idle",
         AgentStatus::Unknown => "unknown",
     };
-    super::nav_header::nav_row_matches(slug, query)
-        || status_message(status).is_some_and(|message| {
-            super::nav_header::nav_row_matches(language.text(message), query)
-        })
+    nav_row_matches(slug, query)
+        || status_message(status)
+            .is_some_and(|message| nav_row_matches(language.text(message), query))
+}
+
+/// 导航与页签共用的 agent 状态徽标：形状与颜色双重区分。
+pub(super) fn agent_status_badge(
+    status: crate::ai_agents::AgentStatus,
+    theme: &gpui_component::Theme,
+) -> Option<gpui::Div> {
+    use crate::ai_agents::AgentStatus;
+    let dot = || div().w(ui::px(6.0)).h(ui::px(6.0));
+    match status {
+        AgentStatus::Working => Some(dot().rounded_full().bg(theme.accent)),
+        AgentStatus::Blocked => Some(dot().rounded_sm().bg(theme.danger)),
+        AgentStatus::Done => Some(
+            dot()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.foreground),
+        ),
+        AgentStatus::Idle | AgentStatus::Unknown => None,
+    }
 }
 
 fn status_badge(
@@ -103,40 +114,12 @@ fn status_badge(
     agent_index: usize,
     cx: &gpui::Context<'_, SideView>,
 ) -> Option<AnyElement> {
-    match status {
-        crate::ai_agents::AgentStatus::Working => Some(
-            div()
-                .w(ui::px(6.0))
-                .h(ui::px(6.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .bg(cx.theme().accent)
-                .debug_selector(move || format!("nav-agent-status-{project_index}-{agent_index}"))
-                .into_any_element(),
-        ),
-        crate::ai_agents::AgentStatus::Blocked => Some(
-            div()
-                .w(ui::px(6.0))
-                .h(ui::px(6.0))
-                .flex_shrink_0()
-                .rounded_sm()
-                .bg(cx.theme().danger)
-                .debug_selector(move || format!("nav-agent-status-{project_index}-{agent_index}"))
-                .into_any_element(),
-        ),
-        crate::ai_agents::AgentStatus::Done => Some(
-            div()
-                .w(ui::px(6.0))
-                .h(ui::px(6.0))
-                .flex_shrink_0()
-                .rounded_full()
-                .border_1()
-                .border_color(cx.theme().foreground)
-                .debug_selector(move || format!("nav-agent-status-{project_index}-{agent_index}"))
-                .into_any_element(),
-        ),
-        crate::ai_agents::AgentStatus::Idle | crate::ai_agents::AgentStatus::Unknown => None,
-    }
+    agent_status_badge(status, cx.theme()).map(|badge| {
+        badge
+            .flex_shrink_0()
+            .debug_selector(move || format!("nav-agent-status-{project_index}-{agent_index}"))
+            .into_any_element()
+    })
 }
 
 fn status_message(status: crate::ai_agents::AgentStatus) -> Option<Message> {
@@ -221,16 +204,8 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    let _ = root.handle_nav_activate(id, window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            let _ = root.handle_nav_activate(id, window, cx);
         });
     }
 
@@ -240,16 +215,8 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    let _ = root.handle_nav_activate_terminal(terminal_id, window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            let _ = root.handle_nav_activate_terminal(terminal_id, window, cx);
         });
     }
 }
@@ -257,6 +224,7 @@ impl SideView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use slterm_workspace::ProjectRootStatus;
     use std::str::FromStr;
 
     fn agent(title: &str) -> NavAgentRow {

@@ -3,9 +3,9 @@
 use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, Context, Focusable as _, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, Point, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, WeakEntity, Window, anchored, deferred, div, point, px,
+    AnyElement, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, Point, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, WeakEntity, Window, div, point, px,
 };
 use gpui_component::{ActiveTheme as _, Icon, IconName};
 use slterm_sidebar::{ButtonMovement, ButtonPlacement, SideSlot, SidebarState, SidebarTransition};
@@ -15,12 +15,13 @@ use crate::app_shell::theme::SidebarColors as _;
 use crate::i18n::Message;
 
 use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
-use super::menu::{self, MenuAvailability, MenuEntry, MenuSurface};
+use super::menu::{MenuAvailability, MenuEntry, MenuSurface};
 pub(super) use super::sidebar_drag::SideButtonDropTarget;
 use super::sidebar_drag::{
     SideButtonDragGeometry, effective_ratio, side_button_drop_target, side_button_insertion_y,
     side_drag_threshold_passed, side_slot_bounds,
 };
+use super::sidebar_menu::render_anchored_popup;
 use super::{
     ActivateSideButton, AdjustSidebarRatioDown, AdjustSidebarRatioDownLarge, AdjustSidebarRatioUp,
     AdjustSidebarRatioUpLarge, AdjustSidebarWidthLeft, AdjustSidebarWidthLeftLarge,
@@ -28,6 +29,106 @@ use super::{
     FocusLastSideButton, FocusNextSideButton, FocusPreviousSideButton, OpenSideButtonMenu,
     ResetSidebarRatio, ResetSidebarWidth, SideButtonMenu, SidebarDivider, SidebarDrag,
 };
+
+macro_rules! sidebar_command_handler {
+    ($cx:expr, $action:ty, $command:expr, $target:expr) => {
+        $cx.listener(|this, _: &$action, window, cx| {
+            this.execute_sidebar_action($command, $target, window, cx);
+        })
+    };
+}
+
+macro_rules! with_sidebar_actions {
+    ($element:expr, $cx:expr, $target:expr, [$(($action:ty, $command:expr)),* $(,)?]) => {
+        $element $(.on_action(sidebar_command_handler!($cx, $action, $command, $target)))*
+    };
+}
+
+macro_rules! sidebar_drag_handlers {
+    ($element:expr, $cx:expr, $divider:expr) => {
+        $element
+            .on_mouse_down(
+                MouseButton::Left,
+                $cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.begin_sidebar_drag($divider, event, window, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                $cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                $cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
+            )
+    };
+}
+
+fn other_slot(slot: SideSlot) -> SideSlot {
+    match slot {
+        SideSlot::Upper => SideSlot::Lower,
+        SideSlot::Lower => SideSlot::Upper,
+    }
+}
+
+fn record_first<T: Into<super::commands::AppRootError>>(
+    first: &mut Option<super::commands::AppRootError>,
+    result: Result<(), T>,
+) {
+    if let Err(error) = result
+        && first.is_none()
+    {
+        *first = Some(error.into());
+    }
+}
+
+fn side_button_frame(
+    id: gpui::SharedString,
+    focus: &gpui::FocusHandle,
+    label: String,
+    cx: &Context<'_, AppRoot>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .relative()
+        .track_focus(focus)
+        .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
+        .size(ui::px(34.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .aria_label(label)
+        .hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
+}
+
+fn drag_overlay_shell(
+    cx: &Context<'_, AppRoot>,
+    cursor: gpui::CursorStyle,
+    on_move: impl Fn(&mut AppRoot, &MouseMoveEvent, &mut Window, &mut Context<'_, AppRoot>) + 'static,
+    on_up: impl Fn(&mut AppRoot, &mut Window, &mut Context<'_, AppRoot>) + 'static,
+    on_up_out: impl Fn(&mut AppRoot, &mut Window, &mut Context<'_, AppRoot>) + 'static,
+) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .occlude()
+        .cursor(cursor)
+        .on_mouse_move(
+            cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                on_move(this, event, window, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| on_up(this, window, cx)),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| on_up_out(this, window, cx)),
+        )
+}
 
 pub(super) const ACTIVITY_BAR_WIDTH: f32 = 46.0;
 pub(super) const ACTIVITY_BAR_KEY_CONTEXT: &str = "ActivityBar";
@@ -173,6 +274,10 @@ pub(super) enum SidebarGeometryCommand {
 }
 
 impl AppRoot {
+    fn sidebar_interaction_blocked(&self) -> bool {
+        self.close_in_progress || self.application_close.is_some()
+    }
+
     /// 动作布局校验与渲染共用实际侧栏占宽；窗口压缩只影响本次绘制。
     pub(super) fn visible_sidebar_width(&self, viewport_width: f32) -> f32 {
         let state = self.side_views.state();
@@ -325,6 +430,35 @@ impl AppRoot {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn menu_command_entry(
+        root: &WeakEntity<Self>,
+        availability: MenuAvailability,
+        message: Message,
+        debug: &'static str,
+        target: CommandTarget,
+        command: CommandId,
+        parameters: Option<CommandParameters>,
+        log_label: &'static str,
+    ) -> MenuEntry {
+        let root = root.clone();
+        MenuEntry::with_availability(availability, message, debug, move |window, cx| {
+            let _ = root.update(cx, |this, cx| {
+                if let Err(error) = this.execute_command(
+                    command,
+                    CommandSource::Menu,
+                    target,
+                    parameters.clone(),
+                    window,
+                    cx,
+                ) {
+                    log::warn!("{log_label}: {error}");
+                }
+            });
+        })
+        .shortcut(command)
+    }
+
     fn side_button_menu_entry(
         root: &WeakEntity<Self>,
         message: Message,
@@ -333,24 +467,17 @@ impl AppRoot {
         command: SideButtonCommand,
         availability: MenuAvailability,
     ) -> MenuEntry {
-        let root = root.clone();
-        let id = side_button_command_parts(command).0;
-        MenuEntry::with_availability(availability, message, debug, move |window, cx| {
-            let _ = root.update(cx, |this, cx| {
-                let (id, parameters) = side_button_command_parts(command);
-                if let Err(error) = this.execute_command(
-                    id,
-                    CommandSource::Menu,
-                    CommandTarget::SideButton(view),
-                    parameters,
-                    window,
-                    cx,
-                ) {
-                    log::warn!("侧栏菜单命令失败: {error}");
-                }
-            });
-        })
-        .shortcut(id)
+        let (id, parameters) = side_button_command_parts(command);
+        Self::menu_command_entry(
+            root,
+            availability,
+            message,
+            debug,
+            CommandTarget::SideButton(view),
+            id,
+            parameters,
+            "侧栏菜单命令失败",
+        )
     }
 
     fn build_side_button_menu(
@@ -361,51 +488,41 @@ impl AppRoot {
         at_bottom: bool,
         root: WeakEntity<Self>,
     ) -> Vec<MenuEntry> {
+        let availability = |disabled: bool, reason: Message| {
+            if disabled {
+                MenuAvailability::Unavailable(reason)
+            } else {
+                MenuAvailability::Available
+            }
+        };
         let move_message = match target_slot {
             SideSlot::Upper => Message::SidebarButtonMoveUpper,
             SideSlot::Lower => Message::SidebarButtonMoveLower,
         };
-        let mut entries = Vec::new();
-        for (message, debug, command, availability) in [
+        let mut entries = [
             (
                 Message::SidebarButtonMoveUp,
                 "app-root-side-button-menu-move-up",
                 SideButtonCommand::Reorder(ButtonMovement::Up),
-                if at_top {
-                    MenuAvailability::Unavailable(Message::SidebarButtonMoveUpDisabled)
-                } else {
-                    MenuAvailability::Available
-                },
+                availability(at_top, Message::SidebarButtonMoveUpDisabled),
             ),
             (
                 Message::SidebarButtonMoveDown,
                 "app-root-side-button-menu-move-down",
                 SideButtonCommand::Reorder(ButtonMovement::Down),
-                if at_bottom {
-                    MenuAvailability::Unavailable(Message::SidebarButtonMoveDownDisabled)
-                } else {
-                    MenuAvailability::Available
-                },
+                availability(at_bottom, Message::SidebarButtonMoveDownDisabled),
             ),
             (
                 Message::SidebarButtonMoveTop,
                 "app-root-side-button-menu-move-top",
                 SideButtonCommand::Reorder(ButtonMovement::Top),
-                if at_top {
-                    MenuAvailability::Unavailable(Message::SidebarButtonMoveUpDisabled)
-                } else {
-                    MenuAvailability::Available
-                },
+                availability(at_top, Message::SidebarButtonMoveUpDisabled),
             ),
             (
                 Message::SidebarButtonMoveBottom,
                 "app-root-side-button-menu-move-bottom",
                 SideButtonCommand::Reorder(ButtonMovement::Bottom),
-                if at_bottom {
-                    MenuAvailability::Unavailable(Message::SidebarButtonMoveDownDisabled)
-                } else {
-                    MenuAvailability::Available
-                },
+                availability(at_bottom, Message::SidebarButtonMoveDownDisabled),
             ),
             (
                 move_message,
@@ -419,16 +536,12 @@ impl AppRoot {
                 SideButtonCommand::Hide,
                 MenuAvailability::Available,
             ),
-        ] {
-            entries.push(Self::side_button_menu_entry(
-                &root,
-                message,
-                debug,
-                view,
-                command,
-                availability,
-            ));
-        }
+        ]
+        .into_iter()
+        .map(|(message, debug, command, availability)| {
+            Self::side_button_menu_entry(&root, message, debug, view, command, availability)
+        })
+        .collect::<Vec<_>>();
         entries.push(MenuEntry::separator());
         entries.push(Self::side_button_menu_entry(
             &root,
@@ -455,7 +568,7 @@ impl AppRoot {
     pub(super) fn open_side_button_menu(
         &mut self,
         view: SideViewId,
-        position: Option<gpui::Point<gpui::Pixels>>,
+        position: Option<Point<gpui::Pixels>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
@@ -463,46 +576,33 @@ impl AppRoot {
             self.close_side_button_menu(window, cx)?;
         }
         self.focus_side_button(view, window, cx)?;
-        let button = &self.side_buttons[&view];
-        let trigger = button.registration.token();
+        let trigger = self.side_buttons[&view].registration.token();
         let slot = self.side_views.state().button_slot(view);
         let buttons = self.side_views.state().buttons(slot);
-        let at_top = buttons.first() == Some(&view);
-        let at_bottom = buttons.last() == Some(&view);
-        let target_slot = match slot {
-            SideSlot::Upper => SideSlot::Lower,
-            SideSlot::Lower => SideSlot::Upper,
-        };
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let has_hidden = self.side_views.state().has_hidden_buttons();
-        let root = cx.weak_entity();
-        let keybinds = self.keybind_config.clone();
-        let entries =
-            Self::build_side_button_menu(view, target_slot, has_hidden, at_top, at_bottom, root);
-        let menu = menu::build_popup_menu(
+        let entries = Self::build_side_button_menu(
+            view,
+            other_slot(slot),
+            self.side_views.state().has_hidden_buttons(),
+            buttons.first() == Some(&view),
+            buttons.last() == Some(&view),
+            cx.weak_entity(),
+        );
+        let modal = self.install_modal_popup(
             window,
             cx,
-            language,
-            &keybinds,
             MenuSurface::default(),
             entries,
-        );
-        let registration =
-            self.focus_manager
-                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
-        let dismiss = super::events::subscribe_popup_dismiss(
-            &menu,
-            window,
-            cx,
+            trigger,
+            None,
             |root, window, cx| root.close_side_button_menu(window, cx),
             "按钮菜单关闭失败",
-        );
+        )?;
         self.side_button_menu = Some(SideButtonMenu {
             view,
             position,
-            menu,
-            registration,
-            _dismiss: dismiss,
+            menu: modal.menu,
+            registration: modal.registration,
+            _dismiss: modal.dismiss,
         });
         cx.notify();
         Ok(())
@@ -513,11 +613,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::focus_manager::FocusError> {
-        let Some(state) = self.side_button_menu.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&state.registration, window, cx)?;
-        Ok(())
+        let state = self.side_button_menu.take();
+        self.close_modal_state(state, |state| &state.registration, window, cx)
     }
 
     fn settings_menu_entry(
@@ -526,22 +623,16 @@ impl AppRoot {
         debug: &'static str,
         command: CommandId,
     ) -> MenuEntry {
-        let root = root.clone();
-        MenuEntry::new(message, debug, move |window, cx| {
-            let _ = root.update(cx, |this, cx| {
-                if let Err(error) = this.execute_command(
-                    command,
-                    CommandSource::Menu,
-                    CommandTarget::SideButton(SideViewId::Nav),
-                    None,
-                    window,
-                    cx,
-                ) {
-                    log::warn!("设置按钮菜单命令失败: {error}");
-                }
-            });
-        })
-        .shortcut(command)
+        Self::menu_command_entry(
+            root,
+            MenuAvailability::Available,
+            message,
+            debug,
+            CommandTarget::SideButton(SideViewId::Nav),
+            command,
+            None,
+            "设置按钮菜单命令失败",
+        )
     }
 
     /// 固定设置按钮右键菜单：恢复已移除入口与重置可见入口顺序。
@@ -556,13 +647,10 @@ impl AppRoot {
         }
         let trigger = self.settings_button_focus.registration.token();
         self.focus_manager.request_focus(trigger, window, cx)?;
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let has_hidden = self.side_views.state().has_hidden_buttons();
-        let has_visible = !self.side_views.state().visible_buttons().is_empty();
         let root = cx.weak_entity();
-        let keybinds = self.keybind_config.clone();
+        let state = self.side_views.state();
         let mut entries = Vec::new();
-        if has_hidden {
+        if state.has_hidden_buttons() {
             entries.push(Self::settings_menu_entry(
                 &root,
                 Message::SidebarOrganizationRestore,
@@ -570,7 +658,7 @@ impl AppRoot {
                 CommandId::RestoreHiddenSideButtons,
             ));
         }
-        if has_visible {
+        if !state.visible_buttons().is_empty() {
             entries.push(Self::settings_menu_entry(
                 &root,
                 Message::SidebarOrganizationReset,
@@ -578,29 +666,21 @@ impl AppRoot {
                 CommandId::ResetSideButtonOrder,
             ));
         }
-        let menu = menu::build_popup_menu(
+        let modal = self.install_modal_popup(
             window,
             cx,
-            language,
-            &keybinds,
             MenuSurface::default(),
             entries,
-        );
-        let registration =
-            self.focus_manager
-                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
-        let dismiss = super::events::subscribe_popup_dismiss(
-            &menu,
-            window,
-            cx,
+            trigger,
+            None,
             |root, window, cx| root.close_settings_button_menu(window, cx),
             "设置按钮菜单关闭失败",
-        );
+        )?;
         self.settings_button_menu = Some(super::SettingsButtonMenu {
             position: Some(position),
-            menu,
-            registration,
-            _dismiss: dismiss,
+            menu: modal.menu,
+            registration: modal.registration,
+            _dismiss: modal.dismiss,
         });
         cx.notify();
         Ok(())
@@ -611,31 +691,18 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::focus_manager::FocusError> {
-        let Some(state) = self.settings_button_menu.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&state.registration, window, cx)?;
-        Ok(())
+        let state = self.settings_button_menu.take();
+        self.close_modal_state(state, |state| &state.registration, window, cx)
     }
 
     fn render_settings_button_menu(&self) -> Option<AnyElement> {
         let state = self.settings_button_menu.as_ref()?;
-        let mut anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
-        anchor = match state.position {
-            Some(position) => anchor.position(position),
-            None => anchor.offset(point(ui::px(34.0), ui::px(0.0))),
-        };
-        Some(
-            deferred(
-                anchor.child(
-                    div()
-                        .debug_selector(|| "app-root-settings-menu".to_owned())
-                        .child(state.menu.clone()),
-                ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+        Some(render_anchored_popup(
+            state.position,
+            point(ui::px(34.0), ui::px(0.0)),
+            "app-root-settings-menu".to_owned(),
+            state.menu.clone(),
+        ))
     }
 
     pub(super) fn organize_side_button(
@@ -653,21 +720,9 @@ impl AppRoot {
         let transition = match command {
             SideButtonCommand::Reorder(movement) => self.side_views.reorder_button(view, movement),
             SideButtonCommand::MoveToOtherSlot => {
-                let target = match self.side_views.state().button_slot(view) {
-                    SideSlot::Upper => SideSlot::Lower,
-                    SideSlot::Lower => SideSlot::Upper,
-                };
-                match self.side_views.move_button_to_slot(
-                    view,
-                    target,
-                    ButtonPlacement::End,
-                    control,
-                ) {
-                    Ok(transition) => transition,
-                    Err(error) => {
-                        return Err(error.into());
-                    }
-                }
+                let target = other_slot(self.side_views.state().button_slot(view));
+                self.side_views
+                    .move_button_to_slot(view, target, ButtonPlacement::End, control)?
             }
             SideButtonCommand::MoveToSlot {
                 slot,
@@ -690,22 +745,12 @@ impl AppRoot {
             .side_button_menu
             .as_ref()
             .filter(|state| state.view == view)?;
-        let mut anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
-        anchor = match state.position {
-            Some(position) => anchor.position(position),
-            None => anchor.offset(point(ui::px(34.0), ui::px(0.0))),
-        };
-        Some(
-            deferred(
-                anchor.child(
-                    div()
-                        .debug_selector(|| "app-root-side-button-menu".to_owned())
-                        .child(state.menu.clone()),
-                ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+        Some(render_anchored_popup(
+            state.position,
+            point(ui::px(34.0), ui::px(0.0)),
+            "app-root-side-button-menu".to_owned(),
+            state.menu.clone(),
+        ))
     }
 
     /// Host 已提交实体转换；这里统一协调弱焦点节点、还焦和组织状态落盘。
@@ -739,16 +784,12 @@ impl AppRoot {
                 .side_view_focus
                 .remove(view)
                 .expect("关闭的 SideView 必须持有焦点注册");
-            if let Err(error) = self.focus_manager.unregister(registration.token())
-                && first_error.is_none()
-            {
-                first_error = Some(error.into());
-            }
+            record_first(
+                &mut first_error,
+                self.focus_manager.unregister(registration.token()),
+            );
         }
-        if transition
-            .closed
-            .contains(&slterm_workspace::SideViewId::Nav)
-        {
+        if transition.closed.contains(&SideViewId::Nav) {
             self.cleanup_nav_rename_focus(cx);
         }
         for view in transition.opened.iter().copied() {
@@ -765,20 +806,14 @@ impl AppRoot {
                 {
                     Ok(registration) => registration,
                     Err(error) => {
-                        if first_error.is_none() {
-                            first_error = Some(error.into());
-                        }
+                        record_first(&mut first_error, Err::<(), _>(error));
                         continue;
                     }
                 };
             let previous = self.side_view_focus.insert(view, registration);
             debug_assert!(previous.is_none());
         }
-        if let Err(error) = self.sync_sidebar_focus_visibility()
-            && first_error.is_none()
-        {
-            first_error = Some(error);
-        }
+        record_first(&mut first_error, self.sync_sidebar_focus_visibility());
         if self.side_views.state() != previous_state {
             self.side_view_persistence
                 .save_sidebar_state(self.side_views.state());
@@ -788,15 +823,16 @@ impl AppRoot {
 
         if let Some(view) = transition.focus {
             if let Some(registration) = self.side_view_focus.get(&view) {
-                if let Err(error) =
+                record_first(
+                    &mut first_error,
                     self.focus_manager
-                        .request_focus(registration.token(), window, cx)
-                    && first_error.is_none()
-                {
-                    first_error = Some(error.into());
-                }
-            } else if first_error.is_none() {
-                first_error = Some(super::focus_manager::FocusError::Unavailable.into());
+                        .request_focus(registration.token(), window, cx),
+                );
+            } else {
+                record_first(
+                    &mut first_error,
+                    Err::<(), _>(super::focus_manager::FocusError::Unavailable),
+                );
             }
         } else if let Some(view) = return_from {
             let token = self
@@ -808,11 +844,12 @@ impl AppRoot {
                 .and_then(|view| self.side_buttons.get(&view))
                 .map(|button| button.registration.token())
                 .unwrap_or_else(|| self.focus_manager.workspace_token());
-            if let Err(error) = self.focus_manager.restore_focus(&[token], window, cx)
-                && first_error.is_none()
-            {
-                first_error = Some(error.into());
-            }
+            record_first(
+                &mut first_error,
+                self.focus_manager
+                    .restore_focus(&[token], window, cx)
+                    .map(|_| ()),
+            );
         } else if let Some(view) =
             button_return.filter(|view| !self.side_views.state().button_is_visible(*view))
         {
@@ -831,18 +868,13 @@ impl AppRoot {
                 .and_then(|view| self.side_buttons.get(&view))
                 .map(|button| button.registration.token())
                 .unwrap_or_else(|| self.focus_manager.workspace_token());
-            if let Err(error) = self.focus_manager.request_focus(token, window, cx)
-                && first_error.is_none()
-            {
-                first_error = Some(error.into());
-            }
+            record_first(
+                &mut first_error,
+                self.focus_manager.request_focus(token, window, cx),
+            );
         }
         cx.notify();
-        if let Some(error) = first_error {
-            Err(error)
-        } else {
-            Ok(())
-        }
+        first_error.map_or(Ok(()), Err)
     }
 
     fn sync_sidebar_focus_visibility(&mut self) -> Result<(), super::commands::AppRootError> {
@@ -869,17 +901,9 @@ impl AppRoot {
             } else {
                 self.focus_manager.set_visible(token, false)
             };
-            if let Err(error) = result
-                && first_error.is_none()
-            {
-                first_error = Some(error);
-            }
+            record_first(&mut first_error, result);
         }
-        if let Some(error) = first_error {
-            Err(error.into())
-        } else {
-            Ok(())
-        }
+        first_error.map_or(Ok(()), Err)
     }
 
     /// 侧栏运行态可见性：侧栏展开且视图位于任一槽位。
@@ -888,71 +912,21 @@ impl AppRoot {
         state.is_visible() && state.open_slot(view).is_some()
     }
 
-    pub(super) fn activate_side_view(
+    fn run_sidebar_transition(
         &mut self,
-        view: SideViewId,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
+        transition: impl FnOnce(
+            &mut Self,
+            super::side_view::SideViewController<'_>,
+            Option<SideViewId>,
+        ) -> Result<SidebarTransition, super::commands::AppRootError>,
     ) -> Result<(), super::commands::AppRootError> {
         let focused_before = self.focused_side_view(window, cx);
         self.sync_focus(window, cx);
         let previous_state = self.side_views.state().clone();
         let control = self.side_view_persistence.controller(cx);
-        let transition =
-            self.side_views
-                .activate_shortcut(view, focused_before == Some(view), control);
-        self.apply_sidebar_effects(
-            transition,
-            focused_before,
-            None,
-            &previous_state,
-            window,
-            cx,
-        )?;
-        // 打开导航时按当前 Agent 状态重投影，避免只依赖历史事件。
-        if view == slterm_workspace::SideViewId::Nav {
-            self.sync_nav_rows(cx);
-            self.request_project_root_recheck(window, cx);
-        }
-        Ok(())
-    }
-
-    pub(super) fn click_side_view(
-        &mut self,
-        view: SideViewId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), super::commands::AppRootError> {
-        let focused_before = self.focused_side_view(window, cx);
-        self.sync_focus(window, cx);
-        let previous_state = self.side_views.state().clone();
-        let control = self.side_view_persistence.controller(cx);
-        let transition = self.side_views.click_button(view, control)?;
-        self.apply_sidebar_effects(
-            transition,
-            focused_before,
-            None,
-            &previous_state,
-            window,
-            cx,
-        )?;
-        if view == slterm_workspace::SideViewId::Nav {
-            self.sync_nav_rows(cx);
-            self.request_project_root_recheck(window, cx);
-        }
-        Ok(())
-    }
-
-    pub(super) fn toggle_sidebar(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), super::commands::AppRootError> {
-        let focused_before = self.focused_side_view(window, cx);
-        self.sync_focus(window, cx);
-        let previous_state = self.side_views.state().clone();
-        let control = self.side_view_persistence.controller(cx);
-        let transition = self.side_views.toggle_sidebar(control);
+        let transition = transition(self, control, focused_before)?;
         self.apply_sidebar_effects(
             transition,
             focused_before,
@@ -963,60 +937,72 @@ impl AppRoot {
         )
     }
 
+    fn sync_nav_after_open(
+        &mut self,
+        view: SideViewId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // 打开导航时按当前 Agent 状态重投影，避免只依赖历史事件。
+        if view == SideViewId::Nav {
+            self.sync_nav_rows(cx);
+            self.request_project_root_recheck(window, cx);
+        }
+    }
+
+    pub(super) fn activate_side_view(
+        &mut self,
+        view: SideViewId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        self.run_sidebar_transition(window, cx, |this, control, focused| {
+            Ok(this
+                .side_views
+                .activate_shortcut(view, focused == Some(view), control))
+        })?;
+        self.sync_nav_after_open(view, window, cx);
+        Ok(())
+    }
+
+    pub(super) fn click_side_view(
+        &mut self,
+        view: SideViewId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        self.run_sidebar_transition(window, cx, |this, control, _| {
+            Ok(this.side_views.click_button(view, control)?)
+        })?;
+        self.sync_nav_after_open(view, window, cx);
+        Ok(())
+    }
+
+    pub(super) fn toggle_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<(), super::commands::AppRootError> {
+        self.run_sidebar_transition(window, cx, |this, control, _| {
+            Ok(this.side_views.toggle_sidebar(control))
+        })
+    }
+
     pub(super) fn render_activity_bar(&self, cx: &Context<'_, Self>) -> AnyElement {
-        div()
-            .key_context(ACTIVITY_BAR_KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &FocusNextSideButton, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::FocusNextSideButton,
-                    CommandTarget::Focused,
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(
-                cx.listener(|this, _: &FocusPreviousSideButton, window, cx| {
-                    this.execute_sidebar_action(
-                        CommandId::FocusPreviousSideButton,
-                        CommandTarget::Focused,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .on_action(cx.listener(|this, _: &FocusFirstSideButton, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::FocusFirstSideButton,
-                    CommandTarget::Focused,
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|this, _: &FocusLastSideButton, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::FocusLastSideButton,
-                    CommandTarget::Focused,
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|this, _: &ActivateSideButton, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::ActivateSideButton,
-                    CommandTarget::Focused,
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|this, _: &OpenSideButtonMenu, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::OpenSideButtonMenu,
-                    CommandTarget::Focused,
-                    window,
-                    cx,
-                );
-            }))
-            .w(ui::px(ACTIVITY_BAR_WIDTH))
+        let bar = with_sidebar_actions!(
+            div().key_context(ACTIVITY_BAR_KEY_CONTEXT),
+            cx,
+            CommandTarget::Focused,
+            [
+                (FocusNextSideButton, CommandId::FocusNextSideButton),
+                (FocusPreviousSideButton, CommandId::FocusPreviousSideButton),
+                (FocusFirstSideButton, CommandId::FocusFirstSideButton),
+                (FocusLastSideButton, CommandId::FocusLastSideButton),
+                (ActivateSideButton, CommandId::ActivateSideButton),
+                (OpenSideButtonMenu, CommandId::OpenSideButtonMenu),
+            ]
+        );
+        bar.w(ui::px(ACTIVITY_BAR_WIDTH))
             .h_full()
             .flex_shrink_0()
             .flex()
@@ -1056,58 +1042,50 @@ impl AppRoot {
     fn render_settings_button(&self, cx: &Context<'_, Self>) -> AnyElement {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let label = language.text(Message::SidebarSettingsButton).to_owned();
-        let focus = self.settings_button_focus.handle.clone();
-        div()
-            .id("app-root-settings-button")
-            .debug_selector(|| "app-root-settings-button".to_owned())
-            .relative()
-            .track_focus(&focus)
-            .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
-            .aria_label(label)
-            .mt_1()
-            .size(ui::px(34.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.open_settings_overlay(window, cx);
+        side_button_frame(
+            "app-root-settings-button".into(),
+            &self.settings_button_focus.handle,
+            label,
+            cx,
+        )
+        .debug_selector(|| "app-root-settings-button".to_owned())
+        .mt_1()
+        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                this.open_settings_overlay(window, cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| this.open_settings_overlay(window, cx)),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                if let Err(error) = this.open_settings_button_menu(event.position, window, cx) {
+                    log::warn!("设置按钮菜单打开失败: {error}");
                 }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.open_settings_overlay(window, cx)),
+            }),
+        )
+        .child(
+            Icon::new(IconName::Settings)
+                .size(ui::px(15.0))
+                .text_color(cx.theme().muted_foreground),
+        )
+        .when(self.settings_unread, |element| {
+            element.child(
+                div()
+                    .absolute()
+                    .top(ui::px(5.0))
+                    .right(ui::px(5.0))
+                    .size(ui::px(6.0))
+                    .rounded_full()
+                    .bg(cx.theme().warning)
+                    .debug_selector(|| "settings-entry-unread".to_owned()),
             )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    if let Err(error) = this.open_settings_button_menu(event.position, window, cx) {
-                        log::warn!("设置按钮菜单打开失败: {error}");
-                    }
-                }),
-            )
-            .child(
-                Icon::new(IconName::Settings)
-                    .size(ui::px(15.0))
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .when(self.settings_unread, |element| {
-                element.child(
-                    div()
-                        .absolute()
-                        .top(ui::px(5.0))
-                        .right(ui::px(5.0))
-                        .size(ui::px(6.0))
-                        .rounded_full()
-                        .bg(cx.theme().warning)
-                        .debug_selector(|| "settings-entry-unread".to_owned()),
-                )
-            })
-            .children(self.render_settings_button_menu())
-            .into_any_element()
+        })
+        .children(self.render_settings_button_menu())
+        .into_any_element()
     }
 
     fn render_side_button_group(&self, slot: SideSlot, cx: &Context<'_, Self>) -> AnyElement {
@@ -1131,7 +1109,6 @@ impl AppRoot {
 
     fn render_side_view_button(&self, view: SideViewId, cx: &Context<'_, Self>) -> AnyElement {
         let active = self.side_views.state().open_slot(view).is_some();
-        let focus = self.side_buttons[&view].handle.clone();
         let descriptor = side_view_descriptor(view);
         let label = cx
             .global::<crate::app_shell::config::Settings>()
@@ -1139,79 +1116,69 @@ impl AppRoot {
             .text(descriptor.label)
             .to_owned();
         let tooltip = label.clone();
-        div()
-            .id(gpui::SharedString::from(format!(
-                "side-view-button-{}",
-                view.id_str()
-            )))
-            .track_focus(&focus)
-            .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
-            .relative()
-            .size(ui::px(34.0))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
-            .aria_label(label)
-            .cursor_pointer()
-            .tooltip(move |window, cx| {
-                gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
-            })
-            .debug_selector(move || format!("app-root-side-button-{}", view.id_str()))
-            .when(active, |button| {
-                button.bg(cx.theme().sidebar_selected_bg()).child(
-                    div()
-                        .absolute()
-                        .left(ui::px(-6.0))
-                        .top(ui::px(8.0))
-                        .w(ui::px(2.0))
-                        .h(ui::px(18.0))
-                        .bg(cx.theme().accent),
-                )
-            })
-            .when(
-                self.side_button_drag
-                    .as_ref()
-                    .is_some_and(|drag| drag.moved && drag.view == view),
-                |button| button.opacity(0.5).cursor(gpui::CursorStyle::ClosedHand),
+        side_button_frame(
+            gpui::SharedString::from(format!("side-view-button-{}", view.id_str())),
+            &self.side_buttons[&view].handle,
+            label,
+            cx,
+        )
+        .cursor_pointer()
+        .tooltip(move |window, cx| {
+            gpui_component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        })
+        .debug_selector(move || format!("app-root-side-button-{}", view.id_str()))
+        .when(active, |button| {
+            button.bg(cx.theme().sidebar_selected_bg()).child(
+                div()
+                    .absolute()
+                    .left(ui::px(-6.0))
+                    .top(ui::px(8.0))
+                    .w(ui::px(2.0))
+                    .h(ui::px(18.0))
+                    .bg(cx.theme().accent),
             )
-            .hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.begin_side_button_drag(view, event, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.finish_side_button_drag(window, cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    if let Err(error) = this.execute_command(
-                        CommandId::OpenSideButtonMenu,
-                        CommandSource::Pointer,
-                        CommandTarget::SideButton(view),
-                        Some(CommandParameters::SideButtonMenuPosition(event.position)),
-                        window,
-                        cx,
-                    ) {
-                        log::warn!("侧栏按钮菜单打开失败: {error}");
-                    }
-                }),
-            )
-            .child(side_view_icon(
-                &descriptor.icon,
-                if active {
-                    cx.theme().foreground
-                } else {
-                    cx.theme().muted_foreground
-                },
-            ))
-            .children(self.render_side_button_menu(view))
-            .into_any_element()
+        })
+        .when(
+            self.side_button_drag
+                .as_ref()
+                .is_some_and(|drag| drag.moved && drag.view == view),
+            |button| button.opacity(0.5).cursor(gpui::CursorStyle::ClosedHand),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                this.begin_side_button_drag(view, event, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| this.finish_side_button_drag(window, cx)),
+        )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                if let Err(error) = this.execute_command(
+                    CommandId::OpenSideButtonMenu,
+                    CommandSource::Pointer,
+                    CommandTarget::SideButton(view),
+                    Some(CommandParameters::SideButtonMenuPosition(event.position)),
+                    window,
+                    cx,
+                ) {
+                    log::warn!("侧栏按钮菜单打开失败: {error}");
+                }
+            }),
+        )
+        .child(side_view_icon(
+            &descriptor.icon,
+            if active {
+                cx.theme().foreground
+            } else {
+                cx.theme().muted_foreground
+            },
+        ))
+        .children(self.render_side_button_menu(view))
+        .into_any_element()
     }
 
     pub(super) fn side_drag_geometry(&self, window: &Window) -> SideButtonDragGeometry {
@@ -1229,7 +1196,7 @@ impl AppRoot {
         event: &MouseDownEvent,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.close_in_progress || self.application_close.is_some() {
+        if self.sidebar_interaction_blocked() {
             return;
         }
         self.side_button_drag = Some(super::SideButtonDrag {
@@ -1248,7 +1215,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.close_in_progress || self.application_close.is_some() {
+        if self.sidebar_interaction_blocked() {
             self.side_button_drag = None;
             cx.notify();
             return;
@@ -1288,7 +1255,7 @@ impl AppRoot {
             return;
         };
         cx.notify();
-        if self.close_in_progress || self.application_close.is_some() {
+        if self.sidebar_interaction_blocked() {
             return;
         }
         if !drag.moved {
@@ -1330,7 +1297,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.close_in_progress || self.application_close.is_some() {
+        if self.sidebar_interaction_blocked() {
             self.sidebar_drag = None;
             cx.notify();
             return;
@@ -1380,7 +1347,7 @@ impl AppRoot {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.close_in_progress || self.application_close.is_some() {
+        if self.sidebar_interaction_blocked() {
             self.sidebar_drag = None;
             cx.notify();
             return;
@@ -1437,22 +1404,13 @@ impl AppRoot {
         let state = self.side_views.state();
         let geometry = self.side_drag_geometry(window);
         let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let mut overlay = div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .cursor_pointer()
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                this.update_side_button_drag(event, window, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.finish_side_button_drag(window, cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.cancel_side_button_drag(cx)),
-            );
+        let mut overlay = drag_overlay_shell(
+            cx,
+            gpui::CursorStyle::PointingHand,
+            |this, event, window, cx| this.update_side_button_drag(event, window, cx),
+            |this, window, cx| this.finish_side_button_drag(window, cx),
+            |this, _, cx| this.cancel_side_button_drag(cx),
+        );
         if drag.moved
             && let Some(target) = drag.target
         {
@@ -1520,28 +1478,18 @@ impl AppRoot {
 
     pub(super) fn render_sidebar_drag_overlay(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let drag = self.sidebar_drag?;
-        let overlay = div()
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                this.update_sidebar_drag(event, window, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
-            );
-        Some(
-            match drag {
-                SidebarDrag::Width { .. } => overlay.cursor_col_resize(),
-                SidebarDrag::Ratio { .. } => overlay.cursor_row_resize(),
-            }
-            .into_any_element(),
-        )
+        let cursor = match drag {
+            SidebarDrag::Width { .. } => gpui::CursorStyle::ResizeColumn,
+            SidebarDrag::Ratio { .. } => gpui::CursorStyle::ResizeRow,
+        };
+        let overlay = drag_overlay_shell(
+            cx,
+            cursor,
+            |this, event, window, cx| this.update_sidebar_drag(event, window, cx),
+            |this, _, cx| this.finish_sidebar_drag(cx),
+            |this, _, cx| this.finish_sidebar_drag(cx),
+        );
+        Some(overlay.into_any_element())
     }
 
     pub(super) fn change_sidebar_geometry(
@@ -1549,7 +1497,7 @@ impl AppRoot {
         command: SidebarGeometryCommand,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
-        if self.close_in_progress || self.application_close.is_some() {
+        if self.sidebar_interaction_blocked() {
             return Err(super::commands::AppRootError::Closing);
         }
         let previous_state = self.side_views.state().clone();
@@ -1599,7 +1547,7 @@ impl AppRoot {
         let focus = self.side_dividers[&SidebarDivider::Width].handle.clone();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let visible_width = self.visible_sidebar_width(f32::from(window.viewport_size().width));
-        div()
+        let divider = div()
             .id("sidebar-width-divider")
             .role(gpui::Role::Slider)
             .accessibility_id("sidebar-width-divider")
@@ -1608,53 +1556,26 @@ impl AppRoot {
             .aria_min_numeric_value(0.0)
             .aria_max_numeric_value(f64::from(SidebarState::MAX_WIDTH))
             .aria_numeric_value_step(16.0)
-            .key_context(SIDEBAR_WIDTH_KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &AdjustSidebarWidthLeft, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::AdjustSidebarWidthLeft,
-                    CommandTarget::SidebarWidthDivider,
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(
-                cx.listener(|this, _: &AdjustSidebarWidthRight, window, cx| {
-                    this.execute_sidebar_action(
-                        CommandId::AdjustSidebarWidthRight,
-                        CommandTarget::SidebarWidthDivider,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &AdjustSidebarWidthLeftLarge, window, cx| {
-                    this.execute_sidebar_action(
-                        CommandId::AdjustSidebarWidthLeftLarge,
-                        CommandTarget::SidebarWidthDivider,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &AdjustSidebarWidthRightLarge, window, cx| {
-                    this.execute_sidebar_action(
-                        CommandId::AdjustSidebarWidthRightLarge,
-                        CommandTarget::SidebarWidthDivider,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ResetSidebarWidth, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::ResetSidebarWidth,
-                    CommandTarget::SidebarWidthDivider,
-                    window,
-                    cx,
-                );
-            }))
+            .key_context(SIDEBAR_WIDTH_KEY_CONTEXT);
+        let divider = with_sidebar_actions!(
+            divider,
+            cx,
+            CommandTarget::SidebarWidthDivider,
+            [
+                (AdjustSidebarWidthLeft, CommandId::AdjustSidebarWidthLeft),
+                (AdjustSidebarWidthRight, CommandId::AdjustSidebarWidthRight),
+                (
+                    AdjustSidebarWidthLeftLarge,
+                    CommandId::AdjustSidebarWidthLeftLarge
+                ),
+                (
+                    AdjustSidebarWidthRightLarge,
+                    CommandId::AdjustSidebarWidthRightLarge
+                ),
+                (ResetSidebarWidth, CommandId::ResetSidebarWidth),
+            ]
+        );
+        let divider = divider
             .absolute()
             .top_0()
             .bottom_0()
@@ -1665,22 +1586,8 @@ impl AppRoot {
             .hover(|style| style.bg(cx.theme().divider_hover()))
             .track_focus(&focus)
             .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
-            .debug_selector(|| "app-root-sidebar-width-divider".to_owned())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    this.begin_sidebar_drag(SidebarDivider::Width, event, window, cx);
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
-            )
-            .into_any_element()
+            .debug_selector(|| "app-root-sidebar-width-divider".to_owned());
+        sidebar_drag_handlers!(divider, cx, SidebarDivider::Width).into_any_element()
     }
 
     fn render_sidebar_ratio_divider(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
@@ -1690,7 +1597,7 @@ impl AppRoot {
             self.side_views.state(),
             super::content_viewport_size(window).height,
         );
-        div()
+        let divider = div()
             .id("sidebar-ratio-divider")
             .role(gpui::Role::Slider)
             .accessibility_id("sidebar-ratio-divider")
@@ -1699,51 +1606,26 @@ impl AppRoot {
             .aria_min_numeric_value(f64::from(SidebarState::MIN_RATIO * 100.0))
             .aria_max_numeric_value(f64::from(SidebarState::MAX_RATIO * 100.0))
             .aria_numeric_value_step(2.0)
-            .key_context(SIDEBAR_RATIO_KEY_CONTEXT)
-            .on_action(cx.listener(|this, _: &AdjustSidebarRatioUp, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::AdjustSidebarRatioUp,
-                    CommandTarget::SidebarRatioDivider,
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|this, _: &AdjustSidebarRatioDown, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::AdjustSidebarRatioDown,
-                    CommandTarget::SidebarRatioDivider,
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(
-                cx.listener(|this, _: &AdjustSidebarRatioUpLarge, window, cx| {
-                    this.execute_sidebar_action(
-                        CommandId::AdjustSidebarRatioUpLarge,
-                        CommandTarget::SidebarRatioDivider,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &AdjustSidebarRatioDownLarge, window, cx| {
-                    this.execute_sidebar_action(
-                        CommandId::AdjustSidebarRatioDownLarge,
-                        CommandTarget::SidebarRatioDivider,
-                        window,
-                        cx,
-                    );
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ResetSidebarRatio, window, cx| {
-                this.execute_sidebar_action(
-                    CommandId::ResetSidebarRatio,
-                    CommandTarget::SidebarRatioDivider,
-                    window,
-                    cx,
-                );
-            }))
+            .key_context(SIDEBAR_RATIO_KEY_CONTEXT);
+        let divider = with_sidebar_actions!(
+            divider,
+            cx,
+            CommandTarget::SidebarRatioDivider,
+            [
+                (AdjustSidebarRatioUp, CommandId::AdjustSidebarRatioUp),
+                (AdjustSidebarRatioDown, CommandId::AdjustSidebarRatioDown),
+                (
+                    AdjustSidebarRatioUpLarge,
+                    CommandId::AdjustSidebarRatioUpLarge
+                ),
+                (
+                    AdjustSidebarRatioDownLarge,
+                    CommandId::AdjustSidebarRatioDownLarge
+                ),
+                (ResetSidebarRatio, CommandId::ResetSidebarRatio),
+            ]
+        );
+        divider
             .relative()
             .h(ui::px(slterm_split::DIVIDER_GAP))
             .w_full()
@@ -1752,7 +1634,7 @@ impl AppRoot {
             .focus_visible(|_| side_button_focus_style(cx.theme().sidebar_focus_border()))
             .debug_selector(|| "app-root-sidebar-ratio-divider".to_owned())
             .bg(cx.theme().border)
-            .child(
+            .child(sidebar_drag_handlers!(
                 div()
                     .absolute()
                     .left_0()
@@ -1763,22 +1645,10 @@ impl AppRoot {
                     ))
                     .cursor_row_resize()
                     .hover(|style| style.bg(cx.theme().divider_hover()))
-                    .debug_selector(|| "app-root-sidebar-ratio-divider-hit".to_owned())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            this.begin_sidebar_drag(SidebarDivider::Ratio, event, window, cx);
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.finish_sidebar_drag(cx)),
-                    ),
-            )
+                    .debug_selector(|| "app-root-sidebar-ratio-divider-hit".to_owned()),
+                cx,
+                SidebarDivider::Ratio
+            ))
             .into_any_element()
     }
 

@@ -5,23 +5,21 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, AppContext as _, Context, FocusHandle, Focusable as _, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Styled as _, Subscription, Window, anchored,
-    deferred, div, point,
+    AnyElement, AppContext as _, Context, FocusHandle, Focusable as _, Subscription, Window, point,
 };
-use gpui_component::ActiveTheme as _;
 use gpui_component::input::{InputEvent, InputState};
 use slterm_path::CanonicalPath;
 use slterm_workspace::{ProjectId, ProjectRootStatus, RunIntent, TerminalId, ViewKey};
 
 use super::AppRoot;
-use super::menu::{self, MenuAvailability, MenuEntry, MenuSurface};
+use super::events::AgentHistoryRestoreFailure as RestoreFailure;
+use super::menu::{MenuAvailability, MenuEntry, MenuSurface};
 use super::nav_actions::{notify_history_restore_completed, resolve_history_restore_cwd_checked};
-use super::nav_agents;
-use super::nav_agents::{NavAgentRow, NavProjectSync};
+use super::nav_agents::{self, NavAgentRow};
 use super::nav_header::NavFilterState;
 use super::navigation::{self, deepest_project_for_cwd};
 use super::side_view::SideView;
+use super::sidebar_menu::render_anchored_popup;
 use super::task_service::TaskId;
 use crate::i18n::Message;
 
@@ -34,17 +32,13 @@ pub(super) struct NavProjectRow {
     /// 项目根的展示路径；项目行 tooltip 使用，不参与项目身份。
     pub(super) root_display: String,
     /// 该项目下当前运行的 agent 页签；按布局顺序排列。
-    pub(super) agents: Vec<nav_agents::NavAgentRow>,
+    pub(super) agents: Vec<NavAgentRow>,
 }
 
-/// 导航投影跳过原因；只作诊断计数，不进入持久状态。
+/// 导航投影跳过原因类型；运行态不保留计数，不进入持久状态。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct NavGateSkips {
-    pub missing_record: usize,
-    pub exited: usize,
-    pub missing_panel: usize,
-    pub missing_host: usize,
-    pub invisible_identity: usize,
+    _private: (),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +86,6 @@ pub(super) enum NavProjectMenuAction {
 
 /// 未归属会话创建项目前的显式确认；只描述目标根，不预建项目或终端。
 pub(super) struct NavRestoreConfirm {
-    row: usize,
     project_root: CanonicalPath,
     session_cwd: CanonicalPath,
     resume: Option<String>,
@@ -117,6 +110,37 @@ impl NavRuntime {
 }
 
 impl SideView {
+    /// 把一次 UI 触发延迟投递到 AppRoot 并在窗口上下文中结算。
+    pub(super) fn defer_root_action(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+        action: impl FnOnce(&mut AppRoot, &mut Window, &mut Context<'_, AppRoot>) + 'static,
+    ) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.defer(move |cx| {
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = root_handle.update(cx, |root, cx| action(root, window, cx));
+            });
+        });
+    }
+
+    fn defer_root(
+        &self,
+        cx: &mut Context<'_, Self>,
+        action: impl FnOnce(&mut AppRoot, &mut Context<'_, AppRoot>) + 'static,
+    ) {
+        let Some(root_handle) = self.root_handle.clone() else {
+            return;
+        };
+        cx.defer(move |cx| {
+            let _ = root_handle.update(cx, |root, cx| action(root, cx));
+        });
+    }
+
     pub(super) fn ensure_nav(&mut self) {
         if self.nav.is_none() {
             let restored = match &self.state {
@@ -131,43 +155,29 @@ impl SideView {
 
     pub(super) fn nav_set_projects(
         &mut self,
-        projects: Vec<NavProjectSync>,
+        projects: Vec<NavProjectRow>,
         cx: &mut Context<'_, Self>,
     ) {
         let hide_rename = {
             let Some(runtime) = &mut self.nav else {
                 return;
             };
-            let previous_active = runtime
-                .projects
-                .iter()
-                .find(|project| project.active)
-                .map(|project| project.id);
-            runtime.projects = projects
-                .into_iter()
-                .map(|project| NavProjectRow {
-                    id: project.id,
-                    display_name: project.display_name,
-                    active: project.active,
-                    root_status: project.root_status,
-                    root_display: project.root_display,
-                    agents: project.agents,
-                })
-                .collect();
+            let active_id = |rows: &[NavProjectRow]| {
+                rows.iter()
+                    .find(|project| project.active)
+                    .map(|project| project.id)
+            };
+            let previous_active = active_id(&runtime.projects);
+            runtime.projects = projects;
             let hide_rename = runtime.rename.as_ref().is_some_and(|rename| {
                 !runtime
                     .projects
                     .iter()
                     .any(|row| row.id == rename.project_id)
             });
-            let next_active = runtime
-                .projects
-                .iter()
-                .find(|project| project.active)
-                .map(|project| project.id);
             // 仅在活跃项目变化/首次装载时把活动行滚入视野；状态/标题刷新
             // 不得抢回用户滚动位置。过滤变化由 nav_set_filter 单独触发。
-            runtime.scroll_active = previous_active != next_active;
+            runtime.scroll_active = previous_active != active_id(&runtime.projects);
             hide_rename
         };
         if hide_rename {
@@ -254,27 +264,23 @@ impl SideView {
     }
 
     fn nav_commit_rename(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(runtime) = &self.nav else {
-            return;
-        };
-        let Some(rename) = &runtime.rename else {
+        let Some(rename) = self
+            .nav
+            .as_ref()
+            .and_then(|runtime| runtime.rename.as_ref())
+        else {
             return;
         };
         let name = rename.input.read(cx).value().to_string();
         let project_id = rename.project_id;
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        cx.defer(move |cx| {
-            let _ = root_handle.update(cx, |root, cx| {
-                match root.rename_project_from_request(project_id, name, cx) {
-                    Ok(()) => root.finish_nav_rename(cx),
-                    Err(error) => {
-                        log::warn!("项目重命名被拒绝: {error}");
-                        root.notify_nav_rename_rejected(cx);
-                    }
+        self.defer_root(cx, move |root, cx| {
+            match root.rename_project_from_request(project_id, name, cx) {
+                Ok(()) => root.finish_nav_rename(cx),
+                Err(error) => {
+                    log::warn!("项目重命名被拒绝: {error}");
+                    root.notify_nav_rename_rejected(cx);
                 }
-            });
+            }
         });
     }
 
@@ -285,33 +291,21 @@ impl SideView {
         if runtime.rename.take().is_some() {
             cx.notify();
         }
-        if let Some(root_handle) = self.root_handle.clone() {
-            cx.defer(move |cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    // 若已开始新的重命名草稿，推迟清理不得误删新焦点注册。
-                    let draft_active = root
-                        .side_views
-                        .instance(slterm_workspace::SideViewId::Nav)
-                        .is_some_and(|view| view.read(cx).nav_rename_input().is_some());
-                    if !draft_active {
-                        root.cleanup_nav_rename_focus(cx);
-                    }
-                });
-            });
-        }
+        self.defer_root(cx, |root, cx| {
+            // 若已开始新的重命名草稿，推迟清理不得误删新焦点注册。
+            let draft_active = root
+                .side_views
+                .instance(slterm_workspace::SideViewId::Nav)
+                .is_some_and(|view| view.read(cx).nav_rename_input().is_some());
+            if !draft_active {
+                root.cleanup_nav_rename_focus(cx);
+            }
+        });
     }
 
     pub(super) fn nav_start_add(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    root.start_add_project(window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, |root, window, cx| {
+            root.start_add_project(window, cx);
         });
     }
 
@@ -322,18 +316,10 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    if let Err(error) = root.open_nav_project_menu(id, position, window, cx) {
-                        log::warn!("导航项目菜单打开失败: {error:?}");
-                    }
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            if let Err(error) = root.open_nav_project_menu(id, position, window, cx) {
+                log::warn!("导航项目菜单打开失败: {error:?}");
+            }
         });
     }
 
@@ -390,17 +376,7 @@ impl SideView {
             .as_ref()
             .is_some_and(|runtime| !runtime.filter_query.trim().is_empty());
         if has_query {
-            let input = self
-                .nav
-                .as_ref()
-                .and_then(|runtime| runtime.filter.as_ref())
-                .map(|filter| filter.input.clone());
-            if let Some(input) = input {
-                input.update(cx, |state, cx| {
-                    state.set_value(String::new(), window, cx);
-                });
-            }
-            self.nav_set_filter(String::new(), cx);
+            self.nav_clear_filter(window, cx);
         } else {
             self.nav_cancel_rename(cx);
         }
@@ -413,18 +389,13 @@ impl SideView {
         cx: &mut Context<'_, Self>,
     ) {
         let input_focused = self.nav.as_ref().is_some_and(|runtime| {
-            runtime
-                .filter
-                .as_ref()
-                .map(|filter| filter.input.read(cx).focus_handle(cx))
-                .into_iter()
-                .chain(
-                    runtime
-                        .rename
-                        .as_ref()
-                        .map(|rename| rename.input.read(cx).focus_handle(cx)),
-                )
-                .any(|handle| handle.is_focused(window))
+            [
+                runtime.filter.as_ref().map(|filter| &filter.input),
+                runtime.rename.as_ref().map(|rename| &rename.input),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|input| input.read(cx).focus_handle(cx).is_focused(window))
         });
         if input_focused {
             return;
@@ -515,16 +486,8 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    root.start_project_relocation(id, window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            root.start_project_relocation(id, window, cx);
         });
     }
 
@@ -534,16 +497,8 @@ impl SideView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    let _ = root.handle_nav_remove(id, window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, move |root, window, cx| {
+            let _ = root.remove_project(id, window, cx);
         });
     }
 }
@@ -566,7 +521,6 @@ impl AppRoot {
             return;
         };
         let active = self.snapshot.registry().active();
-        let mut skips = NavGateSkips::default();
         let projects = self
             .snapshot
             .registry()
@@ -574,64 +528,44 @@ impl AppRoot {
             .iter()
             .map(|project| {
                 let project_id = project.id();
-                let layout = project.layout();
-                let mut terminal_views = Vec::new();
-                for group_id in layout.group_ids() {
-                    if let Some(group) = layout.group(group_id) {
-                        for view in group.views() {
-                            if matches!(view, ViewKey::Terminal { .. }) {
-                                terminal_views.push(view.clone());
-                            }
-                        }
-                    }
-                }
+                let terminal_views = project
+                    .layout()
+                    .view_keys()
+                    .into_iter()
+                    .filter(|view| matches!(view, ViewKey::Terminal { .. }))
+                    .collect::<Vec<_>>();
                 let agents = terminal_views
                     .iter()
                     .filter_map(|view_key| {
                         let ViewKey::Terminal { terminal_id, .. } = view_key else {
                             return None;
                         };
-                        let Some(record) = self.snapshot.terminal(*terminal_id) else {
-                            skips.missing_record += 1;
-                            return None;
-                        };
+                        let record = self.snapshot.terminal(*terminal_id)?;
                         if record.run_intent() == RunIntent::Exited {
-                            skips.exited += 1;
                             return None;
                         }
-                        let Ok(panel_id) = self.panel_for_view(project_id, view_key, cx) else {
-                            skips.missing_panel += 1;
-                            return None;
-                        };
-                        let (visible, program) = {
-                            let Some(host) = self
-                                .agents
-                                .host(crate::gpui_terminal::PaneId(panel_id.sequence()))
-                            else {
-                                skips.missing_host += 1;
-                                return None;
-                            };
-                            // Seed 只是恢复提示，不单独成行；Process/命令边界/hook/屏幕任一可见。
-                            (
-                                host.has_visible_identity(),
-                                host.program().map(str::to_owned),
-                            )
-                        };
-                        if !visible {
-                            skips.invisible_identity += 1;
+                        let panel_id = self.panel_for_view(project_id, view_key, cx).ok()?;
+                        let host = self
+                            .agents
+                            .host(crate::gpui_terminal::PaneId(panel_id.sequence()))?;
+                        // Seed 只是恢复提示，不单独成行；Process/命令边界/hook/屏幕任一可见。
+                        if !host.has_visible_identity() {
                             return None;
                         }
-                        let kind = program
-                            .as_deref()
+                        let kind = host
+                            .program()
                             .and_then(crate::ai_agents::resolve_agent_kind);
-                        let title = if self.terminal_has_display_title(project_id, *terminal_id, cx)
-                        {
-                            self.tab_display_title(view_key, &terminal_views, cx)
-                        } else {
-                            kind.map(|kind| kind.display_name().to_owned())
-                                .unwrap_or_else(|| {
-                                    self.tab_display_title(view_key, &terminal_views, cx)
-                                })
+                        let title = match kind {
+                            Some(kind)
+                                if !self.terminal_has_display_title(
+                                    project_id,
+                                    *terminal_id,
+                                    cx,
+                                ) =>
+                            {
+                                kind.display_name().to_owned()
+                            }
+                            _ => self.tab_display_title(view_key, &terminal_views, cx),
                         };
                         Some(NavAgentRow {
                             terminal_id: *terminal_id,
@@ -641,7 +575,7 @@ impl AppRoot {
                         })
                     })
                     .collect();
-                NavProjectSync {
+                NavProjectRow {
                     id: project_id,
                     display_name: project.display_name().to_owned(),
                     active: Some(project_id) == active,
@@ -655,7 +589,7 @@ impl AppRoot {
                 }
             })
             .collect::<Vec<_>>();
-        self.nav_gate_skips = skips;
+        self.nav_gate_skips = NavGateSkips::default();
         view.update(cx, |view, cx| {
             view.ensure_nav();
             view.nav_set_projects(projects, cx);
@@ -690,16 +624,6 @@ impl AppRoot {
         self.activate_terminal(terminal_id, window, cx)
     }
 
-    /// 导航移除入口：与项目关闭共用同一守卫、删除意图与持久阶段。
-    pub(super) fn handle_nav_remove(
-        &mut self,
-        id: ProjectId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), super::commands::AppRootError> {
-        self.remove_project(id, window, cx)
-    }
-
     /// 项目行菜单：右键与后续键盘入口共用同一菜单实体与收合订阅。
     pub(super) fn open_nav_project_menu(
         &mut self,
@@ -720,11 +644,15 @@ impl AppRoot {
         };
         let project_count = projects.len();
         let trigger = self.focus_manager.workspace_token();
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let keybinds = self.keybind_config.clone();
         let root = cx.weak_entity();
-        let mut entries = Vec::new();
-        for (message, debug, action, availability) in [
+        let availability = |disabled: bool, reason: Message| {
+            if disabled {
+                MenuAvailability::Unavailable(reason)
+            } else {
+                MenuAvailability::Available
+            }
+        };
+        let entries = [
             (
                 Message::NavProjectMenuRename,
                 "nav-project-menu-rename",
@@ -735,21 +663,16 @@ impl AppRoot {
                 Message::NavProjectMenuMoveUp,
                 "nav-project-menu-move-up",
                 NavProjectMenuAction::MoveUp,
-                if index == 0 {
-                    MenuAvailability::Unavailable(Message::NavProjectMenuMoveUpDisabled)
-                } else {
-                    MenuAvailability::Available
-                },
+                availability(index == 0, Message::NavProjectMenuMoveUpDisabled),
             ),
             (
                 Message::NavProjectMenuMoveDown,
                 "nav-project-menu-move-down",
                 NavProjectMenuAction::MoveDown,
-                if index + 1 >= project_count {
-                    MenuAvailability::Unavailable(Message::NavProjectMenuMoveDownDisabled)
-                } else {
-                    MenuAvailability::Available
-                },
+                availability(
+                    index + 1 >= project_count,
+                    Message::NavProjectMenuMoveDownDisabled,
+                ),
             ),
             (
                 Message::NavProjectMenuShow,
@@ -769,52 +692,42 @@ impl AppRoot {
                 NavProjectMenuAction::Remove,
                 MenuAvailability::Available,
             ),
-        ] {
+        ]
+        .into_iter()
+        .map(|(message, debug, action, availability)| {
             let root = root.clone();
-            entries.push(MenuEntry::with_availability(
-                availability,
-                message,
-                debug,
-                move |window, cx| {
-                    let _ = root.update(cx, |this, cx| {
-                        if let Err(error) = this.close_nav_project_menu(window, cx) {
-                            log::warn!("导航项目菜单关闭失败: {error:?}");
-                        }
-                        this.run_nav_project_menu_action(
-                            project_id,
-                            action,
-                            index,
-                            project_count,
-                            window,
-                            cx,
-                        );
-                    });
-                },
-            ));
-        }
-        let menu = menu::build_popup_menu(
+            MenuEntry::with_availability(availability, message, debug, move |window, cx| {
+                let _ = root.update(cx, |this, cx| {
+                    if let Err(error) = this.close_nav_project_menu(window, cx) {
+                        log::warn!("导航项目菜单关闭失败: {error:?}");
+                    }
+                    this.run_nav_project_menu_action(
+                        project_id,
+                        action,
+                        index,
+                        project_count,
+                        window,
+                        cx,
+                    );
+                });
+            })
+        })
+        .collect::<Vec<_>>();
+        let modal = self.install_modal_popup(
             window,
             cx,
-            language,
-            &keybinds,
             MenuSurface::default(),
             entries,
-        );
-        let registration =
-            self.focus_manager
-                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
-        let dismiss = super::events::subscribe_popup_dismiss(
-            &menu,
-            window,
-            cx,
+            trigger,
+            None,
             |root, window, cx| root.close_nav_project_menu(window, cx),
             "导航项目菜单关闭失败",
-        );
+        )?;
         self.nav_project_menu = Some(super::NavProjectMenu {
             position,
-            menu,
-            registration,
-            _dismiss: dismiss,
+            menu: modal.menu,
+            registration: modal.registration,
+            _dismiss: modal.dismiss,
         });
         cx.notify();
         Ok(())
@@ -825,11 +738,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::focus_manager::FocusError> {
-        let Some(state) = self.nav_project_menu.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&state.registration, window, cx)?;
-        Ok(())
+        let state = self.nav_project_menu.take();
+        self.close_modal_state(state, |state| &state.registration, window, cx)
     }
 
     /// 历史行菜单：右键与键盘入口共用同一菜单实体；删除在收合后走统一命令。
@@ -851,8 +761,6 @@ impl AppRoot {
             return Err(super::commands::AppRootError::MissingPanel);
         };
         let trigger = self.focus_manager.workspace_token();
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let keybinds = self.keybind_config.clone();
         let root = cx.weak_entity();
         let entries = vec![MenuEntry::new(
             Message::NavHistoryMenuDelete,
@@ -876,29 +784,21 @@ impl AppRoot {
                 });
             },
         )];
-        let menu = menu::build_popup_menu(
+        let modal = self.install_modal_popup(
             window,
             cx,
-            language,
-            &keybinds,
             MenuSurface::default(),
             entries,
-        );
-        let registration =
-            self.focus_manager
-                .register_modal(&menu.focus_handle(cx), trigger, None, window, cx)?;
-        let dismiss = super::events::subscribe_popup_dismiss(
-            &menu,
-            window,
-            cx,
+            trigger,
+            None,
             |root, window, cx| root.close_nav_history_menu(window, cx),
             "导航历史菜单关闭失败",
-        );
+        )?;
         self.nav_history_menu = Some(super::NavHistoryMenu {
             position,
-            menu,
-            registration,
-            _dismiss: dismiss,
+            menu: modal.menu,
+            registration: modal.registration,
+            _dismiss: modal.dismiss,
         });
         cx.notify();
         Ok(())
@@ -909,11 +809,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::focus_manager::FocusError> {
-        let Some(state) = self.nav_history_menu.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&state.registration, window, cx)?;
-        Ok(())
+        let state = self.nav_history_menu.take();
+        self.close_modal_state(state, |state| &state.registration, window, cx)
     }
 
     /// 测试注入 home：导航扫描改读该目录，不触碰进程环境或真实用户目录。
@@ -924,19 +821,12 @@ impl AppRoot {
 
     /// 历史视图是否真实可见：实例存在、侧栏可见且入口槽位打开。
     pub(super) fn nav_history_visible(&self) -> bool {
-        self.side_views
-            .instance(slterm_workspace::SideViewId::AgentHistory)
-            .is_some()
-            && self.side_views.state().is_visible()
-            && self
-                .side_views
-                .state()
-                .button_is_visible(slterm_workspace::SideViewId::AgentHistory)
-            && self
-                .side_views
-                .state()
-                .open_slot(slterm_workspace::SideViewId::AgentHistory)
-                .is_some()
+        let state = self.side_views.state();
+        let view = slterm_workspace::SideViewId::AgentHistory;
+        self.side_views.instance(view).is_some()
+            && state.is_visible()
+            && state.button_is_visible(view)
+            && state.open_slot(view).is_some()
     }
 
     /// 可见性转换：首次可见发起扫描，隐藏取消在途扫描；重复状态零副作用。
@@ -1146,10 +1036,102 @@ impl AppRoot {
         error: &super::commands::AppRootError,
         cx: &mut Context<'_, Self>,
     ) {
-        super::events::notify_agent_history_restore_failed(
-            Self::agent_history_restore_failure(error),
+        Self::notify_history_restore_failure(Self::agent_history_restore_failure(error), cx);
+    }
+
+    fn notify_history_restore_failure(failure: RestoreFailure, cx: &mut Context<'_, Self>) {
+        super::events::notify_agent_history_restore_failed(failure, cx);
+    }
+
+    /// 后台复核 cwd 归属与授权，回前台只按发起身份结算。
+    fn start_history_restore_task(
+        &mut self,
+        saved: CanonicalPath,
+        project_root: CanonicalPath,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        finish: impl FnOnce(
+            &mut Self,
+            Result<navigation::RestoreCwd, navigation::RestoreCwdError>,
+            &mut Window,
+            &mut Context<'_, Self>,
+        ) + 'static,
+    ) {
+        let resolver = self.path_resolver.clone();
+        let executor = cx.background_executor().clone();
+        let window_handle = window.window_handle();
+        let authorization_generation = crate::app_shell::authorization::current_generation();
+        let registration = self
+            .tasks
+            .register_with_new(TaskId::NavHistoryRestore, move || {
+                let checked = executor.spawn(async move {
+                    resolve_history_restore_cwd_checked(
+                        &resolver,
+                        &saved,
+                        &project_root,
+                        authorization_generation,
+                    )
+                });
+                cx.spawn(async move |this, cx| {
+                    let restore = checked.await;
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |root, cx| finish(root, restore, window, cx));
+                    });
+                })
+            });
+        if registration.is_err() {
+            log::debug!("导航历史恢复任务未登记");
+        }
+    }
+
+    /// 已归属与未归属历史恢复共用的终端创建与命令注入收尾。
+    #[allow(clippy::too_many_arguments)]
+    fn attach_restored_terminal(
+        &mut self,
+        project_id: ProjectId,
+        project_root: CanonicalPath,
+        cwd: CanonicalPath,
+        fallback: bool,
+        resume: Option<String>,
+        failure_log: &'static str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let panel = match self.new_terminal_from_request(
+            self.shell.clone(),
+            Some(project_root),
+            Some(cwd),
+            window,
             cx,
-        );
+        ) {
+            Ok(panel) => panel,
+            Err(error) => {
+                log::warn!("{failure_log}: {error}");
+                Self::notify_history_restore_failure(RestoreFailure::TerminalFailed, cx);
+                return;
+            }
+        };
+        let Some(command) = resume else {
+            notify_history_restore_completed(fallback, cx);
+            return;
+        };
+        let Some(terminal_id) = self.terminal_identity(panel, cx) else {
+            Self::notify_history_restore_failure(RestoreFailure::TerminalFailed, cx);
+            return;
+        };
+        let Some((_, view)) = self.terminal_panel(project_id, terminal_id, cx) else {
+            Self::notify_history_restore_failure(RestoreFailure::TerminalFailed, cx);
+            return;
+        };
+        let queued = view.update(cx, |view, cx| view.schedule_agent_command(command, cx));
+        match queued {
+            crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
+                notify_history_restore_completed(fallback, cx);
+            }
+            crate::gpui_terminal::AgentCommandQueueOutcome::Unavailable => {
+                Self::notify_history_restore_failure(RestoreFailure::TerminalFailed, cx);
+            }
+        }
     }
 
     /// 导航历史恢复：已归属会话直接复用项目；未归属会话需要显式确认。
@@ -1159,19 +1141,12 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
-        let task = TaskId::NavHistoryRestore;
-        if self.tasks.is_registered(task) {
-            super::events::notify_agent_history_restore_failed(
-                super::events::AgentHistoryRestoreFailure::Busy,
-                cx,
-            );
+        if self.tasks.is_registered(TaskId::NavHistoryRestore) {
+            Self::notify_history_restore_failure(RestoreFailure::Busy, cx);
             return Ok(());
         }
         let Some(row) = self.agent_history.get(index).cloned() else {
-            super::events::notify_agent_history_restore_failed(
-                super::events::AgentHistoryRestoreFailure::Stale,
-                cx,
-            );
+            Self::notify_history_restore_failure(RestoreFailure::Stale, cx);
             self.refresh_nav_history(cx);
             return Err(super::commands::AppRootError::MissingPanel);
         };
@@ -1187,17 +1162,13 @@ impl AppRoot {
         });
         let Some(project_id) = current_project else {
             let Some(cwd) = row.cwd.clone() else {
-                super::events::notify_agent_history_restore_failed(
-                    super::events::AgentHistoryRestoreFailure::PathUnavailable,
-                    cx,
-                );
+                Self::notify_history_restore_failure(RestoreFailure::PathUnavailable, cx);
                 return Err(super::commands::AppRootError::MissingPanel);
             };
             match navigation::resolve_restore_project(None, &cwd) {
                 navigation::RestoreProject::RequiresConfirmation(root) => {
                     let project_root = row.group_root.clone().unwrap_or(root);
                     self.open_nav_restore_confirm(
-                        index,
                         project_root,
                         cwd,
                         row.resume.clone(),
@@ -1212,10 +1183,7 @@ impl AppRoot {
             return Ok(());
         };
         let Some(saved) = row.cwd.clone() else {
-            super::events::notify_agent_history_restore_failed(
-                super::events::AgentHistoryRestoreFailure::PathUnavailable,
-                cx,
-            );
+            Self::notify_history_restore_failure(RestoreFailure::PathUnavailable, cx);
             return Err(super::commands::AppRootError::MissingPanel);
         };
         let Some(project_root) = self
@@ -1224,10 +1192,7 @@ impl AppRoot {
             .project(project_id)
             .map(|project| project.root().clone())
         else {
-            super::events::notify_agent_history_restore_failed(
-                super::events::AgentHistoryRestoreFailure::Stale,
-                cx,
-            );
+            Self::notify_history_restore_failure(RestoreFailure::Stale, cx);
             self.refresh_nav_history(cx);
             return Err(super::commands::AppRootError::MissingPanel);
         };
@@ -1235,47 +1200,29 @@ impl AppRoot {
             Self::notify_agent_history_restore_failure(&error, cx);
             return Err(error);
         }
-        let resolver = self.path_resolver.clone();
-        let executor = cx.background_executor().clone();
-        let window_handle = window.window_handle();
         let resume = row.resume.clone();
-        let authorization_generation = crate::app_shell::authorization::current_generation();
-        let registration = self.tasks.register_with_new(task, move || {
-            let saved_check = saved.clone();
-            let root_check = project_root.clone();
-            let checked = executor.spawn(async move {
-                resolve_history_restore_cwd_checked(
-                    &resolver,
-                    &saved_check,
-                    &root_check,
-                    authorization_generation,
-                )
-            });
-            cx.spawn(async move |this, cx| {
-                let restore = checked.await;
-                let _ = window_handle.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |root, cx| {
-                        root.finish_nav_history_restore(
-                            project_id,
-                            project_root,
-                            restore,
-                            resume,
-                            window,
-                            cx,
-                        );
-                    });
-                });
-            })
-        });
-        if registration.is_err() {
-            log::debug!("导航历史恢复任务未登记");
-        }
+        let check_root = project_root.clone();
+        self.start_history_restore_task(
+            saved,
+            check_root,
+            window,
+            cx,
+            move |root, restore, window, cx| {
+                root.finish_nav_history_restore(
+                    project_id,
+                    project_root,
+                    restore,
+                    resume,
+                    window,
+                    cx,
+                );
+            },
+        );
         Ok(())
     }
 
     fn open_nav_restore_confirm(
         &mut self,
-        row: usize,
         project_root: CanonicalPath,
         session_cwd: CanonicalPath,
         resume: Option<String>,
@@ -1290,7 +1237,6 @@ impl AppRoot {
             self.focus_manager
                 .register_workspace_modal(&focus_handle, window, cx)?;
         self.nav_restore_confirm = Some(NavRestoreConfirm {
-            row,
             project_root,
             session_cwd,
             resume,
@@ -1306,10 +1252,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
-        let Some(confirm) = self.nav_restore_confirm.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&confirm.registration, window, cx)?;
+        let confirm = self.nav_restore_confirm.take();
+        self.close_modal_state(confirm, |confirm| &confirm.registration, window, cx)?;
         Ok(())
     }
 
@@ -1326,157 +1270,79 @@ impl AppRoot {
         let project_root = confirm.project_root;
         let target = confirm.session_cwd;
         let resume = confirm.resume;
-        let task = TaskId::NavHistoryRestore;
-        if self.tasks.is_registered(task) {
-            super::events::notify_agent_history_restore_failed(
-                super::events::AgentHistoryRestoreFailure::Busy,
-                cx,
-            );
+        if self.tasks.is_registered(TaskId::NavHistoryRestore) {
+            Self::notify_history_restore_failure(RestoreFailure::Busy, cx);
             return Ok(());
         }
-        let resolver = self.path_resolver.clone();
-        let executor = cx.background_executor().clone();
-        let window_handle = window.window_handle();
-        let authorization_generation = crate::app_shell::authorization::current_generation();
         let check_root = project_root.clone();
-        let check_target = target.clone();
-        let registration = self
-            .tasks
-            .register_with_new(task, move || {
-                let checked = executor.spawn(async move {
-                    resolve_history_restore_cwd_checked(
-                        &resolver,
-                        &check_target,
-                        &check_root,
-                        authorization_generation,
-                    )
-                });
-                cx.spawn(async move |this, cx| {
-                    let restore = checked.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| match restore {
-                            Ok(resolved) => {
-                                let fallback = matches!(
-                                    resolved,
-                                    navigation::RestoreCwd::ProjectRootFallback(_)
-                                );
-                                let cwd = match resolved {
-                                    navigation::RestoreCwd::Saved(cwd)
-                                    | navigation::RestoreCwd::ProjectRootFallback(cwd) => cwd,
-                                };
-                                root.open_project_with_completion(
-                                    project_root,
-                                    window,
-                                    cx,
-                                    move |result, root, window, cx| {
-                                        root.tasks.complete(TaskId::NavHistoryRestore);
-                                        let project_id = match result {
-                                            Ok(project_id) => project_id,
-                                            Err(error) => {
-                                                log::warn!("未归属会话创建项目失败");
-                                                Self::notify_agent_history_restore_failure(
-                                                    &error, cx,
-                                                );
-                                                return;
-                                            }
-                                        };
-                                        let Some(window) = window else {
-                                            super::events::notify_agent_history_restore_failed(
-                                                super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                                                cx,
-                                            );
-                                            return;
-                                        };
-                                        let Some(root_path) = root
-                                            .snapshot
-                                            .registry()
-                                            .project(project_id)
-                                            .map(|project| project.root().clone())
-                                        else {
-                                            super::events::notify_agent_history_restore_failed(
-                                                super::events::AgentHistoryRestoreFailure::Stale,
-                                                cx,
-                                            );
-                                            return;
-                                        };
-                                        let panel = match root.new_terminal_from_request(
-                                            root.shell.clone(),
-                                            Some(root_path),
-                                            Some(cwd),
-                                            window,
-                                            cx,
-                                        ) {
-                                            Ok(panel) => panel,
-                                            Err(error) => {
-                                                log::warn!(
-                                                    "未归属会话恢复建终端失败: {error}"
-                                                );
-                                                super::events::notify_agent_history_restore_failed(
-                                                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                                                    cx,
-                                                );
-                                                return;
-                                            }
-                                        };
-                                        let Some(command) = resume else {
-                                            notify_history_restore_completed(fallback, cx);
-                                            return;
-                                        };
-                                        let Some(terminal_id) =
-                                            root.terminal_identity(panel, cx)
-                                        else {
-                                            super::events::notify_agent_history_restore_failed(
-                                                super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                                                cx,
-                                            );
-                                            return;
-                                        };
-                                        let Some((_, view)) =
-                                            root.terminal_panel(project_id, terminal_id, cx)
-                                        else {
-                                            super::events::notify_agent_history_restore_failed(
-                                                super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                                                cx,
-                                            );
-                                            return;
-                                        };
-                                        let queued = view.update(cx, |view, cx| {
-                                            view.schedule_agent_command(command, cx)
-                                        });
-                                        match queued {
-                                            crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
-                                                notify_history_restore_completed(fallback, cx);
-                                            }
-                                            crate::gpui_terminal::AgentCommandQueueOutcome::Unavailable => {
-                                                super::events::notify_agent_history_restore_failed(
-                                                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                                                    cx,
-                                                );
-                                            }
-                                        }
-                                    },
-                                );
-                            }
-                            Err(_) => {
-                                root.tasks.complete(TaskId::NavHistoryRestore);
-                                super::events::notify_agent_history_restore_failed(
-                                    super::events::AgentHistoryRestoreFailure::PathUnavailable,
+        let open_root = project_root;
+        self.start_history_restore_task(
+            target,
+            check_root,
+            window,
+            cx,
+            move |root, restore, window, cx| match restore {
+                Ok(resolved) => {
+                    let fallback =
+                        matches!(resolved, navigation::RestoreCwd::ProjectRootFallback(_));
+                    let cwd = match resolved {
+                        navigation::RestoreCwd::Saved(cwd)
+                        | navigation::RestoreCwd::ProjectRootFallback(cwd) => cwd,
+                    };
+                    root.open_project_with_completion(
+                        open_root,
+                        window,
+                        cx,
+                        move |result, root, window, cx| {
+                            root.tasks.complete(TaskId::NavHistoryRestore);
+                            let project_id = match result {
+                                Ok(project_id) => project_id,
+                                Err(error) => {
+                                    log::warn!("未归属会话创建项目失败");
+                                    Self::notify_agent_history_restore_failure(&error, cx);
+                                    return;
+                                }
+                            };
+                            let Some(window) = window else {
+                                Self::notify_history_restore_failure(
+                                    RestoreFailure::TerminalFailed,
                                     cx,
                                 );
-                            }
-                        });
-                    });
-                })
-            });
-        if registration.is_err() {
-            log::debug!("导航历史恢复任务未登记");
-        }
+                                return;
+                            };
+                            let Some(root_path) = root
+                                .snapshot
+                                .registry()
+                                .project(project_id)
+                                .map(|project| project.root().clone())
+                            else {
+                                Self::notify_history_restore_failure(RestoreFailure::Stale, cx);
+                                return;
+                            };
+                            root.attach_restored_terminal(
+                                project_id,
+                                root_path,
+                                cwd,
+                                fallback,
+                                resume,
+                                "未归属会话恢复建终端失败",
+                                window,
+                                cx,
+                            );
+                        },
+                    );
+                }
+                Err(_) => {
+                    root.tasks.complete(TaskId::NavHistoryRestore);
+                    Self::notify_history_restore_failure(RestoreFailure::PathUnavailable, cx);
+                }
+            },
+        );
         Ok(())
     }
 
     pub(super) fn render_nav_restore_confirm(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let confirm = self.nav_restore_confirm.as_ref()?;
-        let _ = confirm.row;
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let detail = language.format(
             Message::NavRestoreConfirmDetail,
@@ -1485,78 +1351,23 @@ impl AppRoot {
                 &confirm.project_root.as_path().display().to_string(),
             )],
         );
-        let dialog = div()
-            .debug_selector(|| "nav-restore-confirm".to_owned())
-            .track_focus(&confirm.focus_handle)
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.cancel_nav_restore_confirm(window, cx)
-                {
-                    log::warn!("导航恢复确认取消失败: {error:?}");
-                }
-            }))
-            .w(ui::px(420.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .text_sm()
-                    .child(language.text(Message::NavRestoreConfirmTitle)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(detail),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("nav-restore-cancel")
-                            .debug_selector(|| "nav-restore-cancel".to_owned())
-                            .cursor_pointer()
-                            .px_2()
-                            .child(language.text(Message::EditorCancel))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|root, _, window, cx| {
-                                    if let Err(error) = root.cancel_nav_restore_confirm(window, cx)
-                                    {
-                                        log::warn!("导航恢复确认取消失败: {error:?}");
-                                    }
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("nav-restore-accept")
-                            .debug_selector(|| "nav-restore-accept".to_owned())
-                            .cursor_pointer()
-                            .px_2()
-                            .child(language.text(Message::NavRestoreConfirmAccept))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|root, _, window, cx| {
-                                    if let Err(error) = root.accept_nav_restore_confirm(window, cx)
-                                    {
-                                        log::warn!("导航恢复确认失败: {error:?}");
-                                    }
-                                }),
-                            ),
-                    ),
-            );
-        Some(super::render::modal_backdrop_top(cx, 120.0, dialog))
+        Some(super::nav_actions::render_modal_dialog(
+            cx,
+            super::nav_actions::ModalDialog {
+                selector: "nav-restore-confirm",
+                width: 420.0,
+                focus_handle: &confirm.focus_handle,
+                label: "导航恢复确认",
+                cancel_id: "nav-restore-cancel",
+                accept_id: "nav-restore-accept",
+                title: Message::NavRestoreConfirmTitle,
+                detail: Some(detail),
+                accept: Message::NavRestoreConfirmAccept,
+                extra: Vec::new(),
+            },
+            AppRoot::cancel_nav_restore_confirm,
+            AppRoot::accept_nav_restore_confirm,
+        ))
     }
 
     fn finish_nav_history_restore(
@@ -1579,10 +1390,7 @@ impl AppRoot {
             .project(project_id)
             .is_none_or(|project| project.root() != &project_root)
         {
-            super::events::notify_agent_history_restore_failed(
-                super::events::AgentHistoryRestoreFailure::Stale,
-                cx,
-            );
+            Self::notify_history_restore_failure(RestoreFailure::Stale, cx);
             self.refresh_nav_history(cx);
             return;
         }
@@ -1591,99 +1399,39 @@ impl AppRoot {
             Ok(navigation::RestoreCwd::ProjectRootFallback(cwd)) => (cwd, true),
             Err(_) => {
                 log::warn!("导航历史恢复失败：cwd 与项目根均不可用");
-                super::events::notify_agent_history_restore_failed(
-                    super::events::AgentHistoryRestoreFailure::PathUnavailable,
-                    cx,
-                );
+                Self::notify_history_restore_failure(RestoreFailure::PathUnavailable, cx);
                 return;
             }
         };
-        let panel = match self.new_terminal_from_request(
-            self.shell.clone(),
-            Some(project_root),
-            Some(cwd),
+        self.attach_restored_terminal(
+            project_id,
+            project_root,
+            cwd,
+            fallback,
+            resume,
+            "导航历史恢复建终端失败",
             window,
             cx,
-        ) {
-            Ok(panel) => panel,
-            Err(error) => {
-                log::warn!("导航历史恢复建终端失败: {error}");
-                super::events::notify_agent_history_restore_failed(
-                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                    cx,
-                );
-                return;
-            }
-        };
-        let Some(command) = resume else {
-            notify_history_restore_completed(fallback, cx);
-            return;
-        };
-        let Some(terminal_id) = self.terminal_identity(panel, cx) else {
-            super::events::notify_agent_history_restore_failed(
-                super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                cx,
-            );
-            return;
-        };
-        let Some((_, view)) = self.terminal_panel(project_id, terminal_id, cx) else {
-            super::events::notify_agent_history_restore_failed(
-                super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                cx,
-            );
-            return;
-        };
-        let queued = view.update(cx, |view, cx| view.schedule_agent_command(command, cx));
-        match queued {
-            crate::gpui_terminal::AgentCommandQueueOutcome::Queued => {
-                notify_history_restore_completed(fallback, cx);
-            }
-            crate::gpui_terminal::AgentCommandQueueOutcome::Unavailable => {
-                super::events::notify_agent_history_restore_failed(
-                    super::events::AgentHistoryRestoreFailure::TerminalFailed,
-                    cx,
-                );
-            }
-        }
+        );
     }
 
     pub(super) fn render_nav_history_menu(&self) -> Option<AnyElement> {
         let state = self.nav_history_menu.as_ref()?;
-        let mut anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
-        anchor = match state.position {
-            Some(position) => anchor.position(position),
-            None => anchor.offset(point(ui::px(8.0), ui::px(22.0))),
-        };
-        Some(
-            deferred(
-                anchor.child(
-                    div()
-                        .debug_selector(|| "nav-history-menu".to_owned())
-                        .child(state.menu.clone()),
-                ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+        Some(render_anchored_popup(
+            state.position,
+            point(ui::px(8.0), ui::px(22.0)),
+            "nav-history-menu".to_owned(),
+            state.menu.clone(),
+        ))
     }
 
     pub(super) fn render_nav_project_menu(&self) -> Option<AnyElement> {
         let state = self.nav_project_menu.as_ref()?;
-        let mut anchor = anchored().snap_to_window_with_margin(ui::px(8.0));
-        anchor = match state.position {
-            Some(position) => anchor.position(position),
-            None => anchor.offset(point(ui::px(8.0), ui::px(22.0))),
-        };
-        Some(
-            deferred(
-                anchor.child(
-                    div()
-                        .debug_selector(|| "nav-project-menu".to_owned())
-                        .child(state.menu.clone()),
-                ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+        Some(render_anchored_popup(
+            state.position,
+            point(ui::px(8.0), ui::px(22.0)),
+            "nav-project-menu".to_owned(),
+            state.menu.clone(),
+        ))
     }
 }

@@ -17,7 +17,6 @@ mod layout;
 use harness::*;
 mod agent_files_support;
 mod gitshow;
-mod nav_support;
 mod plan_balance_ui;
 mod project_support;
 mod relocation;
@@ -40,8 +39,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext as _, Entity, EntityId, Modifiers, MouseButton, TestAppContext,
-    VisualTestContext, Window,
+    App, AppContext as _, Entity, EntityId, Modifiers, TestAppContext, VisualTestContext, Window,
 };
 use gpui_component::Root;
 use slterm_path::{AppPaths, CanonicalPath};

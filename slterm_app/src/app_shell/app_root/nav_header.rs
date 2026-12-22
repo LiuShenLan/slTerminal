@@ -27,6 +27,70 @@ pub(super) fn nav_row_matches(name: &str, query: &str) -> bool {
     query.is_empty() || name.to_lowercase().contains(query)
 }
 
+fn nav_header_button(
+    id: &'static str,
+    label: String,
+    glyph: &'static str,
+    disabled: bool,
+    cx: &mut Context<'_, SideView>,
+    on_click: impl Fn(&mut SideView, &mut Window, &mut Context<'_, SideView>) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .size(ui::px(20.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .aria_label(label)
+        .when(disabled, |button| button.opacity(0.45))
+        .when(!disabled, |button| {
+            button.hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, window, cx| on_click(view, window, cx)),
+        )
+        .child(glyph)
+        .into_any_element()
+}
+
+fn nav_empty_action(
+    id: &'static str,
+    label: &'static str,
+    aria: Option<&'static str>,
+    disabled: bool,
+    cx: &mut Context<'_, SideView>,
+    on_click: impl Fn(&mut SideView, &mut Window, &mut Context<'_, SideView>) + 'static,
+) -> AnyElement {
+    let mut button = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_color(cx.theme().foreground)
+        .cursor_pointer()
+        .when(disabled, |button| button.opacity(0.45))
+        .when(!disabled, |button| {
+            button.hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
+        })
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, window, cx| on_click(view, window, cx)),
+        )
+        .child(label);
+    if let Some(aria) = aria {
+        button = button.aria_label(aria);
+    }
+    button.into_any_element()
+}
+
 pub(super) fn nav_filter_empty_state(
     language: crate::i18n::UiLanguage,
     cx: &mut Context<'_, SideView>,
@@ -39,25 +103,14 @@ pub(super) fn nav_filter_empty_state(
             cx,
         ))
         .child(language.text(Message::SidebarNavFilterEmpty))
-        .child(
-            div()
-                .id("nav-filter-clear")
-                .debug_selector(|| "nav-filter-clear".to_owned())
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .cursor_pointer()
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_color(cx.theme().foreground)
-                .aria_label(language.text(Message::NavFilterClear))
-                .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| view.nav_clear_filter(window, cx)),
-                )
-                .child(language.text(Message::NavFilterClear)),
-        )
+        .child(nav_empty_action(
+            "nav-filter-clear",
+            language.text(Message::NavFilterClear),
+            Some(language.text(Message::NavFilterClear)),
+            false,
+            cx,
+            |view, window, cx| view.nav_clear_filter(window, cx),
+        ))
         .into_any_element()
 }
 
@@ -81,16 +134,8 @@ impl SideView {
 impl SideView {
     /// 导航刷新：F5 与头部按钮共用同一入口，只复核运行态不重建视图。
     pub(super) fn nav_refresh(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(root_handle) = self.root_handle.clone() else {
-            return;
-        };
-        let window_handle = window.window_handle();
-        cx.defer(move |cx| {
-            let _ = window_handle.update(cx, |_, window, cx| {
-                let _ = root_handle.update(cx, |root, cx| {
-                    root.refresh_navigation_runtime(window, cx);
-                });
-            });
+        self.defer_root_action(window, cx, |root, window, cx| {
+            root.refresh_navigation_runtime(window, cx);
         });
     }
 
@@ -154,68 +199,45 @@ impl SideView {
 
 /// 导航刷新按钮：与 F5 同入口，只复核运行投影。
 pub(super) fn nav_refresh_button(label: String, cx: &mut Context<'_, SideView>) -> AnyElement {
-    div()
-        .id("nav-refresh")
-        .debug_selector(|| "nav-refresh".to_owned())
-        .size(ui::px(20.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .text_sm()
-        .cursor_pointer()
-        .aria_label(label)
-        .hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|view, _, window, cx| view.nav_refresh(window, cx)),
-        )
-        .child("⟳")
-        .into_any_element()
+    nav_header_button(
+        "nav-refresh",
+        label,
+        "⟳",
+        false,
+        cx,
+        |view, window, cx| {
+            view.nav_refresh(window, cx);
+        },
+    )
 }
 
 pub(super) fn nav_add_button(
     label: String,
     adding: bool,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
-    let _ = window;
-    div()
-        .id("nav-add-project")
-        .debug_selector(|| "nav-add-project".to_owned())
-        .size(ui::px(20.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .text_sm()
-        .cursor_pointer()
-        .aria_label(label)
-        .when(adding, |button| button.opacity(0.45))
-        .when(!adding, |button| {
-            button.hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, window, cx| {
-                if view.nav.as_ref().is_some_and(|runtime| runtime.adding) {
-                    return;
-                }
-                view.nav_start_add(window, cx);
-            }),
-        )
-        .child("+")
-        .into_any_element()
+    nav_header_button(
+        "nav-add-project",
+        label,
+        "+",
+        adding,
+        cx,
+        |view, window, cx| {
+            if view.nav.as_ref().is_some_and(|runtime| runtime.adding) {
+                return;
+            }
+            view.nav_start_add(window, cx);
+        },
+    )
 }
 
 pub(super) fn nav_empty_state(
     language: crate::i18n::UiLanguage,
     adding: bool,
-    window: &mut Window,
+    _window: &mut Window,
     cx: &mut Context<'_, SideView>,
 ) -> AnyElement {
-    let _ = window;
     let hint = current_keybinds(cx)
         .first_display_combo(CommandId::AddProject)
         .map(|combo| language.format(Message::SidebarNavAddProjectHint, &[("shortcut", &combo)]));
@@ -227,32 +249,19 @@ pub(super) fn nav_empty_state(
             cx,
         ))
         .child(language.text(Message::SidebarNavEmptyProjects))
-        .child(
-            div()
-                .id("nav-empty-add")
-                .debug_selector(|| "nav-empty-add".to_owned())
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_color(cx.theme().foreground)
-                .cursor_pointer()
-                .when(adding, |button| button.opacity(0.45))
-                .when(!adding, |button| {
-                    button.hover(|button| button.bg(cx.theme().sidebar_hover_bg()))
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, window, cx| {
-                        if view.nav.as_ref().is_some_and(|runtime| runtime.adding) {
-                            return;
-                        }
-                        view.nav_start_add(window, cx);
-                    }),
-                )
-                .child(language.text(Message::SidebarNavAddProject)),
-        )
+        .child(nav_empty_action(
+            "nav-empty-add",
+            language.text(Message::SidebarNavAddProject),
+            None,
+            adding,
+            cx,
+            |view, window, cx| {
+                if view.nav.as_ref().is_some_and(|runtime| runtime.adding) {
+                    return;
+                }
+                view.nav_start_add(window, cx);
+            },
+        ))
         .when_some(hint, |container, hint| {
             container.child(
                 div()

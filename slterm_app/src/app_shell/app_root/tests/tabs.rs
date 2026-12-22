@@ -1,6 +1,6 @@
 //! 页签溢出与完整列表的虚拟窗口测试；所有终端均使用内存会话。
 
-use gpui::{Bounds, Pixels, px};
+use gpui::px;
 
 use super::*;
 
@@ -17,11 +17,6 @@ fn only_group(root: &Entity<AppRoot>, cx: &TestAppContext) -> PanelGroupId {
         assert_eq!(groups.len(), 1);
         groups[0]
     })
-}
-
-fn click(window: &mut VisualTestContext, bounds: Bounds<Pixels>) {
-    window.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-    window.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
 }
 
 fn assert_active_and_focused(
@@ -66,7 +61,7 @@ fn open_complete_list(window: &mut VisualTestContext, group_id: PanelGroupId) {
     let selector = Box::leak(format!("app-root-tab-list-{group_id}").into_boxed_str());
     let button = window.debug_bounds(selector).unwrap();
     assert!(button.size.width > px(0.0) && button.size.height > px(0.0));
-    click(window, button);
+    window.simulate_click(button.center(), Modifiers::default());
     draw_frame(window);
 }
 
@@ -81,7 +76,7 @@ fn tab_bar_new_terminal_button_creates_and_focuses_terminal(cx: &mut TestAppCont
         .debug_bounds("app-root-new-terminal")
         .expect("页签栏必须提供新建终端按钮");
     assert!(button.size.width > px(0.0) && button.size.height > px(0.0));
-    click(&mut window, button);
+    window.simulate_click(button.center(), Modifiers::default());
     draw_frame(&mut window);
 
     assert_eq!(

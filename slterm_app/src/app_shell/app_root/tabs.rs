@@ -5,7 +5,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Focusable as _, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window, anchored, deferred, div,
+    Styled as _, WeakEntity, Window, div, point,
 };
 use gpui_component::{
     ActiveTheme as _, IconName, Sizable as _,
@@ -20,9 +20,59 @@ use slterm_workspace::{
 
 use super::command_registry::{CommandId, CommandParameters, CommandSource, CommandTarget};
 use super::commands::AppRootError;
-use super::menu::{self, MenuAvailability, MenuEntry, MenuSurface};
+use super::menu::{MenuAvailability, MenuEntry, MenuSurface};
+use super::nav_actions::{ModalDialog, render_modal_dialog};
+use super::sidebar_menu::render_anchored_popup;
 use super::{AppRoot, TabListMenu};
 use crate::i18n::Message;
+
+fn tab_bar_button(
+    id: &'static str,
+    icon: IconName,
+    tooltip: &'static str,
+    selector: String,
+    root: WeakEntity<AppRoot>,
+    on_click: impl Fn(&mut AppRoot, Point<Pixels>, &mut Window, &mut Context<'_, AppRoot>) + 'static,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .xsmall()
+        .icon(icon)
+        .tooltip(tooltip)
+        .debug_selector(move || selector.clone())
+        .on_click(move |event, window, cx| {
+            let _ = root.update(cx, |root, cx| on_click(root, event.position(), window, cx));
+        })
+}
+
+fn tab_close_button(
+    root: WeakEntity<AppRoot>,
+    view: &ViewKey,
+    index: usize,
+    tooltip: &'static str,
+) -> Button {
+    let close_view = view.clone();
+    let close_selector = format!("app-root-tab-close-{index}");
+    Button::new(format!("tab-close-{index}"))
+        .ghost()
+        .xsmall()
+        .label("×")
+        .tooltip(tooltip)
+        .debug_selector(move || close_selector.clone())
+        .on_click(move |_, window, cx| {
+            let _ = root.update(cx, |root, cx| {
+                if let Err(error) = root.close_view_from_request(
+                    close_view.clone(),
+                    Default::default(),
+                    false,
+                    window,
+                    cx,
+                ) {
+                    log::warn!("页签关闭面板失败: {error}");
+                }
+            });
+        })
+}
 
 fn tab_list_command_entry(
     root: &WeakEntity<AppRoot>,
@@ -107,50 +157,23 @@ impl AppRoot {
             .get(&(project_id, group_id))
             .expect("渲染前必须已建立页签滚动状态")
             .clone();
-        let display_titles = views
-            .iter()
-            .map(|view| self.tab_display_title(view, &views, cx))
-            .collect::<Vec<_>>();
+        let display_titles = self.tab_display_titles(&views, cx);
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let clicked_views = views.clone();
         let root = cx.weak_entity();
         let click_root = root.clone();
         let tabs = views.into_iter().enumerate().map(|(index, view)| {
             let mut tab = Tab::new().label(display_titles[index].clone());
-            // CLI 状态来自 AgentHub 仲裁器；工作=实心圆、阻塞=实心方、完成=空心圆，
-            // 形状与颜色双重区分（不只靠颜色）。
+            // CLI 状态来自 AgentHub 仲裁器；形状与颜色双重区分（不只靠颜色）。
             let status = match &view {
                 ViewKey::Terminal { terminal_id, .. } => {
                     Some(self.terminal_agent_status(*terminal_id, cx))
                 }
                 _ => None,
             };
-            let status_badge = match status {
-                Some(crate::ai_agents::AgentStatus::Working) => Some(
-                    div()
-                        .w(ui::px(6.0))
-                        .h(ui::px(6.0))
-                        .rounded_full()
-                        .bg(cx.theme().accent),
-                ),
-                Some(crate::ai_agents::AgentStatus::Blocked) => Some(
-                    div()
-                        .w(ui::px(6.0))
-                        .h(ui::px(6.0))
-                        .rounded_sm()
-                        .bg(cx.theme().danger),
-                ),
-                Some(crate::ai_agents::AgentStatus::Done) => Some(
-                    div()
-                        .w(ui::px(6.0))
-                        .h(ui::px(6.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(cx.theme().foreground),
-                ),
-                _ => None,
-            };
-            if let Some(badge) = status_badge {
+            if let Some(badge) =
+                status.and_then(|status| super::nav_agents::agent_status_badge(status, cx.theme()))
+            {
                 tab = tab
                     .prefix(badge.debug_selector(move || format!("app-root-tab-status-{index}")));
             }
@@ -164,28 +187,12 @@ impl AppRoot {
                     .is_some_and(|session| session.is_dirty()),
                 _ => false,
             };
-            let close_root = root.clone();
-            let close_view = view.clone();
-            let close_selector = format!("app-root-tab-close-{index}");
-            let close_button = Button::new(format!("tab-close-{index}"))
-                .ghost()
-                .xsmall()
-                .label("×")
-                .tooltip(language.text(Message::TabbarCloseTab))
-                .debug_selector(move || close_selector.clone())
-                .on_click(move |_, window, cx| {
-                    let _ = close_root.update(cx, |root, cx| {
-                        if let Err(error) = root.close_view_from_request(
-                            close_view.clone(),
-                            Default::default(),
-                            false,
-                            window,
-                            cx,
-                        ) {
-                            log::warn!("页签关闭面板失败: {error}");
-                        }
-                    });
-                });
+            let close_button = tab_close_button(
+                root.clone(),
+                &view,
+                index,
+                language.text(Message::TabbarCloseTab),
+            );
             let suffix = div()
                 .flex()
                 .items_center()
@@ -239,33 +246,26 @@ impl AppRoot {
             tab = tab.child(overlay);
             tab
         });
-        let list_root = cx.weak_entity();
-        let list_selector = format!("app-root-tab-list-{group_id}");
-        let complete_list = Button::new("complete-list")
-            .ghost()
-            .xsmall()
-            .icon(IconName::Ellipsis)
-            .tooltip(language.text(Message::TabbarCompleteList))
-            .debug_selector(move || list_selector.clone())
-            .on_click(move |event, window, cx| {
-                let _ = list_root.update(cx, |root, cx| {
-                    if let Err(error) = root.open_tab_list(group_id, event.position(), window, cx) {
-                        log::warn!("打开完整页签列表失败: {error}");
-                    }
-                });
-            });
-        let new_terminal_root = cx.weak_entity();
-        let new_terminal_button = Button::new("new-terminal")
-            .ghost()
-            .xsmall()
-            .icon(IconName::Plus)
-            .tooltip(language.text(Message::TabbarNewTerminal))
-            .debug_selector(|| "app-root-new-terminal".to_owned())
-            .on_click(move |_, window, cx| {
-                let _ = new_terminal_root.update(cx, |root, cx| {
-                    root.new_terminal_from_pointer(window, cx);
-                });
-            });
+        let complete_list = tab_bar_button(
+            "complete-list",
+            IconName::Ellipsis,
+            language.text(Message::TabbarCompleteList),
+            format!("app-root-tab-list-{group_id}"),
+            cx.weak_entity(),
+            move |root, position, window, cx| {
+                if let Err(error) = root.open_tab_list(group_id, position, window, cx) {
+                    log::warn!("打开完整页签列表失败: {error}");
+                }
+            },
+        );
+        let new_terminal_button = tab_bar_button(
+            "new-terminal",
+            IconName::Plus,
+            language.text(Message::TabbarNewTerminal),
+            "app-root-new-terminal".to_owned(),
+            cx.weak_entity(),
+            |root, _, window, cx| root.new_terminal_from_pointer(window, cx),
+        );
         let suffix = div()
             .flex()
             .items_center()
@@ -334,10 +334,7 @@ impl AppRoot {
             .iter()
             .position(|view| view == group.active())
             .expect("激活视图必须属于当前组");
-        let titles: Vec<_> = views
-            .iter()
-            .map(|view| self.tab_display_title(view, &views, cx))
-            .collect();
+        let titles = self.tab_display_titles(&views, cx);
         let panel_id = self.panel_for_view(project_id, &active, cx)?;
         let trigger = self
             .panel_focus
@@ -345,8 +342,6 @@ impl AppRoot {
             .map(super::focus_manager::FocusRegistration::token)
             .ok_or(AppRootError::MissingPanel)?;
         let root = cx.weak_entity();
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let keybinds = self.keybind_config.clone();
         let mut entries = Vec::with_capacity(views.len() + 2);
         for (index, (view, title)) in views.iter().zip(titles).enumerate() {
             let root = root.clone();
@@ -386,34 +381,22 @@ impl AppRoot {
             CommandId::CloseAllViews,
             group_id,
         ));
-        let menu = menu::build_popup_menu(
+        let modal = self.install_modal_popup(
             window,
             cx,
-            language,
-            &keybinds,
             MenuSurface::default().scrollable(),
             entries,
-        );
-        let registration = self.focus_manager.register_modal(
-            &menu.focus_handle(cx),
             trigger,
             Some(project_id),
-            window,
-            cx,
-        )?;
-        let dismiss = super::events::subscribe_popup_dismiss(
-            &menu,
-            window,
-            cx,
             |root, window, cx| root.close_tab_list_menu(window, cx),
             "完整页签列表收合失败",
-        );
+        )?;
         self.tab_list_menu = Some(TabListMenu {
             group: group_id,
             position,
-            menu,
-            registration,
-            _dismiss: dismiss,
+            menu: modal.menu,
+            registration: modal.registration,
+            _dismiss: modal.dismiss,
         });
         cx.notify();
         Ok(())
@@ -424,11 +407,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::focus_manager::FocusError> {
-        let Some(state) = self.tab_list_menu.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&state.registration, window, cx)?;
-        Ok(())
+        let state = self.tab_list_menu.take();
+        self.close_modal_state(state, |state| &state.registration, window, cx)
     }
 
     fn render_tab_list_menu(&self, group_id: PanelGroupId) -> Option<AnyElement> {
@@ -436,20 +416,12 @@ impl AppRoot {
             .tab_list_menu
             .as_ref()
             .filter(|state| state.group == group_id)?;
-        Some(
-            deferred(
-                anchored()
-                    .snap_to_window_with_margin(ui::px(8.0))
-                    .position(state.position)
-                    .child(
-                        div()
-                            .debug_selector(|| "app-root-tab-list-menu".to_owned())
-                            .child(state.menu.clone()),
-                    ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+        Some(render_anchored_popup(
+            Some(state.position),
+            point(ui::px(0.0), ui::px(0.0)),
+            "app-root-tab-list-menu".to_owned(),
+            state.menu.clone(),
+        ))
     }
 
     /// 页签右键菜单：重连只对已退出终端启用，重命名写同一自定义标题。
@@ -495,8 +467,6 @@ impl AppRoot {
             .ok_or(AppRootError::MissingPanel)?;
         let reconnect_enabled = record.run_intent() == RunIntent::Exited;
         let root = cx.weak_entity();
-        let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let keybinds = self.keybind_config.clone();
         let reconnect_root = root.clone();
         let rename_root = root.clone();
         let reconnect_availability = if reconnect_enabled {
@@ -534,35 +504,23 @@ impl AppRoot {
                 },
             ),
         ];
-        let menu = menu::build_popup_menu(
+        let modal = self.install_modal_popup(
             window,
             cx,
-            language,
-            &keybinds,
             MenuSurface::default(),
             entries,
-        );
-        let registration = self.focus_manager.register_modal(
-            &menu.focus_handle(cx),
             trigger,
             Some(project_id),
-            window,
-            cx,
-        )?;
-        let dismiss = super::events::subscribe_popup_dismiss(
-            &menu,
-            window,
-            cx,
             |root, window, cx| root.close_tab_context_menu(window, cx),
             "页签右键菜单收合失败",
-        );
+        )?;
         self.tab_context_menu = Some(super::TabContextMenu {
             view,
             group: group_id,
             position,
-            menu,
-            registration,
-            _dismiss: dismiss,
+            menu: modal.menu,
+            registration: modal.registration,
+            _dismiss: modal.dismiss,
             reconnect_enabled,
         });
         cx.notify();
@@ -574,11 +532,8 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::focus_manager::FocusError> {
-        let Some(state) = self.tab_context_menu.take() else {
-            return Ok(());
-        };
-        self.close_modal_focus(&state.registration, window, cx)?;
-        Ok(())
+        let state = self.tab_context_menu.take();
+        self.close_modal_state(state, |state| &state.registration, window, cx)
     }
 
     fn render_tab_context_menu(&self, group_id: PanelGroupId) -> Option<AnyElement> {
@@ -586,20 +541,12 @@ impl AppRoot {
             .tab_context_menu
             .as_ref()
             .filter(|state| state.group == group_id)?;
-        Some(
-            deferred(
-                anchored()
-                    .snap_to_window_with_margin(ui::px(8.0))
-                    .position(state.position)
-                    .child(
-                        div()
-                            .debug_selector(|| "app-root-tab-context-menu".to_owned())
-                            .child(state.menu.clone()),
-                    ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
+        Some(render_anchored_popup(
+            Some(state.position),
+            point(ui::px(0.0), ui::px(0.0)),
+            "app-root-tab-context-menu".to_owned(),
+            state.menu.clone(),
+        ))
     }
 
     /// 菜单重连入口：与退出横幅共用同一重连命令。
@@ -721,79 +668,48 @@ impl AppRoot {
     pub(super) fn render_terminal_rename(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let dialog = self.terminal_rename_dialog.as_ref()?;
         let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let mut body = div()
-            .debug_selector(|| "terminal-rename-dialog".to_owned())
-            .track_focus(&dialog.focus_handle)
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.cancel_terminal_rename(window, cx)
-                {
-                    log::warn!("终端重命名取消失败: {error:?}");
-                }
-            }))
-            .w(ui::px(420.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .text_sm()
-                    .child(language.text(Message::TerminalRenameTitle)),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "terminal-rename-input".to_owned())
-                    .child(Input::new(&dialog.input).w_full()),
-            );
+        let mut extra = vec![
+            div()
+                .debug_selector(|| "terminal-rename-input".to_owned())
+                .child(Input::new(&dialog.input).w_full())
+                .into_any_element(),
+        ];
         if let Some(error) = dialog.error {
-            body = body.child(
+            extra.push(
                 div()
                     .text_xs()
                     .text_color(cx.theme().danger)
-                    .child(language.text(error)),
+                    .child(language.text(error))
+                    .into_any_element(),
             );
         }
-        body = body.child(
-            div()
-                .flex()
-                .flex_row()
-                .justify_end()
-                .gap_2()
-                .child(
-                    div()
-                        .debug_selector(|| "terminal-rename-cancel".to_owned())
-                        .cursor_pointer()
-                        .px_2()
-                        .child(language.text(Message::EditorCancel))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|root, _, window, cx| {
-                                if let Err(error) = root.cancel_terminal_rename(window, cx) {
-                                    log::warn!("终端重命名取消失败: {error:?}");
-                                }
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "terminal-rename-confirm".to_owned())
-                        .cursor_pointer()
-                        .px_2()
-                        .child(language.text(Message::EditorSave))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|root, _, window, cx| {
-                                root.commit_terminal_rename(window, cx);
-                            }),
-                        ),
-                ),
-        );
-        Some(super::render::modal_backdrop_top(cx, 120.0, body))
+        Some(render_modal_dialog(
+            cx,
+            ModalDialog {
+                selector: "terminal-rename-dialog",
+                width: 420.0,
+                focus_handle: &dialog.focus_handle,
+                label: "终端重命名",
+                cancel_id: "terminal-rename-cancel",
+                accept_id: "terminal-rename-confirm",
+                title: Message::TerminalRenameTitle,
+                detail: None,
+                accept: Message::EditorSave,
+                extra,
+            },
+            AppRoot::cancel_terminal_rename,
+            |root, window, cx| {
+                root.commit_terminal_rename(window, cx);
+                Ok(())
+            },
+        ))
+    }
+
+    fn tab_display_titles(&self, views: &[ViewKey], cx: &App) -> Vec<String> {
+        views
+            .iter()
+            .map(|view| self.tab_display_title(view, views, cx))
+            .collect()
     }
 
     /// 页签显示标题：同名文件用项目相对路径消歧；终端页签不追加编号后缀。

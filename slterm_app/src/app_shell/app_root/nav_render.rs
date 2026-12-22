@@ -31,7 +31,6 @@ pub(super) fn render_nav(
         && let Some(scroll) = runtime.restoring_scroll
         && scroll > 0.0
     {
-        // 内容布局完成后才应用；内容不足时保留到下一帧，避免被空范围夹到 0。
         let target = gpui::px(-(scroll as f32));
         if runtime.scroll.max_offset().y >= -target {
             runtime.restoring_scroll = None;
@@ -40,41 +39,41 @@ pub(super) fn render_nav(
                 .set_offset(gpui::point(gpui::px(0.0), target));
         }
     }
-    let Some(runtime) = &view.nav else {
-        return div().size_full().into_any_element();
-    };
-    let adding = runtime.adding;
-    let rename = runtime
-        .rename
-        .as_ref()
-        .map(|rename| (rename.project_id, rename.input.clone()));
-    let filter_input = runtime.filter.as_ref().map(|filter| filter.input.clone());
-    let scroll = runtime.scroll.clone();
-    let scroll_active = runtime.scroll_active;
-    let projects_empty = runtime.projects.is_empty();
     let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let query = runtime.filter_query.trim().to_lowercase();
-    let focused = runtime.focus;
-    let rows = super::nav_agents::visible_projects(&runtime.projects, &query, language)
-        .into_iter()
-        .map(|(project_index, agent_indices)| {
-            let project = &runtime.projects[project_index];
-            let agents = agent_indices
-                .into_iter()
-                .map(|agent_index| (agent_index, project.agents[agent_index].clone()))
-                .collect::<Vec<_>>();
-            (
-                project_index,
-                project.id,
-                project.display_name.clone(),
-                project.active,
-                project.root_status,
-                project.root_display.clone(),
-                agents,
-            )
-        })
-        .collect::<Vec<_>>();
-
+    let (
+        adding,
+        rename,
+        filter_input,
+        scroll,
+        scroll_active,
+        focused,
+        projects_empty,
+        visible,
+        active_index,
+    ) = {
+        let Some(runtime) = view.nav.as_ref() else {
+            return div().size_full().into_any_element();
+        };
+        let query = runtime.filter_query.trim().to_lowercase();
+        let visible = super::nav_agents::visible_projects(&runtime.projects, &query, language);
+        let active_index = visible
+            .iter()
+            .position(|(project_index, _)| runtime.projects[*project_index].active);
+        (
+            runtime.adding,
+            runtime
+                .rename
+                .as_ref()
+                .map(|rename| (rename.project_id, rename.input.clone())),
+            runtime.filter.as_ref().map(|filter| filter.input.clone()),
+            runtime.scroll.clone(),
+            runtime.scroll_active,
+            runtime.focus,
+            runtime.projects.is_empty(),
+            visible,
+            active_index,
+        )
+    };
     let mut panel = div()
         .id("nav-panel")
         .flex()
@@ -125,169 +124,176 @@ pub(super) fn render_nav(
                 .child(Input::new(&input).w_full()),
         );
     }
-    if rows.is_empty() {
+    if visible.is_empty() {
         panel = panel.child(if projects_empty {
             nav_empty_state(language, adding, window, cx)
         } else {
             nav_filter_empty_state(language, cx)
         });
-    } else {
-        if scroll_active {
-            if let Some(index) = rows.iter().position(|row| row.3) {
-                scroll.scroll_to_item(index);
-            }
-            if let Some(runtime) = view.nav.as_mut() {
-                runtime.scroll_active = false;
-            }
-        }
-        let mut list = div()
-            .id("nav-list")
-            .debug_selector(|| "nav-list".to_owned())
-            .flex()
-            .flex_col()
-            .flex_grow(1.0)
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&scroll)
-            .text_sm();
-        for (index, (project_index, id, display_name, active, root_status, root_display, agents)) in
-            rows.into_iter().enumerate()
-        {
-            let editing = rename
-                .as_ref()
-                .filter(|(project, _)| *project == id)
-                .map(|(_, input)| input.clone());
-            let mut row = div()
-                .id(("nav-project", index))
-                .debug_selector(move || format!("nav-project-{index}"))
-                .h(ui::px(24.0))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded_sm()
-                .when(active, |element| {
-                    element
-                        .bg(cx.theme().sidebar_selected_bg())
-                        .text_color(cx.theme().foreground)
-                })
-                .when(!active, |element| {
-                    element
-                        .text_color(cx.theme().muted_foreground)
-                        .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
-                })
-                // 键盘焦点与活跃项目是不同事实：焦点用强调色描边，
-                // 非活跃焦点行用 hover 底色，避免与活跃行同色混淆。
-                .when(
-                    focused == Some(super::nav::NavFocusRow::Project(id)),
-                    |element| {
-                        element
-                            .border_1()
-                            .border_color(cx.theme().accent)
-                            .when(!active, |element| element.bg(cx.theme().sidebar_hover_bg()))
-                    },
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, window, cx| {
-                        view.nav_activate(id, window, cx);
-                    }),
-                )
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
-                        view.nav_open_project_menu(id, Some(event.position), window, cx);
-                    }),
-                );
-            if let Some(input) = editing {
-                row = row.child(Input::new(&input).w_full());
-            } else {
-                row = row.child(super::sidebar_ui::truncated_label(
-                    format!("nav-label-{index}"),
-                    display_name.clone(),
-                    Some(format!("{display_name} · {root_display}")),
-                ));
-                if root_status != ProjectRootStatus::Ready {
-                    // 状态徽标与直接重定位入口：不把处理方式只藏在右键菜单。
-                    let (status_text, status_color) = match root_status {
-                        ProjectRootStatus::RelocationRequired => (
-                            language.text(Message::NavRootRelocationRequired),
-                            cx.theme().warning,
-                        ),
-                        ProjectRootStatus::Inaccessible => (
-                            language.text(Message::NavRootInaccessible),
-                            cx.theme().danger,
-                        ),
-                        ProjectRootStatus::Ready => unreachable!(),
-                    };
-                    row = row
-                        .child(
-                            div()
-                                .debug_selector(move || format!("nav-root-status-{index}"))
-                                .px_1()
-                                .text_xs()
-                                .text_color(status_color)
-                                .child(status_text),
-                        )
-                        .child(
-                            div()
-                                .id(("nav-relocate", index))
-                                .px_1()
-                                .cursor_pointer()
-                                .text_xs()
-                                .aria_label(language.text(Message::NavRootRelocate))
-                                .debug_selector(move || format!("nav-relocate-{index}"))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |view, _, window, cx| {
-                                        // 重定位按钮独占命中：不得把同一点击升级为项目激活。
-                                        cx.stop_propagation();
-                                        view.nav_relocate(id, window, cx);
-                                    }),
-                                )
-                                .child(language.text(Message::NavRootRelocate)),
-                        );
-                }
-                row = row.child(
-                    div()
-                        .id(("nav-remove", index))
-                        .px_1()
-                        .cursor_pointer()
-                        .aria_label(language.text(Message::SidebarNavRemoveProject))
-                        .tooltip({
-                            let text = language.text(Message::SidebarNavRemoveProject).to_owned();
-                            move |window, cx| {
-                                gpui_component::tooltip::Tooltip::new(text.clone())
-                                    .build(window, cx)
-                            }
-                        })
-                        .debug_selector(move || format!("nav-remove-{index}"))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, window, cx| {
-                                // 移除按钮独占命中：不得把同一点击升级为项目激活。
-                                cx.stop_propagation();
-                                view.nav_remove(id, window, cx);
-                            }),
-                        )
-                        .child("×"),
-                );
-            }
-            list = list.child(row);
-            for (agent_index, agent) in agents {
-                list = list.child(super::nav_agents::render_agent_row(
-                    project_index,
-                    agent_index,
-                    &agent,
-                    focused
-                        == Some(super::nav::NavFocusRow::Agent {
-                            project: id,
-                            terminal: agent.terminal_id,
-                        }),
-                    cx,
-                ));
-            }
-        }
-        panel = panel.child(list);
+        return panel.into_any_element();
     }
-    panel.into_any_element()
+    if scroll_active {
+        if let Some(index) = active_index {
+            scroll.scroll_to_item(index);
+        }
+        if let Some(runtime) = view.nav.as_mut() {
+            runtime.scroll_active = false;
+        }
+    }
+    let Some(runtime) = view.nav.as_ref() else {
+        return panel.into_any_element();
+    };
+    let mut list = div()
+        .id("nav-list")
+        .debug_selector(|| "nav-list".to_owned())
+        .flex()
+        .flex_col()
+        .flex_grow(1.0)
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .text_sm();
+    for (index, (project_index, agent_indices)) in visible.into_iter().enumerate() {
+        let project = &runtime.projects[project_index];
+        let id = project.id;
+        let active = project.active;
+        let root_status = project.root_status;
+        let editing = rename
+            .as_ref()
+            .filter(|(project_id, _)| *project_id == id)
+            .map(|(_, input)| input.clone());
+        let mut row = div()
+            .id(("nav-project", index))
+            .debug_selector(move || format!("nav-project-{index}"))
+            .h(ui::px(24.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .rounded_sm()
+            .when(active, |element| {
+                element
+                    .bg(cx.theme().sidebar_selected_bg())
+                    .text_color(cx.theme().foreground)
+            })
+            .when(!active, |element| {
+                element
+                    .text_color(cx.theme().muted_foreground)
+                    .hover(|element| element.bg(cx.theme().sidebar_hover_bg()))
+            })
+            // 键盘焦点与活跃项目是不同事实：焦点用强调色描边，
+            // 非活跃焦点行用 hover 底色，避免与活跃行同色混淆。
+            .when(
+                focused == Some(super::nav::NavFocusRow::Project(id)),
+                |element| {
+                    element
+                        .border_1()
+                        .border_color(cx.theme().accent)
+                        .when(!active, |element| element.bg(cx.theme().sidebar_hover_bg()))
+                },
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, window, cx| {
+                    view.nav_activate(id, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |view, event: &gpui::MouseDownEvent, window, cx| {
+                    view.nav_open_project_menu(id, Some(event.position), window, cx);
+                }),
+            );
+        if let Some(input) = editing {
+            row = row.child(Input::new(&input).w_full());
+        } else {
+            row = row.child(super::sidebar_ui::truncated_label(
+                format!("nav-label-{index}"),
+                project.display_name.clone(),
+                Some(format!(
+                    "{} · {}",
+                    project.display_name, project.root_display
+                )),
+            ));
+            if root_status != ProjectRootStatus::Ready {
+                // 状态徽标与直接重定位入口：不把处理方式只藏在右键菜单。
+                let (status_text, status_color) = match root_status {
+                    ProjectRootStatus::RelocationRequired => (
+                        language.text(Message::NavRootRelocationRequired),
+                        cx.theme().warning,
+                    ),
+                    ProjectRootStatus::Inaccessible => (
+                        language.text(Message::NavRootInaccessible),
+                        cx.theme().danger,
+                    ),
+                    ProjectRootStatus::Ready => unreachable!(),
+                };
+                row = row
+                    .child(
+                        div()
+                            .debug_selector(move || format!("nav-root-status-{index}"))
+                            .px_1()
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(status_text),
+                    )
+                    .child(
+                        div()
+                            .id(("nav-relocate", index))
+                            .px_1()
+                            .cursor_pointer()
+                            .text_xs()
+                            .aria_label(language.text(Message::NavRootRelocate))
+                            .debug_selector(move || format!("nav-relocate-{index}"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |view, _, window, cx| {
+                                    // 重定位按钮独占命中：不得把同一点击升级为项目激活。
+                                    cx.stop_propagation();
+                                    view.nav_relocate(id, window, cx);
+                                }),
+                            )
+                            .child(language.text(Message::NavRootRelocate)),
+                    );
+            }
+            row = row.child(
+                div()
+                    .id(("nav-remove", index))
+                    .px_1()
+                    .cursor_pointer()
+                    .aria_label(language.text(Message::SidebarNavRemoveProject))
+                    .tooltip({
+                        let text = language.text(Message::SidebarNavRemoveProject).to_owned();
+                        move |window, cx| {
+                            gpui_component::tooltip::Tooltip::new(text.clone()).build(window, cx)
+                        }
+                    })
+                    .debug_selector(move || format!("nav-remove-{index}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, window, cx| {
+                            // 移除按钮独占命中：不得把同一点击升级为项目激活。
+                            cx.stop_propagation();
+                            view.nav_remove(id, window, cx);
+                        }),
+                    )
+                    .child("×"),
+            );
+        }
+        list = list.child(row);
+        for agent_index in agent_indices {
+            let agent = &project.agents[agent_index];
+            list = list.child(super::nav_agents::render_agent_row(
+                project_index,
+                agent_index,
+                agent,
+                focused
+                    == Some(super::nav::NavFocusRow::Agent {
+                        project: id,
+                        terminal: agent.terminal_id,
+                    }),
+                cx,
+            ));
+        }
+    }
+    panel.child(list).into_any_element()
 }
