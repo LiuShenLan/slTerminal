@@ -5,9 +5,6 @@ use std::ops::{Index, IndexMut, Range};
 use std::sync::Arc;
 use std::{cmp, mem, ptr, str};
 
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
-
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as Base64;
 use bitflags::bitflags;
@@ -243,9 +240,6 @@ pub struct Config {
     /// Whether to enable kitty keyboard protocol.
     pub kitty_keyboard: bool,
 
-    /// OSC52 support mode.
-    pub osc52: Osc52,
-
     /// Use ConPTY's primary-screen row anchoring during resize.
     ///
     /// ConPTY keeps painting absolute cursor coordinates after silently
@@ -262,32 +256,9 @@ impl Default for Config {
             semantic_escape_chars: SEMANTIC_ESCAPE_CHARS.to_owned(),
             default_cursor_style: Default::default(),
             kitty_keyboard: Default::default(),
-            osc52: Default::default(),
             conpty_resize: false,
         }
     }
-}
-
-/// OSC 52 behavior.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(
-    feature = "serde",
-    derive(Serialize, Deserialize),
-    serde(rename_all = "lowercase")
-)]
-pub enum Osc52 {
-    /// The handling of the escape sequence is disabled.
-    Disabled,
-    /// Only copy sequence is accepted.
-    ///
-    /// This option is the default as a compromise between entirely
-    /// disabling it (the most secure) and allowing `paste` (the less secure).
-    #[default]
-    OnlyCopy,
-    /// Only paste sequence is accepted.
-    OnlyPaste,
-    /// Both are accepted.
-    CopyPaste,
 }
 
 /// Whether the grid may re-merge soft-wrapped rows when it grows wider.
@@ -1547,14 +1518,9 @@ impl<T: EventListener> Handler for Term<T> {
         self.colors[index] = None;
     }
 
-    /// Store data into clipboard.
+    /// Store data into clipboard; OSC 52 只写不读。
     #[inline]
     fn clipboard_store(&mut self, clipboard: u8, base64: &[u8]) {
-        if !matches!(self.config.osc52, Osc52::OnlyCopy | Osc52::CopyPaste) {
-            debug!("Denied osc52 store");
-            return;
-        }
-
         let clipboard_type = match clipboard {
             b'c' => ClipboardType::Clipboard,
             b'p' | b's' => ClipboardType::Selection,
@@ -1569,30 +1535,9 @@ impl<T: EventListener> Handler for Term<T> {
         }
     }
 
-    /// Load data from clipboard.
+    /// Load data from clipboard: 明确拒绝，不读取剪贴板也不回写 PTY。
     #[inline]
-    fn clipboard_load(&mut self, clipboard: u8, terminator: &str) {
-        if !matches!(self.config.osc52, Osc52::OnlyPaste | Osc52::CopyPaste) {
-            debug!("Denied osc52 load");
-            return;
-        }
-
-        let clipboard_type = match clipboard {
-            b'c' => ClipboardType::Clipboard,
-            b'p' | b's' => ClipboardType::Selection,
-            _ => return,
-        };
-
-        let terminator = terminator.to_owned();
-
-        self.event_proxy.send_event(Event::ClipboardLoad(
-            clipboard_type,
-            Arc::new(move |text| {
-                let base64 = Base64.encode(text);
-                format!("\x1b]52;{};{}{}", clipboard as char, base64, terminator)
-            }),
-        ));
-    }
+    fn clipboard_load(&mut self, _clipboard: u8, _terminator: &str) {}
 
     #[inline]
     fn clear_screen(&mut self, mode: ansi::ClearMode) {

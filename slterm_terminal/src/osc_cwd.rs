@@ -26,13 +26,8 @@
 /// shorter; anything longer is not a directory report and gets dropped.
 const MAX_PAYLOAD: usize = 4096;
 
-/// Cap for OSC 1337 inline-image payloads (metadata plus base64). Anything
-/// larger is dropped while it is still arriving rather than buffered forever.
-const MAX_IMAGE_PAYLOAD: usize = 12 * 1024 * 1024;
-/// A compressed image can expand by orders of magnitude. Keep a 4K screenshot
-/// comfortably inside the budget, but reject image bombs before a decoder sees
-/// them. The frontend repeats this check as a defense-in-depth boundary.
-const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
+/// Cap for OSC 1337 `SetUserVar` payloads (8 KiB decoded base64 plus envelope).
+const MAX_USER_VAR_PAYLOAD: usize = 16 * 1024;
 
 /// An OSC event recognized by the sniffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,15 +57,6 @@ pub enum OscEvent {
     /// 把未知码当成非法而丢掉，等于让进度条卡在最后一个状态上
     /// 永远不消失。映射交给消费端。
     Progress { state: u8, value: Option<u8> },
-    /// OSC 1337 `File=...inline=1:<base64>` — an inline image.
-    /// Only static PNG/JPEG/GIF input is accepted; animated GIFs are rendered
-    /// as their first frame by the frontend.
-    /// `width`/`height` come from the encoded image header, in pixels.
-    InlineImage {
-        data: Vec<u8>,
-        width: u32,
-        height: u32,
-    },
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -295,9 +281,8 @@ impl SnifferObserver<'_> {
         if !*self.interested {
             return;
         }
-        // Inline images are the one legitimately huge OSC we buffer.
         let cap = if self.payload.starts_with(b"1337;") {
-            MAX_IMAGE_PAYLOAD
+            MAX_USER_VAR_PAYLOAD
         } else {
             MAX_PAYLOAD
         };
@@ -353,10 +338,7 @@ fn parse_osc(payload: &[u8]) -> Option<OscEvent> {
         return Some(OscEvent::Cwd(trim_trailing_separators(s).to_string()));
     }
     if let Some(rest) = payload.strip_prefix(b"1337;") {
-        if let Some(var) = rest.strip_prefix(b"SetUserVar=") {
-            return parse_user_var(var);
-        }
-        return parse_osc1337_image(rest);
+        return rest.strip_prefix(b"SetUserVar=").and_then(parse_user_var);
     }
     if let Some(rest) = payload.strip_prefix(b"133;") {
         // Semantic prompt zones. `A` may carry optional
@@ -440,130 +422,6 @@ fn parse_user_var(rest: &[u8]) -> Option<OscEvent> {
     })
 }
 
-/// Parse an OSC 1337 body (`File=key=value;...:<base64>`) into an inline
-/// image event. Only `inline=1` PNG/JPEG/GIF payloads are accepted;
-/// `width`/`height` come from the encoded file rather than terminal params, so
-/// broken or hostile metadata cannot lie about the allocation size.
-fn parse_osc1337_image(rest: &[u8]) -> Option<OscEvent> {
-    use base64::Engine as _;
-
-    let rest = rest.strip_prefix(b"File=")?;
-    let colon = rest.iter().position(|&b| b == b':')?;
-    let (args, data) = (&rest[..colon], &rest[colon + 1..]);
-
-    // `inline=1` is required — without it the protocol semantics are "download".
-    let inline = args.split(|&b| b == b';').any(|arg| arg == b"inline=1");
-    if !inline {
-        return None;
-    }
-
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(data)
-        .or_else(|_| {
-            // Some emitters wrap base64 in whitespace/newlines; strip and retry.
-            let cleaned: Vec<u8> = data
-                .iter()
-                .copied()
-                .filter(|b| !b.is_ascii_whitespace())
-                .collect();
-            base64::engine::general_purpose::STANDARD.decode(&cleaned)
-        })
-        .ok()?;
-
-    let (width, height) = image_dimensions(&data)?;
-    let pixels = u64::from(width).checked_mul(u64::from(height))?;
-    if pixels > MAX_IMAGE_PIXELS {
-        return None;
-    }
-    Some(OscEvent::InlineImage {
-        data,
-        width,
-        height,
-    })
-}
-
-/// Read dimensions from the supported formats without allocating their pixel
-/// buffers. This is deliberately a small sniffer, not a decoder: the frontend
-/// still validates and decodes the bytes in a bounded background job.
-fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
-    png_dimensions(data)
-        .or_else(|| gif_dimensions(data))
-        .or_else(|| jpeg_dimensions(data))
-}
-
-fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
-    const MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
-    if png.len() < 24 || !png.starts_with(MAGIC) || &png[12..16] != b"IHDR" {
-        return None;
-    }
-    let width = u32::from_be_bytes(png[16..20].try_into().ok()?);
-    let height = u32::from_be_bytes(png[20..24].try_into().ok()?);
-    valid_dimensions(width, height)
-}
-
-fn gif_dimensions(gif: &[u8]) -> Option<(u32, u32)> {
-    if gif.len() < 10 || !(gif.starts_with(b"GIF87a") || gif.starts_with(b"GIF89a")) {
-        return None;
-    }
-    let width = u16::from_le_bytes(gif[6..8].try_into().ok()?) as u32;
-    let height = u16::from_le_bytes(gif[8..10].try_into().ok()?) as u32;
-    valid_dimensions(width, height)
-}
-
-fn jpeg_dimensions(jpeg: &[u8]) -> Option<(u32, u32)> {
-    if jpeg.len() < 4 || !jpeg.starts_with(&[0xff, 0xd8]) {
-        return None;
-    }
-
-    let mut offset = 2;
-    while offset < jpeg.len() {
-        while jpeg.get(offset) == Some(&0xff) {
-            offset += 1;
-        }
-        let marker = *jpeg.get(offset)?;
-        offset += 1;
-
-        // Standalone markers have no length field.
-        if marker == 0xd8 || marker == 0xd9 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
-            continue;
-        }
-
-        let segment_len =
-            u16::from_be_bytes(jpeg.get(offset..offset + 2)?.try_into().ok()?) as usize;
-        if segment_len < 2 || offset.checked_add(segment_len)? > jpeg.len() {
-            return None;
-        }
-
-        let is_start_of_frame = matches!(
-            marker,
-            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
-        );
-        if is_start_of_frame {
-            if segment_len < 7 {
-                return None;
-            }
-            let height =
-                u16::from_be_bytes(jpeg.get(offset + 3..offset + 5)?.try_into().ok()?) as u32;
-            let width =
-                u16::from_be_bytes(jpeg.get(offset + 5..offset + 7)?.try_into().ok()?) as u32;
-            return valid_dimensions(width, height);
-        }
-
-        // Start-of-scan is followed by entropy-coded data; a valid dimensions
-        // marker must have appeared before it.
-        if marker == 0xda {
-            return None;
-        }
-        offset += segment_len;
-    }
-    None
-}
-
-fn valid_dimensions(width: u32, height: u32) -> Option<(u32, u32)> {
-    (width > 0 && height > 0 && u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS)
-        .then_some((width, height))
-}
-
 /// Decode an OSC 7 body (`file://HOST/PATH`) into a native path.
 fn parse_osc7_uri(rest: &[u8]) -> Option<String> {
     let s = std::str::from_utf8(rest).ok()?.trim();
@@ -636,43 +494,6 @@ fn hex_val(c: u8) -> Option<u8> {
         _ => None,
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn events(bytes: &[u8]) -> Vec<(usize, OscEvent)> {
-        CwdSniffer::default().feed(bytes)
-    }
-
-    /// A minimal valid 1x1 transparent PNG.
-    const TINY_PNG: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
-        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
-
-    fn inline_image_osc(data: &[u8]) -> Vec<u8> {
-        use base64::Engine as _;
-        let b64 = base64::engine::general_purpose::STANDARD.encode(data);
-        let mut seq = b"\x1b]1337;File=name=eC5wbmc=;size=70;inline=1:".to_vec();
-        seq.extend_from_slice(b64.as_bytes());
-        seq.push(0x07);
-        seq
-    }
-
-    #[test]
-    fn osc1337_rejects_video_unknown_formats_and_pixel_bombs() {
-        assert!(events(&inline_image_osc(b"\0\0\0\x18ftypmp42not-an-image")).is_empty());
-
-        let mut oversized = TINY_PNG.to_vec();
-        oversized[16..20].copy_from_slice(&5000u32.to_be_bytes());
-        oversized[20..24].copy_from_slice(&5000u32.to_be_bytes());
-        assert!(events(&inline_image_osc(&oversized)).is_empty());
-    }
-}
-
 #[cfg(test)]
 mod invariant_tests {
     use super::*;

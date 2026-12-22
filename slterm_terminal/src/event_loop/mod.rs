@@ -39,9 +39,6 @@ pub(crate) const READ_BUFFER_SIZE: usize = 64 * 1024;
 /// Max bytes to read from the PTY while the terminal is locked.
 const MAX_LOCKED_READ: usize = u16::MAX as usize;
 
-/// Upper bound on rows an inline image may reserve by injecting linefeeds.
-const MAX_INLINE_IMAGE_ROWS: usize = 1024;
-
 /// ConPTY 光标对账的静默期：最后一次 resize 提交后等这么久再探针，给
 /// conhost 的内部整理（缓冲区塌缩/重锚）和 shell 的 resize 反应留时间。
 const ALIGN_DELAY: Duration = Duration::from_millis(120);
@@ -288,34 +285,6 @@ impl StreamProcessor {
                     terminal.slterm_add_prompt_mark();
                 }
                 OscEvent::PromptInput => terminal.slterm_mark_prompt_input(),
-                OscEvent::InlineImage {
-                    data,
-                    width,
-                    height,
-                } => {
-                    let (cell_w, cell_h) = self.window_size.map_or((9.0, 20.0), |ws| {
-                        (f32::from(ws.cell_width), f32::from(ws.cell_height))
-                    });
-                    let max_w = terminal.columns() as f32 * cell_w;
-                    let scale = (max_w / width as f32).min(1.0);
-                    let disp_w = width as f32 * scale;
-                    let disp_h = height as f32 * scale;
-                    let rows = (disp_h / cell_h).ceil().max(1.0) as usize;
-                    if rows > MAX_INLINE_IMAGE_ROWS {
-                        log::debug!("Dropping oversized inline image: {rows} rows");
-                        continue;
-                    }
-                    let abs_line = terminal.slterm_cursor_abs_line();
-                    for _ in 0..=rows {
-                        self.advance(terminal, b"\r\n");
-                    }
-                    event_proxy.send_event(Event::InlineImage {
-                        data: std::sync::Arc::new(data),
-                        abs_line,
-                        width: disp_w,
-                        height: disp_h,
-                    });
-                }
             }
         }
         let filtered = self.osc_gate.filter(&bytes[advanced..]);

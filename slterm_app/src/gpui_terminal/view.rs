@@ -473,9 +473,6 @@ impl TerminalView {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
             }
-            TermEvent::ClipboardLoad(_, _) => {
-                // 不读取系统剪贴板，也不向请求方返回空串伪装成功。
-            }
             TermEvent::ColorRequest(index, formatter) => {
                 let reply = self.frame.as_ref().map(|frame| {
                     self.palette
@@ -566,7 +563,6 @@ impl TerminalView {
                     crate::taskbar::TaskProgress::from_osc(state, value),
                 ));
             }
-            TermEvent::InlineImage { .. } => {}
             TermEvent::UserVar { .. } => {}
         }
     }

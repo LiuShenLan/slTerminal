@@ -32,18 +32,6 @@ pub enum Event {
         trusted: bool,
     },
 
-    /// An OSC 1337 inline image, sniffed out of the PTY stream.
-    ///
-    /// `abs_line` anchors the image's top row in the grid's absolute line
-    /// numbering (see `Grid::scrolled_out`); `width`/`height` are the display
-    /// size in pixels, already scaled to fit the terminal width.
-    InlineImage {
-        data: Arc<Vec<u8>>,
-        abs_line: usize,
-        width: f32,
-        height: f32,
-    },
-
     /// OSC 133;C — a command started executing in this pane.
     CommandStart,
 
@@ -64,15 +52,6 @@ pub enum Event {
 
     /// Request to store a text string in the clipboard.
     ClipboardStore(ClipboardType, String),
-
-    /// Request to write the contents of the clipboard to the PTY.
-    ///
-    /// The attached function is a formatter which will correctly transform the clipboard content
-    /// into the expected escape sequence format.
-    ClipboardLoad(
-        ClipboardType,
-        Arc<dyn Fn(&str) -> String + Sync + Send + 'static>,
-    ),
 
     /// Request to write the RGB value of a color to the PTY.
     ///
@@ -114,24 +93,11 @@ impl Debug for Event {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Event::ClipboardStore(ty, text) => write!(f, "ClipboardStore({ty:?}, {text})"),
-            Event::ClipboardLoad(ty, _) => write!(f, "ClipboardLoad({ty:?})"),
             Event::TextAreaSizeRequest(_) => write!(f, "TextAreaSizeRequest"),
             Event::ColorRequest(index, _) => write!(f, "ColorRequest({index})"),
             Event::PtyWrite(text) => write!(f, "PtyWrite({text})"),
             Event::Title(title) => write!(f, "Title({title})"),
             Event::CwdReport { cwd, trusted } => write!(f, "CwdReport({cwd}, trusted={trusted})"),
-            Event::InlineImage {
-                data,
-                abs_line,
-                width,
-                height,
-            } => {
-                write!(
-                    f,
-                    "InlineImage({} bytes @{abs_line}, {width}x{height})",
-                    data.len()
-                )
-            }
             Event::CommandStart => write!(f, "CommandStart"),
             Event::CommandDone { exit_code } => write!(f, "CommandDone({exit_code:?})"),
             Event::UserVar { name, value } => {
