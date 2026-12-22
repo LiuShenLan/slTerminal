@@ -84,45 +84,34 @@ impl DocumentRegistry {
         disk_baseline: Arc<[u8]>,
         external_conflict: Option<DocumentConflict>,
     ) -> Result<(), ReauthorizationError> {
-        if let Some(existing) = self.existing(&location)
-            && existing != id
-        {
-            return Err(ReauthorizationError::LocationConflict(existing));
-        }
-        if let Some(owner) = self.path_owner(location.canonical_path())
-            && owner != id
+        if let Some(owner) = self
+            .existing(&location)
+            .filter(|&existing| existing != id)
+            .or_else(|| {
+                self.path_owner(location.canonical_path())
+                    .filter(|&owner| owner != id)
+            })
+            .or_else(|| self.conflicting_identity_owner(id, &location))
         {
             return Err(ReauthorizationError::LocationConflict(owner));
         }
-        if let Some(owner) = self.conflicting_identity_owner(id, &location) {
-            return Err(ReauthorizationError::LocationConflict(owner));
-        }
-        let (read_revoked, external_generation) = {
-            let session = self
-                .session(id)
-                .ok_or(ReauthorizationError::DocumentNotFound(id))?;
-            (session.read_revoked, session.external_generation)
-        };
-        if !read_revoked {
-            return Err(ReauthorizationError::NotReadRevoked);
-        }
-        let Some(next) = external_generation.checked_add(1) else {
-            return Err(ReauthorizationError::GenerationExhausted);
-        };
         let session = self
             .session_mut(id)
             .ok_or(ReauthorizationError::DocumentNotFound(id))?;
+        if !session.read_revoked {
+            return Err(ReauthorizationError::NotReadRevoked);
+        }
+        let next = session
+            .external_generation
+            .checked_add(1)
+            .ok_or(ReauthorizationError::GenerationExhausted)?;
+        let previous_identity = session.location.file_identity();
         session.external_generation = next;
         session.location = location;
         session.disk_baseline = disk_baseline;
         session.external_conflict = external_conflict;
         session.read_revoked = false;
-        self.rebind_path(id);
-        self.refresh_identity(
-            id,
-            self.session(id)
-                .and_then(|session| session.location().file_identity()),
-        );
+        self.sync_location_index(id, previous_identity, true, true);
         Ok(())
     }
 }
@@ -155,8 +144,7 @@ mod tests {
         )
     }
 
-    #[test]
-    fn recovered_document_preserves_state_ids_without_undo_history() {
+    fn revoked_registry() -> DocumentRegistry {
         let mut registry = DocumentRegistry::new();
         registry
             .restore(
@@ -174,6 +162,12 @@ mod tests {
                 },
             )
             .unwrap();
+        registry
+    }
+
+    #[test]
+    fn recovered_document_preserves_state_ids_without_undo_history() {
+        let mut registry = revoked_registry();
 
         let session = registry.session(id()).unwrap();
         assert_eq!(session.text().unwrap().to_string(), "draft");
@@ -189,23 +183,7 @@ mod tests {
 
     #[test]
     fn explicit_reauthorization_preserves_draft_and_records_disk_conflict() {
-        let mut registry = DocumentRegistry::new();
-        registry
-            .restore(
-                id(),
-                DocumentRecovery {
-                    location: location(None),
-                    body: Rope::from_str("draft").into(),
-                    saved_state: state('a'),
-                    current_state: state('b'),
-                    disk_baseline: Arc::default(),
-                    metadata: DocumentMetadata::default(),
-                    saved_encoding: Default::default(),
-                    read_revoked: true,
-                    external_conflict: None,
-                },
-            )
-            .unwrap();
+        let mut registry = revoked_registry();
         let actual = location(Some(9));
         let baseline: Arc<[u8]> = Arc::from(b"changed on disk".as_slice());
         registry

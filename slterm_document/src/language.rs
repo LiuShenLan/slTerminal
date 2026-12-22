@@ -206,6 +206,34 @@ macro_rules! descriptor {
             folds: Some($folds),
         }
     };
+    (
+        $id:ident,
+        [$($extension:literal),* $(,)?],
+        [$($alias:literal),* $(,)?],
+        $grammar:expr,
+        $highlights:expr,
+        $folds:expr
+    ) => {
+        descriptor!($id, [$($extension),*], [], [$($alias),*], $grammar, $highlights, $folds)
+    };
+}
+
+macro_rules! grammar_free_descriptor {
+    (
+        $id:ident,
+        [$($extension:literal),* $(,)?],
+        [$($alias:literal),* $(,)?]
+    ) => {
+        LanguageDescriptor {
+            id: LanguageId::$id,
+            extensions: &[$($extension),*],
+            filenames: &[],
+            markdown_aliases: &[$($alias),*],
+            grammar: || None,
+            highlights: || None,
+            folds: None,
+        }
+    };
 }
 
 const FOLD_BLOCK: &str = "(block) @fold";
@@ -217,7 +245,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Rust,
         ["rs"],
-        [],
         ["rust", "rs"],
         || Some(tree_sitter_rust::LANGUAGE.into()),
         || Some(tree_sitter_rust::HIGHLIGHTS_QUERY.to_owned()),
@@ -226,7 +253,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Markdown,
         ["md", "markdown", "mdown", "mkd"],
-        [],
         ["md", "markdown", "mdown", "mkd"],
         || Some(tree_sitter_md::LANGUAGE.into()),
         || Some(tree_sitter_md::HIGHLIGHT_QUERY_BLOCK.to_owned()),
@@ -235,7 +261,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Python,
         ["py", "pyi", "pyw"],
-        [],
         ["python", "py", "pyi", "pyw"],
         || Some(tree_sitter_python::LANGUAGE.into()),
         || Some(tree_sitter_python::HIGHLIGHTS_QUERY.to_owned()),
@@ -244,7 +269,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         JavaScript,
         ["js", "mjs", "cjs"],
-        [],
         ["javascript", "js", "mjs", "cjs", "node"],
         || Some(tree_sitter_javascript::LANGUAGE.into()),
         || Some(tree_sitter_javascript::HIGHLIGHT_QUERY.to_owned()),
@@ -253,7 +277,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         TypeScript,
         ["ts", "mts", "cts"],
-        [],
         ["typescript", "ts", "mts", "cts"],
         || Some(tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()),
         || Some(tree_sitter_typescript::HIGHLIGHTS_QUERY.to_owned()),
@@ -262,7 +285,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Tsx,
         ["tsx"],
-        [],
         ["tsx"],
         || Some(tree_sitter_typescript::LANGUAGE_TSX.into()),
         || Some(tree_sitter_typescript::HIGHLIGHTS_QUERY.to_owned()),
@@ -271,7 +293,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Jsx,
         ["jsx"],
-        [],
         ["jsx"],
         || Some(tree_sitter_javascript::LANGUAGE.into()),
         || Some(format!(
@@ -284,7 +305,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         C,
         ["c", "h"],
-        [],
         ["c", "h"],
         || Some(tree_sitter_c::LANGUAGE.into()),
         || Some(tree_sitter_c::HIGHLIGHT_QUERY.to_owned()),
@@ -293,7 +313,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Cpp,
         ["cpp", "cc", "cxx", "hpp", "hh"],
-        [],
         ["cpp", "c++", "cc", "cxx", "hpp", "hh"],
         || Some(tree_sitter_cpp::LANGUAGE.into()),
         || Some(tree_sitter_cpp::HIGHLIGHT_QUERY.to_owned()),
@@ -302,7 +321,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         CSharp,
         ["cs"],
-        [],
         ["csharp", "cs", "c#"],
         || Some(tree_sitter_c_sharp::LANGUAGE.into()),
         || Some(tree_sitter_c_sharp::HIGHLIGHTS_QUERY.to_owned()),
@@ -311,7 +329,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Go,
         ["go"],
-        [],
         ["go", "golang"],
         || Some(tree_sitter_go::LANGUAGE.into()),
         || Some(tree_sitter_go::HIGHLIGHTS_QUERY.to_owned()),
@@ -320,7 +337,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Java,
         ["java"],
-        [],
         ["java"],
         || Some(tree_sitter_java::LANGUAGE.into()),
         || Some(tree_sitter_java::HIGHLIGHTS_QUERY.to_owned()),
@@ -329,7 +345,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Bash,
         ["sh", "bash", "zsh"],
-        [],
         ["bash", "sh", "shell", "zsh"],
         || Some(tree_sitter_bash::LANGUAGE.into()),
         || Some(tree_sitter_bash::HIGHLIGHT_QUERY.to_owned()),
@@ -338,7 +353,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         PowerShell,
         ["ps1", "psm1", "psd1"],
-        [],
         ["powershell", "ps1", "psm1", "psd1", "pwsh"],
         || Some(tree_sitter_powershell::LANGUAGE.into()),
         || Some(tree_sitter_powershell::HIGHLIGHTS_QUERY.to_owned()),
@@ -347,7 +361,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Toml,
         ["toml"],
-        [],
         ["toml"],
         || Some(tree_sitter_toml_ng::LANGUAGE.into()),
         || Some(tree_sitter_toml_ng::HIGHLIGHTS_QUERY.to_owned()),
@@ -356,7 +369,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Yaml,
         ["yaml", "yml"],
-        [],
         ["yaml", "yml"],
         || Some(tree_sitter_yaml::LANGUAGE.into()),
         || Some(tree_sitter_yaml::HIGHLIGHTS_QUERY.to_owned()),
@@ -365,7 +377,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Json,
         ["json", "jsonl", "ndjson"],
-        [],
         ["json", "jsonl", "ndjson"],
         || Some(tree_sitter_json::LANGUAGE.into()),
         || Some(tree_sitter_json::HIGHLIGHTS_QUERY.to_owned()),
@@ -374,7 +385,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Jsonc,
         ["jsonc", "json5"],
-        [],
         ["jsonc", "json5"],
         || Some(tree_sitter_json5::LANGUAGE.into()),
         || Some(tree_sitter_json5::HIGHLIGHTS_QUERY.to_owned()),
@@ -383,7 +393,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Html,
         ["html", "htm"],
-        [],
         ["html", "htm"],
         || Some(tree_sitter_html::LANGUAGE.into()),
         || Some(tree_sitter_html::HIGHLIGHTS_QUERY.to_owned()),
@@ -392,7 +401,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Css,
         ["css"],
-        [],
         ["css"],
         || Some(tree_sitter_css::LANGUAGE.into()),
         || Some(tree_sitter_css::HIGHLIGHTS_QUERY.to_owned()),
@@ -401,7 +409,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Scss,
         ["scss"],
-        [],
         ["scss"],
         || Some(tree_sitter_scss::language()),
         || Some(tree_sitter_scss::HIGHLIGHTS_QUERY.to_owned()),
@@ -410,7 +417,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Less,
         ["less"],
-        [],
         ["less"],
         || Some(tree_sitter_less::language()),
         || Some(tree_sitter_less::HIGHLIGHTS_QUERY.to_owned()),
@@ -419,7 +425,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Xml,
         ["xml", "svg"],
-        [],
         ["xml", "svg"],
         || Some(tree_sitter_xml::LANGUAGE_XML.into()),
         || Some(tree_sitter_xml::XML_HIGHLIGHT_QUERY.to_owned()),
@@ -428,7 +433,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Sql,
         ["sql"],
-        [],
         ["sql"],
         || Some(tree_sitter_sequel::LANGUAGE.into()),
         || Some(tree_sitter_sequel::HIGHLIGHTS_QUERY.to_owned()),
@@ -437,7 +441,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Ini,
         ["ini", "cfg", "conf"],
-        [],
         ["ini", "cfg", "conf"],
         || Some(tree_sitter_ini::LANGUAGE.into()),
         || Some(tree_sitter_ini::HIGHLIGHTS_QUERY.to_owned()),
@@ -446,7 +449,6 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
     descriptor!(
         Diff,
         ["diff", "patch"],
-        [],
         ["diff", "patch"],
         || Some(tree_sitter_diff::LANGUAGE.into()),
         || Some(tree_sitter_diff::HIGHLIGHTS_QUERY.to_owned()),
@@ -470,24 +472,12 @@ static DESCRIPTORS: &[LanguageDescriptor] = &[
         || Some(tree_sitter_make::HIGHLIGHTS_QUERY.to_owned()),
         "(rule) @fold"
     ),
-    LanguageDescriptor {
-        id: LanguageId::Mermaid,
-        extensions: &[],
-        filenames: &[],
-        markdown_aliases: &["mermaid"],
-        grammar: || None,
-        highlights: || None,
-        folds: None,
-    },
-    LanguageDescriptor {
-        id: LanguageId::PlainText,
-        extensions: &["txt", "log", "text"],
-        filenames: &[],
-        markdown_aliases: &["text", "txt", "log", "plain", "plaintext"],
-        grammar: || None,
-        highlights: || None,
-        folds: None,
-    },
+    grammar_free_descriptor!(Mermaid, [], ["mermaid"]),
+    grammar_free_descriptor!(
+        PlainText,
+        ["txt", "log", "text"],
+        ["text", "txt", "log", "plain", "plaintext"]
+    ),
 ];
 
 #[cfg(test)]

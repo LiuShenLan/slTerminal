@@ -124,6 +124,51 @@ struct ReloadInput {
     new_state: TextStateId,
 }
 
+impl ReloadInput {
+    fn from_change(change: DocumentExternalChange) -> Result<Self, ExternalChangeError> {
+        let DocumentExternalChange::Reload {
+            request,
+            content,
+            disk_baseline,
+            metadata,
+            location,
+            new_state,
+        } = change
+        else {
+            return Err(ExternalChangeError::UnsupportedChange);
+        };
+        Ok(Self {
+            request,
+            content,
+            disk_baseline,
+            metadata,
+            location,
+            new_state,
+        })
+    }
+}
+
+fn ensure_same_file_identity(
+    original: &ResolvedPath,
+    location: &ResolvedPath,
+) -> Result<(), ExternalChangeError> {
+    match (original.file_identity(), location.file_identity()) {
+        (Some(original), Some(current)) if original == current => Ok(()),
+        (None, _) => Ok(()),
+        _ => Err(ExternalChangeError::IdentityMismatch),
+    }
+}
+
+fn bump_external_generation(
+    session: &mut crate::DocumentSession,
+) -> Result<(), ExternalChangeError> {
+    session.external_generation = session
+        .external_generation
+        .checked_add(1)
+        .ok_or(ExternalChangeError::ExternalGenerationExhausted)?;
+    Ok(())
+}
+
 #[derive(Clone, Debug)]
 pub enum DocumentExternalChange {
     Reload {
@@ -241,6 +286,19 @@ impl DocumentRegistry {
         Ok(())
     }
 
+    fn apply_conflict(
+        &mut self,
+        request: DocumentExternalRequest,
+        conflict: DocumentConflict,
+        outcome: ExternalApplyOutcome,
+    ) -> Result<ExternalApplyOutcome, ExternalChangeError> {
+        self.validate_external_request(&request)?;
+        let session = self.sessions_mut(request.document_id)?;
+        bump_external_generation(session)?;
+        session.external_conflict = Some(conflict);
+        Ok(outcome)
+    }
+
     pub fn apply_external(
         &mut self,
         change: DocumentExternalChange,
@@ -250,35 +308,16 @@ impl DocumentRegistry {
             DocumentExternalChange::ReadRevoked { request, .. } => {
                 self.validate_external_request(&request)?;
                 let session = self.sessions_mut(request.document_id)?;
-                let Some(next) = session.external_generation.checked_add(1) else {
-                    return Err(ExternalChangeError::ExternalGenerationExhausted);
-                };
-                session.external_generation = next;
+                bump_external_generation(session)?;
                 session.read_revoked = true;
                 Ok(ExternalApplyOutcome::ReadRevoked)
             }
             DocumentExternalChange::Deleted(request) => {
-                self.validate_external_request(&request)?;
                 let conflict = DocumentConflict::deleted(request.location.clone());
-                let session = self.sessions_mut(request.document_id)?;
-                let next = session
-                    .external_generation
-                    .checked_add(1)
-                    .ok_or(ExternalChangeError::ExternalGenerationExhausted)?;
-                session.external_generation = next;
-                session.external_conflict = Some(conflict);
-                Ok(ExternalApplyOutcome::Deleted)
+                self.apply_conflict(request, conflict, ExternalApplyOutcome::Deleted)
             }
             DocumentExternalChange::Conflict { request, conflict } => {
-                self.validate_external_request(&request)?;
-                let session = self.sessions_mut(request.document_id)?;
-                let next = session
-                    .external_generation
-                    .checked_add(1)
-                    .ok_or(ExternalChangeError::ExternalGenerationExhausted)?;
-                session.external_generation = next;
-                session.external_conflict = Some(conflict);
-                Ok(ExternalApplyOutcome::Conflict)
+                self.apply_conflict(request, conflict, ExternalApplyOutcome::Conflict)
             }
             DocumentExternalChange::Relocated { request, location } => {
                 self.validate_external_request(&request)?;
@@ -288,40 +327,18 @@ impl DocumentRegistry {
                 {
                     return Err(ExternalChangeError::TargetOccupied);
                 }
-                match (request.location.file_identity(), location.file_identity()) {
-                    (Some(original), Some(current)) if original == current => {}
-                    (None, _) => {}
-                    _ => return Err(ExternalChangeError::IdentityMismatch),
-                }
+                ensure_same_file_identity(&request.location, &location)?;
                 let id = request.document_id;
-                let session = self.sessions_mut(id)?;
-                session.location = location;
-                self.rebind_path(id);
-                let identity = self
+                let previous_identity = self
                     .session(id)
                     .and_then(|session| session.location.file_identity());
-                self.refresh_identity(id, identity);
+                self.sessions_mut(id)?.location = location;
+                self.sync_location_index(id, previous_identity, true, true);
                 Ok(ExternalApplyOutcome::Relocated)
             }
-            DocumentExternalChange::Reload {
-                request,
-                content,
-                disk_baseline,
-                metadata,
-                location,
-                new_state,
-            } => self.apply_reload(
-                ReloadInput {
-                    request,
-                    content,
-                    disk_baseline,
-                    metadata,
-                    location,
-                    new_state,
-                },
-                false,
-                at,
-            ),
+            change @ DocumentExternalChange::Reload { .. } => {
+                self.apply_reload(ReloadInput::from_change(change)?, false, at)
+            }
         }
     }
 
@@ -340,29 +357,8 @@ impl DocumentRegistry {
         change: DocumentExternalChange,
         at: Instant,
     ) -> Result<ExternalApplyOutcome, ExternalChangeError> {
-        let DocumentExternalChange::Reload {
-            request,
-            content,
-            disk_baseline,
-            metadata,
-            location,
-            new_state,
-        } = change
-        else {
-            return Err(ExternalChangeError::UnsupportedChange);
-        };
-        self.apply_reload(
-            ReloadInput {
-                request,
-                content,
-                disk_baseline,
-                metadata,
-                location,
-                new_state,
-            },
-            true,
-            at,
-        )
+        let reload = ReloadInput::from_change(change)?;
+        self.apply_reload(reload, true, at)
     }
 
     fn apply_reload(
@@ -389,11 +385,7 @@ impl DocumentRegistry {
             {
                 return Err(ExternalChangeError::TargetOccupied);
             }
-            match (request.location.file_identity(), location.file_identity()) {
-                (Some(original), Some(current)) if original == current => {}
-                (None, _) => {}
-                _ => return Err(ExternalChangeError::IdentityMismatch),
-            }
+            ensure_same_file_identity(&request.location, &location)?;
         }
         if self.conflicting_identity_owner(id, &location).is_some() {
             return Err(ExternalChangeError::TargetOccupied);
@@ -481,13 +473,7 @@ impl DocumentRegistry {
         session.saved_encoding = session.metadata.encoding.clone();
         session.location = location;
         session.external_conflict = None;
-        let current_identity = session.location.file_identity();
-        if location_changed {
-            self.rebind_path(id);
-        }
-        if previous_identity != current_identity {
-            self.refresh_identity(id, current_identity);
-        }
+        self.sync_location_index(id, previous_identity, location_changed, false);
         Ok(ExternalApplyOutcome::Reloaded)
     }
 

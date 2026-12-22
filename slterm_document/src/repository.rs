@@ -136,19 +136,15 @@ impl RepositoryBinding {
         current: &Self,
         original_head_exists: bool,
     ) -> Result<(), RepositoryBindingUnavailable> {
-        if self.worktree_root.canonical_path() != current.worktree_root.canonical_path()
-            || self.git_dir.canonical_path() != current.git_dir.canonical_path()
-            || self.common_dir.canonical_path() != current.common_dir.canonical_path()
-        {
-            return Err(RepositoryBindingUnavailable);
-        }
-
         let mut identity_proven = false;
         for (original, current) in [
             (&self.worktree_root, &current.worktree_root),
             (&self.git_dir, &current.git_dir),
             (&self.common_dir, &current.common_dir),
         ] {
+            if original.canonical_path() != current.canonical_path() {
+                return Err(RepositoryBindingUnavailable);
+            }
             if let (Some(original), Some(current)) =
                 (original.file_identity(), current.file_identity())
             {
@@ -158,7 +154,6 @@ impl RepositoryBinding {
                 identity_proven = true;
             }
         }
-
         if identity_proven || original_head_exists {
             Ok(())
         } else {

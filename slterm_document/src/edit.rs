@@ -229,10 +229,6 @@ impl EditHistory {
 }
 
 impl crate::DocumentSession {
-    fn state_is_known(&self, state: TextStateId) -> bool {
-        self.known_states.contains(&state)
-    }
-
     fn validate_transaction(
         &self,
         transaction: &EditTransaction,
@@ -255,7 +251,7 @@ impl crate::DocumentSession {
         if self.text_revision == u64::MAX || self.mutation_generation == u64::MAX {
             return Err(EditTransactionError::RevisionExhausted);
         }
-        if self.state_is_known(new_state) {
+        if self.known_states.contains(&new_state) {
             return Err(EditTransactionError::StateConflict);
         }
         if transaction.origin == EditOrigin::BackgroundReplacement
@@ -384,29 +380,30 @@ impl crate::DocumentSession {
 }
 
 impl DocumentRegistry {
+    fn edit_session_mut(
+        &mut self,
+        id: DocumentId,
+    ) -> Result<&mut crate::DocumentSession, EditTransactionError> {
+        self.session_mut(id)
+            .ok_or(EditTransactionError::DocumentNotFound(id))
+    }
+
     pub fn apply(
         &mut self,
         transaction: EditTransaction,
         new_state: TextStateId,
         at: Instant,
     ) -> Result<EditApplyOutcome, EditTransactionError> {
-        self.session_mut(transaction.document_id)
-            .ok_or(EditTransactionError::DocumentNotFound(
-                transaction.document_id,
-            ))?
+        self.edit_session_mut(transaction.document_id)?
             .apply(transaction, new_state, at)
     }
 
     pub fn undo(&mut self, id: DocumentId) -> Result<EditApplyOutcome, EditTransactionError> {
-        self.session_mut(id)
-            .ok_or(EditTransactionError::DocumentNotFound(id))?
-            .travel(false)
+        self.edit_session_mut(id)?.travel(false)
     }
 
     pub fn redo(&mut self, id: DocumentId) -> Result<EditApplyOutcome, EditTransactionError> {
-        self.session_mut(id)
-            .ok_or(EditTransactionError::DocumentNotFound(id))?
-            .travel(true)
+        self.edit_session_mut(id)?.travel(true)
     }
 }
 
@@ -419,8 +416,8 @@ mod tests {
     use slterm_path::CanonicalPath;
 
     use crate::{
-        DocumentId, DocumentMetadata, DocumentRegistry, EditApplyOutcome, EditOrigin,
-        EditTransaction, EditTransactionError, MergePolicy, TextEdit, TextStateId,
+        DocumentId, DocumentMetadata, DocumentOpenOutcome, DocumentRegistry, EditApplyOutcome,
+        EditOrigin, EditTransaction, EditTransactionError, MergePolicy, TextEdit, TextStateId,
     };
 
     const DOCUMENT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a";
@@ -479,22 +476,13 @@ mod tests {
         replacement: &str,
         next: TextStateId,
     ) -> EditApplyOutcome {
-        apply_edit_result(registry, id, revision, range, replacement, next).unwrap()
-    }
-
-    fn apply_edit_result(
-        registry: &mut DocumentRegistry,
-        id: DocumentId,
-        revision: u64,
-        range: std::ops::Range<usize>,
-        replacement: &str,
-        next: TextStateId,
-    ) -> Result<EditApplyOutcome, EditTransactionError> {
-        registry.apply(
-            transaction(id, revision, vec![TextEdit::new(range, replacement)]),
-            next,
-            Instant::now(),
-        )
+        registry
+            .apply(
+                transaction(id, revision, vec![TextEdit::new(range, replacement)]),
+                next,
+                Instant::now(),
+            )
+            .unwrap()
     }
 
     fn reload_body(
@@ -716,5 +704,108 @@ mod tests {
         assert!(!dirty.session(dirty_id).unwrap().is_read_only());
         let request = dirty.begin_save(dirty_id, 0).unwrap();
         assert_eq!(request.text().to_string(), "draft");
+    }
+
+    #[test]
+    fn undo_and_redo_reject_read_only_sessions_without_mutation() {
+        let (mut registry, id, _) = document("a", false);
+        assert_eq!(
+            registry.apply(
+                transaction(id, 0, vec![TextEdit::new(1..1, "b")]),
+                state(STATE_B),
+                Instant::now(),
+            ),
+            Ok(EditApplyOutcome::Applied)
+        );
+        assert_eq!(registry.undo(id), Ok(EditApplyOutcome::Applied));
+        assert_eq!(text(&registry, id), "a");
+        registry.set_manual_read_only(id, true).unwrap();
+        assert_eq!(registry.redo(id), Err(EditTransactionError::ReadOnly));
+        assert_eq!(registry.undo(id), Err(EditTransactionError::ReadOnly));
+        assert_eq!(text(&registry, id), "a");
+
+        let (mut registry, id, _) = document("a", false);
+        registry.set_capability_read_only(id, true).unwrap();
+        assert_eq!(registry.undo(id), Err(EditTransactionError::ReadOnly));
+        assert_eq!(registry.redo(id), Err(EditTransactionError::ReadOnly));
+    }
+
+    #[test]
+    fn relocated_does_not_clear_conflict_or_accept_stale_requests() {
+        let (mut registry, id, _) = document("local", false);
+        let request = registry.external_request(id, 0).unwrap();
+        registry
+            .apply_external(
+                crate::DocumentExternalChange::Deleted(request.clone()),
+                Instant::now(),
+            )
+            .unwrap();
+        assert!(registry.session(id).unwrap().external_conflict().is_some());
+        let relocated = slterm_path::ResolvedPath::new(
+            CanonicalPath::new("D:/work/renamed.txt").unwrap(),
+            None,
+        );
+        assert_eq!(
+            registry.apply_external(
+                crate::DocumentExternalChange::Relocated {
+                    request,
+                    location: relocated.clone(),
+                },
+                Instant::now(),
+            ),
+            Err(crate::ExternalChangeError::StaleExternalChange)
+        );
+        let fresh = registry.external_request(id, 0).unwrap();
+        registry
+            .apply_external(
+                crate::DocumentExternalChange::Relocated {
+                    request: fresh,
+                    location: relocated,
+                },
+                Instant::now(),
+            )
+            .unwrap();
+        assert!(registry.session(id).unwrap().external_conflict().is_some());
+    }
+
+    #[test]
+    fn alias_identity_backfill_preserves_lexical_and_link_metadata() {
+        use slterm_path::{FileIdentity, ResolvedPath};
+
+        let identity = FileIdentity { volume: 3, file: 9 };
+        let canonical = CanonicalPath::new("D:/work/file.txt").unwrap();
+        let lexical = CanonicalPath::new("D:/work/link-entry.txt").unwrap();
+        let origin = CanonicalPath::new("D:/work/link-dir").unwrap();
+        let location = ResolvedPath::new(canonical.clone(), None)
+            .with_lexical(lexical.clone())
+            .with_link_origin(origin.clone());
+        let id = DOCUMENT.parse().unwrap();
+        let mut registry = DocumentRegistry::new();
+        registry
+            .open(
+                id,
+                location,
+                Rope::from_str("text"),
+                state(STATE_A),
+                std::sync::Arc::from(b"text".as_slice()),
+                DocumentMetadata::default(),
+            )
+            .unwrap();
+        let other: DocumentId = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b".parse().unwrap();
+        let outcome = registry
+            .open(
+                other,
+                ResolvedPath::new(canonical, Some(identity)),
+                Rope::from_str("text"),
+                state(STATE_B),
+                std::sync::Arc::from(b"text".as_slice()),
+                DocumentMetadata::default(),
+            )
+            .unwrap();
+        assert_eq!(outcome, (id, DocumentOpenOutcome::Existing));
+        let location = registry.session(id).unwrap().location();
+        assert_eq!(location.file_identity(), Some(identity));
+        assert_eq!(location.lexical_path(), Some(&lexical));
+        assert_eq!(location.link_origin(), Some(&origin));
     }
 }

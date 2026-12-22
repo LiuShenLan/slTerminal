@@ -94,10 +94,7 @@ impl DocumentTextRequest {
     }
 
     pub fn paged(&self) -> Option<&crate::PagedSource> {
-        match &self.body {
-            DocumentBody::Paged(source) => Some(source),
-            DocumentBody::Editable(_) => None,
-        }
+        self.body.paged()
     }
 
     /// 视图以不可变可编辑快照构造查找请求；不持有 Registry，也不建立第二份可写正文。
@@ -402,42 +399,25 @@ mod tests {
         TextStateId,
     };
 
-    fn request() -> crate::DocumentTextRequest {
+    fn request(text: &str) -> crate::DocumentTextRequest {
         let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
         let mut registry = DocumentRegistry::new();
         registry
             .open(
                 id,
                 ResolvedPath::new(CanonicalPath::new("D:/work/search.txt").unwrap(), None),
-                Rope::from_str("abcdab"),
+                Rope::from_str(text),
                 TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap(),
-                std::sync::Arc::from(b"abcdab".as_slice()),
+                std::sync::Arc::from(text.as_bytes()),
                 DocumentMetadata::default(),
             )
             .unwrap();
         registry.text_request(id, 41).unwrap()
     }
 
-    pub(super) fn literal_search(
-        request: &crate::DocumentTextRequest,
-        pattern: &str,
-        chunks: impl IntoIterator<Item = Result<TextChunk, SearchError>>,
-        cancellation: &std::sync::mpsc::Receiver<()>,
-    ) -> Result<crate::DocumentSearchResult, SearchError> {
-        request.search_with_options(
-            pattern,
-            SearchOptions {
-                case_sensitive: true,
-                ..SearchOptions::default()
-            },
-            chunks,
-            cancellation,
-        )
-    }
-
     #[test]
     fn copy_is_complete_and_cancellation_is_observed() {
-        let request = request();
+        let request = request("abcdab");
         let (cancel, cancellation) = sync_channel(1);
         let copied = request
             .copy(request.chunks().unwrap(), &cancellation)
@@ -451,14 +431,22 @@ mod tests {
         );
         cancel.send(()).unwrap();
         assert_eq!(
-            literal_search(&request, "a", request.chunks().unwrap(), &cancellation),
+            request.search_with_options(
+                "a",
+                SearchOptions {
+                    case_sensitive: true,
+                    ..SearchOptions::default()
+                },
+                request.chunks().unwrap(),
+                &cancellation,
+            ),
             Err(SearchError::Cancelled)
         );
     }
 
     #[test]
     fn disconnected_cancellation_stops_before_the_next_chunk() {
-        let request = request();
+        let request = request("abcdab");
         let (cancel, cancellation) = sync_channel(1);
         let mut cancel = Some(cancel);
         let mut reads = 0;
@@ -477,40 +465,10 @@ mod tests {
         );
         assert_eq!(reads, 1);
     }
-}
-
-#[cfg(test)]
-mod search_invariant_tests {
-    use std::str::FromStr;
-    use std::sync::mpsc::sync_channel;
-
-    use ropey::Rope;
-    use slterm_path::{CanonicalPath, ResolvedPath};
-
-    use crate::{
-        DocumentId, DocumentMetadata, DocumentRegistry, DocumentTextRequest, SearchError,
-        SearchOptions, TextChunk, TextStateId,
-    };
-
-    fn request() -> DocumentTextRequest {
-        let id = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let mut registry = DocumentRegistry::new();
-        registry
-            .open(
-                id,
-                ResolvedPath::new(CanonicalPath::new("D:/work/search.txt").unwrap(), None),
-                Rope::from_str("abcd"),
-                TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap(),
-                std::sync::Arc::from(b"abcd".as_slice()),
-                DocumentMetadata::default(),
-            )
-            .unwrap();
-        registry.text_request(id, 1).unwrap()
-    }
 
     #[test]
     fn cancellation_is_observed_on_empty_inputs_and_boundaries() {
-        let request = request();
+        let request = request("abcd");
         let cancelled = || {
             let (cancel, receiver) = sync_channel(1);
             drop(cancel);

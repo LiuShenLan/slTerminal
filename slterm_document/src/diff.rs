@@ -340,10 +340,7 @@ fn raw_lines<'a>(
 
 /// 行键统一忽略 CRLF／LF 与末尾换行；Trailing 只忽略行尾空格和 Tab。
 fn line_key(line: &str, whitespace: DiffWhitespaceMode) -> String {
-    let line = match line.strip_suffix('\n') {
-        Some(line) => line.strip_suffix('\r').unwrap_or(line),
-        None => line,
-    };
+    let line = strip_line_ending(line);
     match whitespace {
         DiffWhitespaceMode::Exact => line.to_owned(),
         DiffWhitespaceMode::Trailing => line.trim_end_matches([' ', '\t']).to_owned(),
@@ -378,64 +375,59 @@ impl<'a> PairBuilder<'a> {
         }
     }
 
-    fn push(&mut self, pair: DiffPair) -> Result<(), DiffError> {
+    fn push_pair(
+        &mut self,
+        kind: DiffPairKind,
+        old: Option<usize>,
+        new: Option<usize>,
+    ) -> Result<(), DiffError> {
         if self.pairs.len().is_multiple_of(4096) {
             ensure_active(self.deadline, self.cancel)?;
         }
-        self.pairs.push(pair);
+        self.pairs.push(DiffPair {
+            kind,
+            head: old.map(|index| DiffLine {
+                index,
+                text: self.head[index].to_owned(),
+            }),
+            worktree: new.map(|index| DiffLine {
+                index,
+                text: self.worktree[index].to_owned(),
+            }),
+        });
         Ok(())
     }
 
     fn append(
         &mut self,
         kind: DiffPairKind,
-        old: std::ops::Range<usize>,
-        new: std::ops::Range<usize>,
+        old: Range<usize>,
+        new: Range<usize>,
     ) -> Result<(), DiffError> {
         match kind {
             DiffPairKind::Equal => {
                 for (old, new) in old.zip(new) {
-                    self.push(pair(
-                        DiffPairKind::Equal,
-                        self.head,
-                        self.worktree,
-                        Some(old),
-                        Some(new),
-                    ))?;
+                    self.push_pair(DiffPairKind::Equal, Some(old), Some(new))?;
                 }
             }
             DiffPairKind::Delete => {
                 for old in old {
-                    self.push(pair(
-                        DiffPairKind::Delete,
-                        self.head,
-                        self.worktree,
-                        Some(old),
-                        None,
-                    ))?;
+                    self.push_pair(DiffPairKind::Delete, Some(old), None)?;
                 }
             }
             DiffPairKind::Insert => {
                 for new in new {
-                    self.push(pair(
-                        DiffPairKind::Insert,
-                        self.head,
-                        self.worktree,
-                        None,
-                        Some(new),
-                    ))?;
+                    self.push_pair(DiffPairKind::Insert, None, Some(new))?;
                 }
             }
             DiffPairKind::Replace => {
                 let shared = old.len().min(new.len());
                 for offset in 0..shared {
-                    self.push(pair(
+                    self.push_pair(
                         DiffPairKind::Replace,
-                        self.head,
-                        self.worktree,
                         Some(old.start + offset),
                         Some(new.start + offset),
-                    ))?;
+                    )?;
                 }
                 self.append(
                     DiffPairKind::Delete,
@@ -484,26 +476,6 @@ impl DiffHook for PairBuilder<'_> {
 
     fn finish(&mut self) -> Result<(), Self::Error> {
         ensure_active(self.deadline, self.cancel)
-    }
-}
-
-fn pair(
-    kind: DiffPairKind,
-    head: &[&str],
-    worktree: &[&str],
-    old: Option<usize>,
-    new: Option<usize>,
-) -> DiffPair {
-    DiffPair {
-        kind,
-        head: old.map(|index| DiffLine {
-            index,
-            text: head[index].to_owned(),
-        }),
-        worktree: new.map(|index| DiffLine {
-            index,
-            text: worktree[index].to_owned(),
-        }),
     }
 }
 

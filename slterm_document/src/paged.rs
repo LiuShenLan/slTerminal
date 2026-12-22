@@ -14,6 +14,22 @@ pub enum DocumentBody {
     Paged(PagedSource),
 }
 
+impl DocumentBody {
+    pub fn text(&self) -> Option<&Rope> {
+        let Self::Editable(text) = self else {
+            return None;
+        };
+        Some(text)
+    }
+
+    pub fn paged(&self) -> Option<&PagedSource> {
+        let Self::Paged(source) = self else {
+            return None;
+        };
+        Some(source)
+    }
+}
+
 impl From<Rope> for DocumentBody {
     fn from(text: Rope) -> Self {
         Self::Editable(text)
@@ -383,8 +399,9 @@ impl Default for DocumentPageCache {
 
 #[cfg(test)]
 mod tests {
-
-    use super::{PAGE_SOURCE_BYTES, PageIndex, PagedLineIndex, PagedSource, SourceByteRange};
+    use super::{
+        PAGE_SOURCE_BYTES, PageIndex, PageIndexError, PagedLineIndex, PagedSource, SourceByteRange,
+    };
 
     #[test]
     fn paged_source_preserves_its_line_index_across_clones() {
@@ -435,11 +452,6 @@ mod tests {
         );
         assert!(PageIndex::new(8, vec![SourceByteRange::new(0, 4).unwrap()]).is_err());
     }
-}
-
-#[cfg(test)]
-mod paged_invariant_tests {
-    use super::*;
 
     #[test]
     fn page_constructors_reject_inconsistent_indexes_and_stats() {

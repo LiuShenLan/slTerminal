@@ -91,43 +91,21 @@ pub enum DocumentContent {
 impl DocumentContent {
     /// 自动识别只接受 BOM 或合法 UTF-8；其他编码必须由用户显式指定。
     pub fn decode(bytes: Vec<u8>, total_bytes: u64, requested: Option<DocumentEncoding>) -> Self {
-        let (encoding, bom, body) = match requested {
-            Some(DocumentEncoding::Utf8) => {
-                let bom = bytes.starts_with(b"\xef\xbb\xbf");
-                (
-                    DocumentEncoding::Utf8,
-                    bom,
-                    &bytes[if bom { 3 } else { 0 }..],
-                )
-            }
-            Some(DocumentEncoding::Utf16Le) => {
-                let bom = bytes.starts_with(b"\xff\xfe");
-                (
-                    DocumentEncoding::Utf16Le,
-                    bom,
-                    &bytes[if bom { 2 } else { 0 }..],
-                )
-            }
-            Some(DocumentEncoding::Utf16Be) => {
-                let bom = bytes.starts_with(b"\xfe\xff");
-                (
-                    DocumentEncoding::Utf16Be,
-                    bom,
-                    &bytes[if bom { 2 } else { 0 }..],
-                )
-            }
-            Some(encoding) => (encoding, false, bytes.as_slice()),
-            None if bytes.starts_with(b"\xef\xbb\xbf") => {
-                (DocumentEncoding::Utf8, true, &bytes[3..])
-            }
-            None if bytes.starts_with(b"\xff\xfe") => {
-                (DocumentEncoding::Utf16Le, true, &bytes[2..])
-            }
-            None if bytes.starts_with(b"\xfe\xff") => {
-                (DocumentEncoding::Utf16Be, true, &bytes[2..])
-            }
-            None => (DocumentEncoding::Utf8, false, bytes.as_slice()),
+        let (encoding, bom) = match requested {
+            Some(encoding) => (
+                encoding,
+                encoding.bom().filter(|bom| bytes.starts_with(bom)),
+            ),
+            None => [
+                (DocumentEncoding::Utf8, b"\xef\xbb\xbf".as_slice()),
+                (DocumentEncoding::Utf16Le, b"\xff\xfe".as_slice()),
+                (DocumentEncoding::Utf16Be, b"\xfe\xff".as_slice()),
+            ]
+            .into_iter()
+            .find_map(|(encoding, bom)| bytes.starts_with(bom).then_some((encoding, Some(bom))))
+            .unwrap_or((DocumentEncoding::Utf8, None)),
         };
+        let body = bom.map_or(bytes.as_slice(), |bom| &bytes[bom.len()..]);
         let binary = match encoding {
             DocumentEncoding::Utf16Le | DocumentEncoding::Utf16Be => body
                 .chunks_exact(2)
@@ -138,16 +116,17 @@ impl DocumentContent {
         if binary {
             return Self::Unavailable(ContentUnavailable::Binary);
         }
-        let decoded = encoding.decode(body).map_err(|cause| {
-            if encoding == DocumentEncoding::Utf8 && requested.is_none() {
-                ContentUnavailable::UnknownEncoding
-            } else {
-                cause
-            }
-        });
-        let decoded = match decoded {
+        let decoded = match encoding.decode(body) {
             Ok(decoded) => decoded,
-            Err(cause) => return Self::Unavailable(cause),
+            Err(cause) => {
+                return Self::Unavailable(
+                    if encoding == DocumentEncoding::Utf8 && requested.is_none() {
+                        ContentUnavailable::UnknownEncoding
+                    } else {
+                        cause
+                    },
+                );
+            }
         };
         let line_ending = decoded.find('\n').map_or(LineEnding::Crlf, |index| {
             if index > 0 && decoded.as_bytes()[index - 1] == b'\r' {
@@ -162,7 +141,7 @@ impl DocumentContent {
             text,
             encoding: TextEncoding {
                 encoding,
-                bom,
+                bom: bom.is_some(),
                 line_ending,
                 trailing_newline,
             },
@@ -179,6 +158,15 @@ impl DocumentContent {
 }
 
 impl DocumentEncoding {
+    fn bom(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Utf8 => Some(b"\xef\xbb\xbf"),
+            Self::Utf16Le => Some(b"\xff\xfe"),
+            Self::Utf16Be => Some(b"\xfe\xff"),
+            Self::Gbk | Self::Gb18030 => None,
+        }
+    }
+
     fn encoding_rs(self) -> &'static encoding_rs::Encoding {
         match self {
             Self::Utf8 => encoding_rs::UTF_8,
@@ -235,45 +223,32 @@ impl DocumentEncoding {
 
 impl TextEncoding {
     pub fn encode(&self, text: &str) -> Result<Vec<u8>, EncodeError> {
+        let bom = self.encoding.bom();
+        if self.bom && bom.is_none() {
+            return Err(EncodeError::UnsupportedBom);
+        }
         let text = match self.line_ending {
             LineEnding::Lf => text.to_owned(),
             LineEnding::Crlf => text.replace('\n', "\r\n"),
         };
         let mut bytes = Vec::new();
+        if self.bom {
+            bytes.extend_from_slice(bom.expect("已拒绝不支持 BOM 的编码"));
+        }
         match self.encoding {
-            DocumentEncoding::Utf8 => {
-                if self.bom {
-                    bytes.extend_from_slice(b"\xef\xbb\xbf");
-                }
-                bytes.extend_from_slice(text.as_bytes());
-            }
+            DocumentEncoding::Utf8 => bytes.extend_from_slice(text.as_bytes()),
             DocumentEncoding::Utf16Le | DocumentEncoding::Utf16Be => {
-                if self.bom {
-                    bytes.extend_from_slice(if self.encoding == DocumentEncoding::Utf16Le {
-                        b"\xff\xfe"
-                    } else {
-                        b"\xfe\xff"
-                    });
-                }
+                let little = self.encoding == DocumentEncoding::Utf16Le;
                 for unit in text.encode_utf16() {
-                    let encoded = if self.encoding == DocumentEncoding::Utf16Le {
+                    bytes.extend_from_slice(&if little {
                         unit.to_le_bytes()
                     } else {
                         unit.to_be_bytes()
-                    };
-                    bytes.extend_from_slice(&encoded);
+                    });
                 }
             }
             DocumentEncoding::Gbk | DocumentEncoding::Gb18030 => {
-                if self.bom {
-                    return Err(EncodeError::UnsupportedBom);
-                }
-                let encoding = if self.encoding == DocumentEncoding::Gbk {
-                    encoding_rs::GBK
-                } else {
-                    encoding_rs::GB18030
-                };
-                let (encoded, _, had_errors) = encoding.encode(&text);
+                let (encoded, _, had_errors) = self.encoding.encoding_rs().encode(&text);
                 if had_errors {
                     return Err(EncodeError::Unrepresentable);
                 }

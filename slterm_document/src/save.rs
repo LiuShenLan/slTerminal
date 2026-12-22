@@ -142,15 +142,21 @@ impl fmt::Display for SaveTransactionError {
 impl std::error::Error for SaveTransactionError {}
 
 impl DocumentRegistry {
+    fn save_session_mut(
+        &mut self,
+        id: DocumentId,
+    ) -> Result<&mut crate::DocumentSession, SaveTransactionError> {
+        self.session_mut(id)
+            .ok_or(SaveTransactionError::DocumentNotFound(id))
+    }
+
     /// 捕获保存快照并占用本 Document 的唯一在途保存代次。
     pub fn begin_save(
         &mut self,
         id: DocumentId,
         authorization_generation: u64,
     ) -> Result<DocumentSaveRequest, SaveTransactionError> {
-        let session = self
-            .session_mut(id)
-            .ok_or(SaveTransactionError::DocumentNotFound(id))?;
+        let session = self.save_session_mut(id)?;
         if session.is_read_only() {
             return Err(SaveTransactionError::ReadOnly);
         }
@@ -191,9 +197,7 @@ impl DocumentRegistry {
         id: DocumentId,
         save_generation: u64,
     ) -> Result<(), SaveTransactionError> {
-        let session = self
-            .session_mut(id)
-            .ok_or(SaveTransactionError::DocumentNotFound(id))?;
+        let session = self.save_session_mut(id)?;
         if session.active_save != Some(save_generation) {
             return Err(SaveTransactionError::StaleSave);
         }
@@ -238,9 +242,7 @@ impl DocumentRegistry {
         {
             return Err(SaveTransactionError::TargetOccupied);
         }
-        let session = self
-            .session_mut(id)
-            .ok_or(SaveTransactionError::DocumentNotFound(id))?;
+        let session = self.save_session_mut(id)?;
         if session.active_save != Some(receipt.request.save_generation) {
             return Err(SaveTransactionError::StaleSave);
         }
@@ -274,13 +276,7 @@ impl DocumentRegistry {
         }
         session.active_save = None;
         session.history.barrier();
-        let current_identity = session.location.file_identity();
-        if location_changed {
-            self.rebind_path(id);
-        }
-        if previous_identity != current_identity {
-            self.refresh_identity(id, current_identity);
-        }
+        self.sync_location_index(id, previous_identity, location_changed, false);
         Ok(())
     }
 }

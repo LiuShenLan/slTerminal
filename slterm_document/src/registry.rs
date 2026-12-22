@@ -70,17 +70,11 @@ impl DocumentSession {
     }
 
     pub fn text(&self) -> Option<&Rope> {
-        match &self.body {
-            DocumentBody::Editable(text) => Some(text),
-            DocumentBody::Paged(_) => None,
-        }
+        self.body.text()
     }
 
     pub fn paged(&self) -> Option<&PagedSource> {
-        match &self.body {
-            DocumentBody::Paged(source) => Some(source),
-            DocumentBody::Editable(_) => None,
-        }
+        self.body.paged()
     }
 
     pub const fn text_revision(&self) -> u64 {
@@ -244,6 +238,14 @@ impl DocumentRegistry {
         self.sessions.get_mut(&id)
     }
 
+    fn metadata_session_mut(
+        &mut self,
+        id: DocumentId,
+    ) -> Result<&mut DocumentSession, DocumentMetadataError> {
+        self.session_mut(id)
+            .ok_or(DocumentMetadataError::DocumentNotFound(id))
+    }
+
     pub fn len(&self) -> usize {
         self.sessions.len()
     }
@@ -304,10 +306,7 @@ impl DocumentRegistry {
 
         let path = location.canonical_path().clone();
         let body = normalize_editable_body(text.into());
-        let paged_generation = match &body {
-            DocumentBody::Paged(source) => source.source_generation(),
-            DocumentBody::Editable(_) => 0,
-        };
+        let paged_generation = body.paged().map_or(0, PagedSource::source_generation);
         let save_generation = self.save_generations.get(&id).copied().unwrap_or(0);
         self.sessions.insert(
             id,
@@ -352,9 +351,21 @@ impl DocumentRegistry {
         self.paths.insert(path, id);
     }
 
-    /// 文件身份已归属的聚合；调用方在重绑前用它拒绝冲突目标。
-    pub(crate) fn identity_owner(&self, identity: FileIdentity) -> Option<DocumentId> {
-        self.identities.get(&identity).copied()
+    /// 位置或文件身份变化后同步两条唯一索引。
+    pub(crate) fn sync_location_index(
+        &mut self,
+        id: DocumentId,
+        previous_identity: Option<FileIdentity>,
+        location_changed: bool,
+        refresh_same_identity: bool,
+    ) {
+        let current_identity = self.sessions[&id].location.file_identity();
+        if location_changed {
+            self.rebind_path(id);
+        }
+        if refresh_same_identity || previous_identity != current_identity {
+            self.refresh_identity(id, current_identity);
+        }
     }
 
     /// 目标文件身份若已归其他聚合所有，返回其所有者。
@@ -365,7 +376,7 @@ impl DocumentRegistry {
     ) -> Option<DocumentId> {
         location
             .file_identity()
-            .and_then(|identity| self.identity_owner(identity))
+            .and_then(|identity| self.identities.get(&identity).copied())
             .filter(|owner| *owner != id)
     }
 
@@ -390,9 +401,7 @@ impl DocumentRegistry {
         id: DocumentId,
         line_ending: crate::LineEnding,
     ) -> Result<(), DocumentMetadataError> {
-        let session = self
-            .session_mut(id)
-            .ok_or(DocumentMetadataError::DocumentNotFound(id))?;
+        let session = self.metadata_session_mut(id)?;
         if !matches!(&session.body, DocumentBody::Editable(_)) {
             return Err(DocumentMetadataError::NotEditable);
         }
@@ -414,10 +423,7 @@ impl DocumentRegistry {
         id: DocumentId,
         enabled: bool,
     ) -> Result<(), DocumentMetadataError> {
-        let session = self
-            .session_mut(id)
-            .ok_or(DocumentMetadataError::DocumentNotFound(id))?;
-        session.capability_read_only = enabled;
+        self.metadata_session_mut(id)?.capability_read_only = enabled;
         Ok(())
     }
 
@@ -427,10 +433,7 @@ impl DocumentRegistry {
         id: DocumentId,
         enabled: bool,
     ) -> Result<(), DocumentMetadataError> {
-        let session = self
-            .session_mut(id)
-            .ok_or(DocumentMetadataError::DocumentNotFound(id))?;
-        session.protected_read_only = enabled;
+        self.metadata_session_mut(id)?.protected_read_only = enabled;
         Ok(())
     }
 
@@ -440,9 +443,7 @@ impl DocumentRegistry {
         id: DocumentId,
         enabled: bool,
     ) -> Result<(), DocumentMetadataError> {
-        let session = self
-            .session_mut(id)
-            .ok_or(DocumentMetadataError::DocumentNotFound(id))?;
+        let session = self.metadata_session_mut(id)?;
         if enabled {
             if session.is_inherently_read_only() {
                 return Err(DocumentMetadataError::ReadOnly);

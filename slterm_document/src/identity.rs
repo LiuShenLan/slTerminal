@@ -37,57 +37,38 @@ pub fn parse_uuid_v7(text: &str) -> Result<Uuid, StableIdError> {
     validate_uuid_v7(value)
 }
 
-impl DocumentId {
-    /// 使用 application 提供的 UUID 构造稳定身份。
-    pub fn from_uuid(value: Uuid) -> Result<Self, StableIdError> {
-        validate_uuid_v7(value).map(Self)
-    }
+macro_rules! stable_id {
+    ($name:ident) => {
+        impl $name {
+            /// 使用 application 提供的 UUID 构造稳定身份。
+            pub fn from_uuid(value: Uuid) -> Result<Self, StableIdError> {
+                validate_uuid_v7(value).map(Self)
+            }
 
-    /// 返回底层 UUID 值。
-    pub const fn as_uuid(&self) -> &Uuid {
-        &self.0
-    }
+            /// 返回底层 UUID 值。
+            pub const fn as_uuid(&self) -> &Uuid {
+                &self.0
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = StableIdError;
+
+            fn from_str(text: &str) -> Result<Self, Self::Err> {
+                parse_uuid_v7(text).map(Self)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.0, formatter)
+            }
+        }
+    };
 }
 
-impl FromStr for DocumentId {
-    type Err = StableIdError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        parse_uuid_v7(text).map(Self)
-    }
-}
-
-impl fmt::Display for DocumentId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, formatter)
-    }
-}
-
-impl TextStateId {
-    /// 使用 application 提供的 UUID 构造文本状态身份。
-    pub fn from_uuid(value: Uuid) -> Result<Self, StableIdError> {
-        validate_uuid_v7(value).map(Self)
-    }
-
-    /// 返回底层 UUID 值。
-    pub const fn as_uuid(&self) -> &Uuid {
-        &self.0
-    }
-}
-
-impl FromStr for TextStateId {
-    type Err = StableIdError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        parse_uuid_v7(text).map(Self)
-    }
-}
-
-impl fmt::Display for TextStateId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, formatter)
-    }
-}
+stable_id!(DocumentId);
+stable_id!(TextStateId);
 
 impl fmt::Display for StableIdError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {

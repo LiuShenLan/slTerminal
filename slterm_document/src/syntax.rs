@@ -201,9 +201,7 @@ pub struct SyntaxHighlighter {
 impl SyntaxHighlighter {
     pub fn new(language: LanguageId) -> Result<Self, SyntaxWorkerError> {
         let descriptor = LanguageRegistry::new().descriptor(language);
-        let grammar = descriptor
-            .grammar()
-            .ok_or(SyntaxWorkerError::MissingGrammar)?;
+        let grammar = language_grammar(language)?;
         let source = descriptor
             .highlight_query()
             .ok_or(SyntaxWorkerError::MissingGrammar)?;
@@ -371,16 +369,17 @@ impl SyntaxWorker {
         let worker = thread::Builder::new()
             .name(format!("syntax-{document_id}"))
             .spawn(move || {
-                run_parser(
+                ParseSession {
                     document_id,
                     parser,
                     text,
                     revision,
-                    command_rx,
+                    tree: None,
                     results,
-                    worker_generation,
+                    current_generation: worker_generation,
                     observer,
-                );
+                }
+                .run(command_rx);
             })
             .map_err(|_| SyntaxWorkerError::Closed)?;
         Ok(Self {
@@ -411,6 +410,21 @@ impl SyntaxWorker {
         self.submit(text, revision, Vec::new(), true)
     }
 
+    fn send_command(
+        &mut self,
+        command: impl FnOnce(u64) -> Command,
+    ) -> Result<u64, SyntaxWorkerError> {
+        let generation = self.generation.fetch_add(1, Ordering::Release) + 1;
+        match self.commands.try_send(command(generation)) {
+            Ok(()) => Ok(generation),
+            Err(TrySendError::Full(_)) => {
+                self.generation.fetch_sub(1, Ordering::Release);
+                Err(SyntaxWorkerError::QueueFull)
+            }
+            Err(TrySendError::Disconnected(_)) => Err(SyntaxWorkerError::Closed),
+        }
+    }
+
     fn submit(
         &mut self,
         text: Rope,
@@ -424,29 +438,27 @@ impl SyntaxWorker {
         self.latest_revision = revision;
         let rebuild = rebuild || self.pending.is_some();
         let pending_text = text.clone();
-        let generation = self.generation.fetch_add(1, Ordering::Release) + 1;
-        match self.commands.try_send(Command::Edit {
+        // 拒收后不得再把后续 InputEdit 落到缺代的旧树上。
+        match self.send_command(|generation| Command::Edit {
             generation,
             revision,
             text,
             edits: if rebuild { Vec::new() } else { edits },
             rebuild,
         }) {
-            Ok(()) => {
+            Ok(generation) => {
                 self.latest_generation = generation;
                 self.pending = None;
                 Ok(())
             }
-            Err(TrySendError::Full(_)) => {
-                self.generation.fetch_sub(1, Ordering::Release);
-                // 拒收后不得再把后续 InputEdit 落到缺代的旧树上。
+            Err(SyntaxWorkerError::QueueFull) => {
                 self.pending = Some(PendingEdit {
                     text: pending_text,
                     revision,
                 });
                 Err(SyntaxWorkerError::QueueFull)
             }
-            Err(TrySendError::Disconnected(_)) => Err(SyntaxWorkerError::Closed),
+            Err(error) => Err(error),
         }
     }
 
@@ -455,24 +467,20 @@ impl SyntaxWorker {
         let Some(pending) = &self.pending else {
             return Ok(());
         };
-        let generation = self.generation.fetch_add(1, Ordering::Release) + 1;
-        match self.commands.try_send(Command::Edit {
+        let (revision, text) = (pending.revision, pending.text.clone());
+        match self.send_command(|generation| Command::Edit {
             generation,
-            revision: pending.revision,
-            text: pending.text.clone(),
+            revision,
+            text,
             edits: Vec::new(),
             rebuild: true,
         }) {
-            Ok(()) => {
+            Ok(generation) => {
                 self.latest_generation = generation;
                 self.pending = None;
                 Ok(())
             }
-            Err(TrySendError::Full(_)) => {
-                self.generation.fetch_sub(1, Ordering::Release);
-                Err(SyntaxWorkerError::QueueFull)
-            }
-            Err(TrySendError::Disconnected(_)) => Err(SyntaxWorkerError::Closed),
+            Err(error) => Err(error),
         }
     }
 
@@ -484,25 +492,16 @@ impl SyntaxWorker {
         if visible && self.pending.is_some() {
             self.flush()?;
         }
-        let generation = self.generation.fetch_add(1, Ordering::Release) + 1;
-        match self.commands.try_send(Command::SetVisible {
+        let generation = self.send_command(|generation| Command::SetVisible {
             generation,
             visible,
-        }) {
-            Ok(()) => {
-                self.visible = visible;
-                self.latest_generation = generation;
-                if !visible {
-                    while self.results.try_recv().is_ok() {}
-                }
-                Ok(())
-            }
-            Err(TrySendError::Full(_)) => {
-                self.generation.fetch_sub(1, Ordering::Release);
-                Err(SyntaxWorkerError::QueueFull)
-            }
-            Err(TrySendError::Disconnected(_)) => Err(SyntaxWorkerError::Closed),
+        })?;
+        self.visible = visible;
+        self.latest_generation = generation;
+        if !visible {
+            while self.results.try_recv().is_ok() {}
         }
+        Ok(())
     }
 
     fn adopt(&self, publication: SyntaxPublication) -> Option<SyntaxTree> {
@@ -568,152 +567,123 @@ impl Drop for SyntaxWorker {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_parser<F>(
+struct ParseSession<F> {
     document_id: DocumentId,
-    mut parser: Parser,
-    mut text: Rope,
-    mut revision: u64,
-    commands: Receiver<Command>,
+    parser: Parser,
+    text: Rope,
+    revision: u64,
+    tree: Option<Arc<Tree>>,
     results: SyncSender<SyntaxPublication>,
     current_generation: Arc<AtomicU64>,
-    mut observer: F,
-) where
-    F: FnMut(WorkerObservation),
-{
-    let mut tree = None;
-    let mut visible = true;
-    if !parse_current(
-        document_id,
-        &mut parser,
-        &text,
-        revision,
-        0,
-        &mut tree,
-        &results,
-        &current_generation,
-        &mut observer,
-    ) {
-        return;
-    }
-    while let Ok(command) = commands.recv() {
-        match command {
-            Command::Edit {
-                generation,
-                revision: next_revision,
-                text: next_text,
-                edits,
-                rebuild,
-            } => {
-                text = next_text;
-                revision = next_revision;
-                if rebuild {
-                    tree = None;
-                } else if let Some(old_tree) = &mut tree {
-                    for edit in &edits {
-                        Arc::make_mut(old_tree).edit(edit);
-                    }
-                }
-                if !visible || generation != current_generation.load(Ordering::Acquire) {
-                    continue;
-                }
-                if !parse_current(
-                    document_id,
-                    &mut parser,
-                    &text,
-                    revision,
-                    generation,
-                    &mut tree,
-                    &results,
-                    &current_generation,
-                    &mut observer,
-                ) {
-                    return;
-                }
-            }
-            Command::SetVisible {
-                generation,
-                visible: next_visible,
-            } => {
-                visible = next_visible;
-                if !visible {
-                    tree = None;
-                    observer(WorkerObservation::Hidden);
-                } else if generation == current_generation.load(Ordering::Acquire)
-                    && !parse_current(
-                        document_id,
-                        &mut parser,
-                        &text,
-                        revision,
-                        generation,
-                        &mut tree,
-                        &results,
-                        &current_generation,
-                        &mut observer,
-                    )
-                {
-                    return;
-                }
-            }
-            Command::Close => break,
-        }
-    }
+    observer: F,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn parse_current<F>(
-    document_id: DocumentId,
-    parser: &mut Parser,
-    text: &Rope,
-    revision: u64,
-    generation: u64,
-    tree: &mut Option<Arc<Tree>>,
-    results: &SyncSender<SyntaxPublication>,
-    current_generation: &Arc<AtomicU64>,
-    observer: &mut F,
-) -> bool
+impl<F> ParseSession<F>
 where
     F: FnMut(WorkerObservation),
 {
-    observer(WorkerObservation::ParseStart);
-    let mut progress = |_: &tree_sitter::ParseState| {
-        observer(WorkerObservation::Progress);
-        if current_generation.load(Ordering::Acquire) == generation {
-            std::ops::ControlFlow::Continue(())
-        } else {
-            std::ops::ControlFlow::Break(())
-        }
-    };
-    let options = ParseOptions::new().progress_callback(&mut progress);
-    let parsed = parser.parse_with_options(
-        &mut |offset, _| {
-            if offset == text.len() {
-                return "";
+    fn parse_current(&mut self, generation: u64) -> bool {
+        let Self {
+            document_id,
+            parser,
+            text,
+            revision,
+            tree,
+            results,
+            current_generation,
+            observer,
+        } = self;
+        observer(WorkerObservation::ParseStart);
+        let mut progress = |_: &tree_sitter::ParseState| {
+            observer(WorkerObservation::Progress);
+            if current_generation.load(Ordering::Acquire) == generation {
+                std::ops::ControlFlow::Continue(())
+            } else {
+                std::ops::ControlFlow::Break(())
             }
-            let (chunk, chunk_start) = text.chunk(offset);
-            &chunk[offset - chunk_start..]
-        },
-        tree.as_deref(),
-        Some(options),
-    );
-    if current_generation.load(Ordering::Acquire) != generation {
-        // 取消返回 None 时同样保留旧栈；新代次必须先 reset，不能续跑。
-        parser.reset();
-        return true;
+        };
+        let options = ParseOptions::new().progress_callback(&mut progress);
+        let parsed = parser.parse_with_options(
+            &mut |offset, _| {
+                if offset == text.len() {
+                    return "";
+                }
+                let (chunk, chunk_start) = text.chunk(offset);
+                &chunk[offset - chunk_start..]
+            },
+            tree.as_deref(),
+            Some(options),
+        );
+        if current_generation.load(Ordering::Acquire) != generation {
+            // 取消返回 None 时同样保留旧栈；新代次必须先 reset，不能续跑。
+            parser.reset();
+            return true;
+        }
+        let Some(parsed) = parsed else {
+            return true;
+        };
+        let parsed = Arc::new(parsed);
+        *tree = Some(Arc::clone(&parsed));
+        let publication = SyntaxPublication {
+            document_id: *document_id,
+            revision: *revision,
+            generation,
+            tree: Arc::downgrade(&parsed),
+        };
+        observer(WorkerObservation::Publish {
+            revision: *revision,
+        });
+        results.send(publication).is_ok()
     }
-    let Some(parsed) = parsed else {
-        return true;
-    };
-    let parsed = Arc::new(parsed);
-    *tree = Some(Arc::clone(&parsed));
-    let publication = SyntaxPublication {
-        document_id,
-        revision,
-        generation,
-        tree: Arc::downgrade(&parsed),
-    };
-    observer(WorkerObservation::Publish { revision });
-    results.send(publication).is_ok()
+
+    fn run(mut self, commands: Receiver<Command>) {
+        let mut visible = true;
+        if !self.parse_current(0) {
+            return;
+        }
+        while let Ok(command) = commands.recv() {
+            match command {
+                Command::Edit {
+                    generation,
+                    revision,
+                    text,
+                    edits,
+                    rebuild,
+                } => {
+                    self.text = text;
+                    self.revision = revision;
+                    if rebuild {
+                        self.tree = None;
+                    } else if let Some(old_tree) = &mut self.tree {
+                        for edit in &edits {
+                            Arc::make_mut(old_tree).edit(edit);
+                        }
+                    }
+                    if !visible || generation != self.current_generation.load(Ordering::Acquire) {
+                        continue;
+                    }
+                    if !self.parse_current(generation) {
+                        return;
+                    }
+                }
+                Command::SetVisible {
+                    generation,
+                    visible: next_visible,
+                } => {
+                    visible = next_visible;
+                    if !visible {
+                        self.tree = None;
+                        (self.observer)(WorkerObservation::Hidden);
+                    } else if generation == self.current_generation.load(Ordering::Acquire)
+                        && !self.parse_current(generation)
+                    {
+                        return;
+                    }
+                }
+                Command::Close => break,
+            }
+        }
+    }
 }
 
 /// 由一次已应用的完整替换生成 Tree-sitter 坐标；正文内部统一使用 LF。
