@@ -28,9 +28,13 @@ pub(crate) struct MathGlyphRasterizer {
     font: MathFont,
 }
 
+fn error(kind: MathErrorKind) -> MathError {
+    MathError::new(kind, 0)
+}
+
 impl MathGlyphRasterizer {
     pub(crate) fn new() -> Result<Self, MathError> {
-        let font = MathFont::load().map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
+        let font = MathFont::load().map_err(|_| error(MathErrorKind::Font))?;
         Ok(Self { font })
     }
 
@@ -40,13 +44,13 @@ impl MathGlyphRasterizer {
         pixel_size: f32,
     ) -> Result<RasterizedMathGlyph, MathError> {
         if !pixel_size.is_finite() || pixel_size <= 0.0 {
-            return Err(MathError::new(MathErrorKind::Font, 0));
+            return Err(error(MathErrorKind::Font));
         }
         let glyph = GlyphId(glyph_id);
         let metrics = self
             .font
             .glyph_metrics(glyph, pixel_size)
-            .map_err(|_| MathError::new(MathErrorKind::MissingGlyph, 0))?;
+            .map_err(|_| error(MathErrorKind::MissingGlyph))?;
         let left = (metrics.x_min - GLYPH_PADDING).floor();
         let right = (metrics.x_max + GLYPH_PADDING).ceil();
         let top = (metrics.height + GLYPH_PADDING).ceil();
@@ -57,22 +61,26 @@ impl MathGlyphRasterizer {
             return Ok(RasterizedMathGlyph::default());
         }
         if width > MAX_GLYPH_DIMENSION || height > MAX_GLYPH_DIMENSION {
-            return Err(MathError::new(MathErrorKind::GlyphTooLarge, 0));
+            return Err(error(MathErrorKind::GlyphTooLarge));
         }
         let left_i16 = checked_i16(left)?;
         let top_i16 = checked_i16(top)?;
-        let mut outline = RasterOutline::new(
-            width as usize,
-            height as usize,
-            pixel_size,
+        let units_per_em = self
+            .font
+            .units_per_em()
+            .map_err(|_| error(MathErrorKind::Font))?;
+        let mut outline = RasterOutline {
+            rasterizer: Rasterizer::new(width as usize, height as usize),
+            scale: pixel_size / units_per_em as f32,
             left,
             top,
-            self.font,
-        )?;
+            current: point(0.0, 0.0),
+            contour_start: point(0.0, 0.0),
+        };
         let bounds = self
             .font
             .outline(glyph, &mut outline)
-            .map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
+            .map_err(|_| error(MathErrorKind::Font))?;
         if bounds.is_none() {
             // 没有轮廓 ≠ 缺字。`\text{ToT Search}` 里的空格就是一个合法的
             // 无墨字形，ttf-parser 对它的 outline 返回 None。它的 advance 早
@@ -81,10 +89,7 @@ impl MathGlyphRasterizer {
             return Ok(RasterizedMathGlyph::default());
         }
 
-        let pixel_count = (width as usize)
-            .checked_mul(height as usize)
-            .ok_or_else(|| MathError::new(MathErrorKind::GlyphTooLarge, 0))?;
-        let mut rgba = vec![0u8; pixel_count * 4];
+        let mut rgba = vec![0u8; width as usize * height as usize * 4];
         outline.rasterizer.for_each_pixel(|index, alpha| {
             let offset = index * 4;
             rgba[offset] = 255;
@@ -108,7 +113,7 @@ fn coverage_alpha(alpha: f32) -> u8 {
 
 fn checked_i16(value: f32) -> Result<i16, MathError> {
     if value < i16::MIN as f32 || value > i16::MAX as f32 {
-        Err(MathError::new(MathErrorKind::GlyphTooLarge, 0))
+        Err(error(MathErrorKind::GlyphTooLarge))
     } else {
         Ok(value as i16)
     }
@@ -124,27 +129,6 @@ struct RasterOutline {
 }
 
 impl RasterOutline {
-    fn new(
-        width: usize,
-        height: usize,
-        pixel_size: f32,
-        left: f32,
-        top: f32,
-        font: MathFont,
-    ) -> Result<Self, MathError> {
-        let units_per_em = font
-            .units_per_em()
-            .map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
-        Ok(Self {
-            rasterizer: Rasterizer::new(width, height),
-            scale: pixel_size / units_per_em as f32,
-            left,
-            top,
-            current: point(0.0, 0.0),
-            contour_start: point(0.0, 0.0),
-        })
-    }
-
     fn transform(&self, x: f32, y: f32) -> Point {
         point(x * self.scale - self.left, self.top - y * self.scale)
     }

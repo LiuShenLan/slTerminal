@@ -16,20 +16,16 @@ pub(crate) struct MathBitmap {
 
 /// 准入预检与实配共用同一几何；绝不按另一套取整尺寸预留缓冲区。
 pub(crate) fn required_bytes(layout: &MathLayout, scale: f32) -> Option<usize> {
-    let (width, height, _) = geometry(layout, scale)?;
-    (width as usize)
-        .checked_mul(height as usize)?
-        .checked_mul(4)
+    geometry(layout, scale).map(|(_, _, _, bytes)| bytes)
 }
 
-fn geometry(layout: &MathLayout, scale: f32) -> Option<(u32, u32, u32)> {
-    if !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
+fn geometry(layout: &MathLayout, scale: f32) -> Option<(u32, u32, u32, usize)> {
     let metrics = layout.metrics;
-    if [metrics.width, metrics.height, metrics.depth]
-        .iter()
-        .any(|value| !value.is_finite())
+    if !scale.is_finite()
+        || scale <= 0.0
+        || [metrics.width, metrics.height, metrics.depth]
+            .iter()
+            .any(|value| !value.is_finite())
     {
         return None;
     }
@@ -45,7 +41,7 @@ fn geometry(layout: &MathLayout, scale: f32) -> Option<(u32, u32, u32)> {
         .checked_mul(height as usize)?
         .checked_mul(4)?;
     (width <= MAX_IMAGE_EDGE_PX && height <= MAX_IMAGE_EDGE_PX && bytes <= MAX_IMAGE_BYTES)
-        .then_some((width, height, ascent + CANVAS_PAD))
+        .then_some((width, height, ascent + CANVAS_PAD, bytes))
 }
 
 /// 把整条公式（字形 + 分数线等矩形）按物理像素合成为一张直通 alpha 的
@@ -57,8 +53,7 @@ pub(crate) fn compose(
     raster_scale: f32,
     color: [u8; 3],
 ) -> Option<MathBitmap> {
-    let (width, height, baseline) = geometry(layout, raster_scale)?;
-    let bytes = width as usize * height as usize * 4;
+    let (width, height, baseline, bytes) = geometry(layout, raster_scale)?;
     let baseline = baseline as i64;
 
     // 覆盖度累积在最终 BGRA 缓冲区的 alpha 通道里。独立的全尺寸 alpha 平面
@@ -120,17 +115,13 @@ fn blit_over(
     height: u32,
     sample: impl Fn(usize, usize) -> u8,
 ) {
-    for row in 0..height as i64 {
-        let y = origin_y + row;
-        if y < 0 || y >= canvas_height as i64 {
-            continue;
-        }
-        for column in 0..width as i64 {
-            let x = origin_x + column;
-            if x < 0 || x >= canvas_width as i64 {
-                continue;
-            }
-            let source = sample(column as usize, row as usize) as u32;
+    let x_start = origin_x.max(0);
+    let x_end = (origin_x + width as i64).min(canvas_width as i64);
+    let y_start = origin_y.max(0);
+    let y_end = (origin_y + height as i64).min(canvas_height as i64);
+    for y in y_start..y_end {
+        for x in x_start..x_end {
+            let source = sample((x - origin_x) as usize, (y - origin_y) as usize) as u32;
             if source == 0 {
                 continue;
             }
@@ -144,10 +135,11 @@ fn blit_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::{DEFAULT_LIMITS, compile_formula_source};
 
     #[test]
     fn overlap_blends_only_alpha_and_clips_to_the_canvas() {
-        let mut pixels = vec![0; 2 * 2 * 4];
+        let mut pixels = vec![0; 16];
         blit_over(&mut pixels, 2, 2, -1, -1, 2, 2, |_, _| 128);
         blit_over(&mut pixels, 2, 2, 0, 0, 1, 1, |_, _| 128);
         assert_eq!(pixels[3], 191);
@@ -162,14 +154,9 @@ mod tests {
     #[test]
     fn preflight_matches_allocated_pixels_at_fractional_scales() {
         let rasterizer = MathGlyphRasterizer::new().unwrap();
-        let layout = crate::math::compile_formula_source(
-            r"\frac{x^2}{\sqrt{y}}",
-            true,
-            18.0,
-            1.0,
-            crate::math::DEFAULT_LIMITS,
-        )
-        .unwrap();
+        let layout =
+            compile_formula_source(r"\frac{x^2}{\sqrt{y}}", true, 18.0, 1.0, DEFAULT_LIMITS)
+                .unwrap();
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let bitmap = compose(&rasterizer, &layout, scale, [11, 22, 33]).unwrap();
             assert_eq!(required_bytes(&layout, scale), Some(bitmap.pixels.len()));

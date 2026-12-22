@@ -104,7 +104,6 @@ pub(crate) enum MathNode {
         class: AtomClass,
         variant: FontVariant,
         style_override: Option<StyleOverride>,
-        stretchy: bool,
         delimiter_scale: Option<DelimiterScale>,
     },
     Operator {
@@ -217,5 +216,4 @@ pub(crate) struct ParsedFormula {
     pub(crate) arena: MathArena,
     pub(crate) root: NodeId,
     pub(crate) style: MathStyle,
-    pub(crate) event_count: usize,
 }

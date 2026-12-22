@@ -4,6 +4,7 @@
 
 use super::layout::{MathLayout, layout_formula};
 use super::parser::parse_formula_source;
+use super::validate::next_char_end;
 use super::{MathError, MathLimits};
 
 pub(crate) fn compile_formula_source(
@@ -45,10 +46,7 @@ pub(super) fn brace_unbraced_fraction_arguments(source: &str) -> Option<String> 
             "frac" | "dfrac" | "tfrac"
         ) {
             offset = if command_end == command_start {
-                source[command_end..]
-                    .chars()
-                    .next()
-                    .map_or(command_end, |character| command_end + character.len_utf8())
+                next_char_end(source, command_end).unwrap_or(command_end)
             } else {
                 command_end
             };
@@ -122,7 +120,7 @@ fn tex_argument(source: &str, mut offset: usize) -> Option<(usize, usize, bool)>
     let command_start = offset + 1;
     let mut end = super::validate::command_end(source, command_start, false);
     if end == command_start {
-        end += source[end..].chars().next()?.len_utf8();
+        end = next_char_end(source, end)?;
     }
     Some((offset, end, false))
 }
@@ -131,49 +129,31 @@ fn tex_argument(source: &str, mut offset: usize) -> Option<(usize, usize, bool)>
 mod tests {
     use super::compile_formula_source;
     use crate::math::DEFAULT_LIMITS;
+    use crate::math::MathError;
+    use crate::math::layout::MathLayout;
 
-    const QUADRATIC: &str = r"x=\frac{-b\pm\sqrt{b^2-4ac}}{2a}";
-    const CASES: &str = r"f(x)=\begin{cases}x^2,&x\geq 0\\-x,&x<0\end{cases}";
-    const MATRIX: &str = r"A=\begin{pmatrix}1&2&3\\4&5&6\\7&8&9\end{pmatrix}";
+    fn compile(source: &str, display: bool) -> Result<MathLayout, MathError> {
+        compile_formula_source(source, display, 18.0, 1.0, DEFAULT_LIMITS)
+    }
 
     #[test]
     fn original_source_never_decodes_entities_or_guesses_missing_row_breaks() {
         let encoded = r"\begin{pmatrix}a&amp;b\\c&amp;d\end{pmatrix}";
-        let plain = compile_formula_source(
-            r"\begin{pmatrix}a&b\\c&d\end{pmatrix}",
-            true,
-            18.0,
-            1.0,
-            DEFAULT_LIMITS,
-        )
-        .unwrap();
-        if let Ok(original) = compile_formula_source(encoded, true, 18.0, 1.0, DEFAULT_LIMITS) {
+        let plain = compile(r"\begin{pmatrix}a&b\\c&d\end{pmatrix}", true).unwrap();
+        if let Ok(original) = compile(encoded, true) {
             assert_ne!(original, plain);
         }
         let damaged = "\\begin{aligned}\na&=b \\\nc&=d\n\\end{aligned}";
-        let repaired = compile_formula_source(
-            "\\begin{aligned}\na&=b \\\\\nc&=d\n\\end{aligned}",
-            true,
-            18.0,
-            1.0,
-            DEFAULT_LIMITS,
-        )
-        .unwrap();
-        if let Ok(original) = compile_formula_source(damaged, true, 18.0, 1.0, DEFAULT_LIMITS) {
+        let repaired = compile("\\begin{aligned}\na&=b \\\\\nc&=d\n\\end{aligned}", true).unwrap();
+        if let Ok(original) = compile(damaged, true) {
             assert_ne!(original, repaired);
         }
     }
-}
 
-#[cfg(test)]
-mod text_newline_regression {
-    use super::*;
-    use crate::math::DEFAULT_LIMITS;
     #[test]
     fn tex_text_newlines_never_become_single_glyph_fallback_operations() {
         let source = "\\text{第一行\n第二行}+x";
-        let layout =
-            compile_formula_source(source, true, 18.0, 1.0, crate::math::DEFAULT_LIMITS).unwrap();
+        let layout = compile(source, true).unwrap();
         assert!(
             !layout
                 .text
@@ -183,12 +163,13 @@ mod text_newline_regression {
         assert!(layout.text.iter().any(|op| op.character == '第'));
         assert!(source.contains('\n'));
     }
+
     /// 非 ASCII 控制符在下游 lexer 会在字符边界 panic；校验层必须显式拒绝。
     #[test]
     fn non_ascii_control_sequences_are_rejected_without_panicking() {
         for source in [r"\中", r"\é", r"\α", r"\😀", r"\boxed{\中}"] {
             assert!(
-                compile_formula_source(source, false, 18.0, 1.0, DEFAULT_LIMITS).is_err(),
+                compile(source, false).is_err(),
                 "非 ASCII 控制符必须返回错误而不是 panic: {source:?}"
             );
         }

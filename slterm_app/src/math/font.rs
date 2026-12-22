@@ -2,7 +2,7 @@
 
 use std::sync::OnceLock;
 
-use ttf_parser::math::{GlyphConstruction, GlyphPart};
+use ttf_parser::math::{Constants, GlyphConstruction, GlyphPart};
 use ttf_parser::{Face, GlyphId, OutlineBuilder, Rect};
 
 use super::ir::FontVariant;
@@ -22,6 +22,23 @@ fn face() -> Result<&'static Face<'static>, MathFontError> {
         .ok_or(MathFontError)
 }
 
+fn math_constants() -> Result<Constants<'static>, MathFontError> {
+    face()?
+        .tables()
+        .math
+        .and_then(|math| math.constants)
+        .ok_or(MathFontError)
+}
+
+macro_rules! constant_value {
+    ($c:expr, $constant:expr, [$($variant:ident => $getter:ident),+ $(,)?]) => {
+        match $constant {
+            $( MathConstant::$variant => $c.$getter().value, )+
+            MathConstant::DelimitedSubFormulaMinHeight => unreachable!(),
+        }
+    };
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MathFont;
 
@@ -33,7 +50,6 @@ pub(crate) struct GlyphMetrics {
     pub(crate) x_min: f32,
     pub(crate) x_max: f32,
     pub(crate) italic_correction: f32,
-    pub(crate) top_accent: f32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -67,7 +83,6 @@ pub(crate) enum MathConstant {
     RadicalRuleThickness,
     RadicalExtraAscender,
     RadicalKernBeforeDegree,
-    RadicalKernAfterDegree,
     AccentBaseHeight,
     OverbarVerticalGap,
     OverbarRuleThickness,
@@ -129,21 +144,6 @@ impl MathFont {
             .ok_or(MathFontError)
     }
 
-    pub(crate) fn has_math_table(self) -> Result<bool, MathFontError> {
-        Ok(face()?.tables().math.is_some())
-    }
-
-    pub(crate) fn has_vertical_construction(self, character: char) -> Result<bool, MathFontError> {
-        let glyph = self.glyph_id(character)?;
-        let Some(variants) = face()?.tables().math.and_then(|math| math.variants) else {
-            return Ok(false);
-        };
-        let Some(construction) = variants.vertical_constructions.get(glyph) else {
-            return Ok(false);
-        };
-        Ok(!construction.variants.is_empty() || construction.assembly.is_some())
-    }
-
     pub(crate) fn glyph_metrics(
         self,
         glyph: GlyphId,
@@ -161,15 +161,13 @@ impl MathFont {
             )
         });
         let advance = face.glyph_hor_advance(glyph).unwrap_or(0) as f32 * scale;
-        let glyph_info = face.tables().math.and_then(|math| math.glyph_info);
-        let italic_correction = glyph_info
+        let italic_correction = face
+            .tables()
+            .math
+            .and_then(|math| math.glyph_info)
             .and_then(|info| info.italic_corrections)
             .and_then(|values| values.get(glyph))
             .map_or(0.0, |value| value.value as f32 * scale);
-        let top_accent = glyph_info
-            .and_then(|info| info.top_accent_attachments)
-            .and_then(|values| values.get(glyph))
-            .map_or(advance * 0.5, |value| value.value as f32 * scale);
         Ok(GlyphMetrics {
             advance,
             height,
@@ -177,7 +175,6 @@ impl MathFont {
             x_min,
             x_max,
             italic_correction,
-            top_accent,
         })
     }
 
@@ -187,112 +184,66 @@ impl MathFont {
         pixel_size: f32,
     ) -> Result<f32, MathFontError> {
         let face = face()?;
-        let constants = face
-            .tables()
-            .math
-            .and_then(|math| math.constants)
-            .ok_or(MathFontError)?;
-        let value = match constant {
-            MathConstant::AxisHeight => constants.axis_height().value,
-            MathConstant::DelimitedSubFormulaMinHeight => {
-                return Ok(
-                    constants.delimited_sub_formula_min_height() as f32 * pixel_size
-                        / face.units_per_em() as f32,
-                );
-            }
-            MathConstant::FractionNumeratorShiftUp => constants.fraction_numerator_shift_up().value,
-            MathConstant::FractionNumeratorDisplayShiftUp => {
-                constants.fraction_numerator_display_style_shift_up().value
-            }
-            MathConstant::FractionDenominatorShiftDown => {
-                constants.fraction_denominator_shift_down().value
-            }
-            MathConstant::FractionDenominatorDisplayShiftDown => {
-                constants
-                    .fraction_denominator_display_style_shift_down()
-                    .value
-            }
-            MathConstant::FractionNumeratorGapMin => constants.fraction_numerator_gap_min().value,
-            MathConstant::FractionNumeratorDisplayGapMin => {
-                constants.fraction_num_display_style_gap_min().value
-            }
-            MathConstant::FractionRuleThickness => constants.fraction_rule_thickness().value,
-            MathConstant::FractionDenominatorGapMin => {
-                constants.fraction_denominator_gap_min().value
-            }
-            MathConstant::FractionDenominatorDisplayGapMin => {
-                constants.fraction_denom_display_style_gap_min().value
-            }
-            MathConstant::SubscriptShiftDown => constants.subscript_shift_down().value,
-            MathConstant::SubscriptTopMax => constants.subscript_top_max().value,
-            MathConstant::SubscriptBaselineDropMin => constants.subscript_baseline_drop_min().value,
-            MathConstant::SuperscriptShiftUp => constants.superscript_shift_up().value,
-            MathConstant::SuperscriptBottomMin => constants.superscript_bottom_min().value,
-            MathConstant::SuperscriptBaselineDropMax => {
-                constants.superscript_baseline_drop_max().value
-            }
-            MathConstant::SubSuperscriptGapMin => constants.sub_superscript_gap_min().value,
-            MathConstant::SuperscriptBottomMaxWithSubscript => {
-                constants.superscript_bottom_max_with_subscript().value
-            }
-            MathConstant::SpaceAfterScript => constants.space_after_script().value,
-            MathConstant::UpperLimitGapMin => constants.upper_limit_gap_min().value,
-            MathConstant::UpperLimitBaselineRiseMin => {
-                constants.upper_limit_baseline_rise_min().value
-            }
-            MathConstant::LowerLimitGapMin => constants.lower_limit_gap_min().value,
-            MathConstant::LowerLimitBaselineDropMin => {
-                constants.lower_limit_baseline_drop_min().value
-            }
-            MathConstant::RadicalVerticalGap => constants.radical_vertical_gap().value,
-            MathConstant::RadicalDisplayVerticalGap => {
-                constants.radical_display_style_vertical_gap().value
-            }
-            MathConstant::RadicalRuleThickness => constants.radical_rule_thickness().value,
-            MathConstant::RadicalExtraAscender => constants.radical_extra_ascender().value,
-            MathConstant::RadicalKernBeforeDegree => constants.radical_kern_before_degree().value,
-            MathConstant::RadicalKernAfterDegree => constants.radical_kern_after_degree().value,
-            MathConstant::AccentBaseHeight => constants.accent_base_height().value,
-            MathConstant::OverbarVerticalGap => constants.overbar_vertical_gap().value,
-            MathConstant::OverbarRuleThickness => constants.overbar_rule_thickness().value,
-        };
+        let c = math_constants()?;
+        if constant == MathConstant::DelimitedSubFormulaMinHeight {
+            return Ok(c.delimited_sub_formula_min_height() as f32 * pixel_size
+                / face.units_per_em() as f32);
+        }
+        let value = constant_value!(c, constant, [
+            AxisHeight => axis_height,
+            FractionNumeratorShiftUp => fraction_numerator_shift_up,
+            FractionNumeratorDisplayShiftUp => fraction_numerator_display_style_shift_up,
+            FractionDenominatorShiftDown => fraction_denominator_shift_down,
+            FractionDenominatorDisplayShiftDown => fraction_denominator_display_style_shift_down,
+            FractionNumeratorGapMin => fraction_numerator_gap_min,
+            FractionNumeratorDisplayGapMin => fraction_num_display_style_gap_min,
+            FractionRuleThickness => fraction_rule_thickness,
+            FractionDenominatorGapMin => fraction_denominator_gap_min,
+            FractionDenominatorDisplayGapMin => fraction_denom_display_style_gap_min,
+            SubscriptShiftDown => subscript_shift_down,
+            SubscriptTopMax => subscript_top_max,
+            SubscriptBaselineDropMin => subscript_baseline_drop_min,
+            SuperscriptShiftUp => superscript_shift_up,
+            SuperscriptBottomMin => superscript_bottom_min,
+            SuperscriptBaselineDropMax => superscript_baseline_drop_max,
+            SubSuperscriptGapMin => sub_superscript_gap_min,
+            SuperscriptBottomMaxWithSubscript => superscript_bottom_max_with_subscript,
+            SpaceAfterScript => space_after_script,
+            UpperLimitGapMin => upper_limit_gap_min,
+            UpperLimitBaselineRiseMin => upper_limit_baseline_rise_min,
+            LowerLimitGapMin => lower_limit_gap_min,
+            LowerLimitBaselineDropMin => lower_limit_baseline_drop_min,
+            RadicalVerticalGap => radical_vertical_gap,
+            RadicalDisplayVerticalGap => radical_display_style_vertical_gap,
+            RadicalRuleThickness => radical_rule_thickness,
+            RadicalExtraAscender => radical_extra_ascender,
+            RadicalKernBeforeDegree => radical_kern_before_degree,
+            AccentBaseHeight => accent_base_height,
+            OverbarVerticalGap => overbar_vertical_gap,
+            OverbarRuleThickness => overbar_rule_thickness,
+        ]);
         Ok(value as f32 * pixel_size / face.units_per_em() as f32)
     }
 
     pub(crate) fn script_scale(self, script_script: bool) -> Result<f32, MathFontError> {
-        let constants = face()?
-            .tables()
-            .math
-            .and_then(|math| math.constants)
-            .ok_or(MathFontError)?;
+        let c = math_constants()?;
         let percent = if script_script {
-            constants.script_script_percent_scale_down()
+            c.script_script_percent_scale_down()
         } else {
-            constants.script_percent_scale_down()
+            c.script_percent_scale_down()
         };
         Ok(percent as f32 / 100.0)
     }
 
     pub(crate) fn display_operator_min_height(self, pixel_size: f32) -> Result<f32, MathFontError> {
         let face = face()?;
-        let constants = face
-            .tables()
-            .math
-            .and_then(|math| math.constants)
-            .ok_or(MathFontError)?;
-        Ok(
-            constants.display_operator_min_height() as f32 * pixel_size
-                / face.units_per_em() as f32,
-        )
+        let c = math_constants()?;
+        Ok(c.display_operator_min_height() as f32 * pixel_size / face.units_per_em() as f32)
     }
 
     pub(crate) fn radical_degree_raise(self) -> Result<f32, MathFontError> {
-        let constants = face()?
-            .tables()
-            .math
-            .and_then(|math| math.constants)
-            .ok_or(MathFontError)?;
-        Ok(constants.radical_degree_bottom_raise_percent() as f32 / 100.0)
+        let c = math_constants()?;
+        Ok(c.radical_degree_bottom_raise_percent() as f32 / 100.0)
     }
 
     pub(crate) fn vertical_stretch(
@@ -431,14 +382,10 @@ fn assembly_advance(parts: &[GlyphPart]) -> f32 {
 }
 
 fn connector_overlap(first: GlyphPart, second: GlyphPart, minimum: u16) -> u16 {
-    let available = first
+    first
         .end_connector_length
-        .min(second.start_connector_length);
-    if available >= minimum {
-        minimum
-    } else {
-        available
-    }
+        .min(second.start_connector_length)
+        .min(minimum)
 }
 
 fn map_variant(variant: FontVariant, character: char) -> char {
@@ -447,72 +394,67 @@ fn map_variant(variant: FontVariant, character: char) -> char {
         Bold, BoldFraktur, BoldItalic, BoldSansSerif, BoldScript, DoubleStruck, Fraktur, Italic,
         Monospace, SansSerif, SansSerifBoldItalic, SansSerifItalic, Script,
     };
+    let base = character as u32;
     let codepoint = match (variant, character) {
-        (BoldScript, 'A'..='Z') => character as u32 + 0x1D48F,
-        (BoldScript, 'a'..='z') => character as u32 + 0x1D489,
-        (BoldItalic, 'A'..='Z') => character as u32 + 0x1D427,
-        (BoldItalic, 'a'..='z') => character as u32 + 0x1D421,
-        (BoldItalic, '\u{0391}'..='\u{03A1}' | '\u{03A3}'..='\u{03A9}') => {
-            character as u32 + 0x1D38B
-        }
-        (BoldItalic, '\u{03B1}'..='\u{03C9}') => character as u32 + 0x1D385,
-        (Bold, 'A'..='Z') => character as u32 + 0x1D3BF,
-        (Bold, 'a'..='z') => character as u32 + 0x1D3B9,
-        (Bold, '\u{0391}'..='\u{03A1}' | '\u{03A3}'..='\u{03A9}') => character as u32 + 0x1D317,
-        (Bold, '\u{03B1}'..='\u{03C9}') => character as u32 + 0x1D311,
-        (Bold, '0'..='9') => character as u32 + 0x1D79E,
-        (Fraktur, 'A' | 'B' | 'D'..='G' | 'J'..='Q' | 'S'..='Y') => character as u32 + 0x1D4C3,
-        (Fraktur, 'C') => character as u32 + 0x20EA,
-        (Fraktur, 'H' | 'I') => character as u32 + 0x20C4,
-        (Fraktur, 'R') => character as u32 + 0x20CA,
-        (Fraktur, 'Z') => character as u32 + 0x20CE,
-        (Fraktur, 'a'..='z') => character as u32 + 0x1D4BD,
-        (Script, 'A' | 'C' | 'D' | 'G' | 'J' | 'K' | 'N'..='Q' | 'S'..='Z') => {
-            character as u32 + 0x1D45B
-        }
-        (Script, 'B') => character as u32 + 0x20EA,
-        (Script, 'E' | 'F') => character as u32 + 0x20EB,
-        (Script, 'H') => character as u32 + 0x20C3,
-        (Script, 'I') => character as u32 + 0x20C7,
-        (Script, 'L') => character as u32 + 0x20C6,
-        (Script, 'M') => character as u32 + 0x20E6,
-        (Script, 'R') => character as u32 + 0x20C9,
-        (Script, 'a'..='d' | 'f' | 'h'..='n' | 'p'..='z') => character as u32 + 0x1D455,
-        (Script, 'e') => character as u32 + 0x20CA,
-        (Script, 'g') => character as u32 + 0x20A3,
-        (Script, 'o') => character as u32 + 0x20C5,
-        (Monospace, 'A'..='Z') => character as u32 + 0x1D62F,
-        (Monospace, 'a'..='z') => character as u32 + 0x1D629,
-        (Monospace, '0'..='9') => character as u32 + 0x1D7C6,
-        (SansSerif, 'A'..='Z') => character as u32 + 0x1D55F,
-        (SansSerif, 'a'..='z') => character as u32 + 0x1D559,
-        (SansSerif, '0'..='9') => character as u32 + 0x1D7B2,
-        (DoubleStruck, 'A' | 'B' | 'D'..='G' | 'I'..='M' | 'O' | 'S'..='Y') => {
-            character as u32 + 0x1D4F7
-        }
-        (DoubleStruck, 'C') => character as u32 + 0x20BF,
-        (DoubleStruck, 'H') => character as u32 + 0x20C5,
-        (DoubleStruck, 'N') => character as u32 + 0x20C7,
-        (DoubleStruck, 'P' | 'Q') => character as u32 + 0x20C9,
-        (DoubleStruck, 'R') => character as u32 + 0x20CB,
-        (DoubleStruck, 'Z') => character as u32 + 0x20CA,
-        (DoubleStruck, 'a'..='z') => character as u32 + 0x1D4F1,
-        (DoubleStruck, '0'..='9') => character as u32 + 0x1D7A8,
-        (Italic, 'A'..='Z') => character as u32 + 0x1D3F3,
-        (Italic, 'a'..='g' | 'i'..='z') => character as u32 + 0x1D3ED,
-        (Italic, 'h') => character as u32 + 0x20A6,
-        (Italic, '\u{0391}'..='\u{03A1}' | '\u{03A3}'..='\u{03A9}') => character as u32 + 0x1D351,
-        (Italic, '\u{03B1}'..='\u{03C9}') => character as u32 + 0x1D34B,
-        (BoldFraktur, 'A'..='Z') => character as u32 + 0x1D52B,
-        (BoldFraktur, 'a'..='z') => character as u32 + 0x1D525,
-        (SansSerifBoldItalic, 'A'..='Z') => character as u32 + 0x1D5FB,
-        (SansSerifBoldItalic, 'a'..='z') => character as u32 + 0x1D5F5,
-        (SansSerifItalic, 'A'..='Z') => character as u32 + 0x1D5D7,
-        (SansSerifItalic, 'a'..='z') => character as u32 + 0x1D5C1,
-        (BoldSansSerif, 'A'..='Z') => character as u32 + 0x1D593,
-        (BoldSansSerif, 'a'..='z') => character as u32 + 0x1D58D,
-        (BoldSansSerif, '0'..='9') => character as u32 + 0x1D7BC,
-        _ => character as u32,
+        (BoldScript, 'A'..='Z') => base + 0x1D48F,
+        (BoldScript, 'a'..='z') => base + 0x1D489,
+        (BoldItalic, 'A'..='Z') => base + 0x1D427,
+        (BoldItalic, 'a'..='z') => base + 0x1D421,
+        (BoldItalic, '\u{0391}'..='\u{03A1}' | '\u{03A3}'..='\u{03A9}') => base + 0x1D38B,
+        (BoldItalic, '\u{03B1}'..='\u{03C9}') => base + 0x1D385,
+        (Bold, 'A'..='Z') => base + 0x1D3BF,
+        (Bold, 'a'..='z') => base + 0x1D3B9,
+        (Bold, '\u{0391}'..='\u{03A1}' | '\u{03A3}'..='\u{03A9}') => base + 0x1D317,
+        (Bold, '\u{03B1}'..='\u{03C9}') => base + 0x1D311,
+        (Bold, '0'..='9') => base + 0x1D79E,
+        (Fraktur, 'A' | 'B' | 'D'..='G' | 'J'..='Q' | 'S'..='Y') => base + 0x1D4C3,
+        (Fraktur, 'C') => base + 0x20EA,
+        (Fraktur, 'H' | 'I') => base + 0x20C4,
+        (Fraktur, 'R') => base + 0x20CA,
+        (Fraktur, 'Z') => base + 0x20CE,
+        (Fraktur, 'a'..='z') => base + 0x1D4BD,
+        (Script, 'A' | 'C' | 'D' | 'G' | 'J' | 'K' | 'N'..='Q' | 'S'..='Z') => base + 0x1D45B,
+        (Script, 'B') => base + 0x20EA,
+        (Script, 'E' | 'F') => base + 0x20EB,
+        (Script, 'H') => base + 0x20C3,
+        (Script, 'I') => base + 0x20C7,
+        (Script, 'L') => base + 0x20C6,
+        (Script, 'M') => base + 0x20E6,
+        (Script, 'R') => base + 0x20C9,
+        (Script, 'a'..='d' | 'f' | 'h'..='n' | 'p'..='z') => base + 0x1D455,
+        (Script, 'e') => base + 0x20CA,
+        (Script, 'g') => base + 0x20A3,
+        (Script, 'o') => base + 0x20C5,
+        (Monospace, 'A'..='Z') => base + 0x1D62F,
+        (Monospace, 'a'..='z') => base + 0x1D629,
+        (Monospace, '0'..='9') => base + 0x1D7C6,
+        (SansSerif, 'A'..='Z') => base + 0x1D55F,
+        (SansSerif, 'a'..='z') => base + 0x1D559,
+        (SansSerif, '0'..='9') => base + 0x1D7B2,
+        (DoubleStruck, 'A' | 'B' | 'D'..='G' | 'I'..='M' | 'O' | 'S'..='Y') => base + 0x1D4F7,
+        (DoubleStruck, 'C') => base + 0x20BF,
+        (DoubleStruck, 'H') => base + 0x20C5,
+        (DoubleStruck, 'N') => base + 0x20C7,
+        (DoubleStruck, 'P' | 'Q') => base + 0x20C9,
+        (DoubleStruck, 'R') => base + 0x20CB,
+        (DoubleStruck, 'Z') => base + 0x20CA,
+        (DoubleStruck, 'a'..='z') => base + 0x1D4F1,
+        (DoubleStruck, '0'..='9') => base + 0x1D7A8,
+        (Italic, 'A'..='Z') => base + 0x1D3F3,
+        (Italic, 'a'..='g' | 'i'..='z') => base + 0x1D3ED,
+        (Italic, 'h') => base + 0x20A6,
+        (Italic, '\u{0391}'..='\u{03A1}' | '\u{03A3}'..='\u{03A9}') => base + 0x1D351,
+        (Italic, '\u{03B1}'..='\u{03C9}') => base + 0x1D34B,
+        (BoldFraktur, 'A'..='Z') => base + 0x1D52B,
+        (BoldFraktur, 'a'..='z') => base + 0x1D525,
+        (SansSerifBoldItalic, 'A'..='Z') => base + 0x1D5FB,
+        (SansSerifBoldItalic, 'a'..='z') => base + 0x1D5F5,
+        (SansSerifItalic, 'A'..='Z') => base + 0x1D5D7,
+        (SansSerifItalic, 'a'..='z') => base + 0x1D5C1,
+        (BoldSansSerif, 'A'..='Z') => base + 0x1D593,
+        (BoldSansSerif, 'a'..='z') => base + 0x1D58D,
+        (BoldSansSerif, '0'..='9') => base + 0x1D7BC,
+        _ => base,
     };
     char::from_u32(codepoint).unwrap_or(character)
 }
@@ -539,14 +481,15 @@ mod tests {
     fn bundled_font_exposes_math_metrics_and_core_glyphs() {
         let font = MathFont::load().expect("reviewed font must parse");
         assert_eq!(font.units_per_em().unwrap(), 1000);
-        assert!(font.has_math_table().unwrap());
+        assert!(face().unwrap().tables().math.is_some());
         for character in ['x', '0', '+', '=', 'α', '∑', '∫', '√'] {
             assert!(
                 font.glyph_id(character).is_ok(),
                 "missing glyph {character}"
             );
         }
-        assert!(font.has_vertical_construction('(').unwrap());
+        let paren = font.glyph_id('(').unwrap();
+        assert!(font.vertical_stretch(paren, 1.0, 16.0).unwrap().is_some());
     }
 
     #[test]

@@ -59,7 +59,7 @@ fn reject_ambiguous_row_breaks(source: &str) -> Result<(), MathError> {
         if bytes
             .get(at)
             .is_some_and(|byte| matches!(byte, b'\r' | b'\n'))
-            && environments.iter().any(|structured| *structured)
+            && environments.contains(&true)
         {
             return Err(MathError::new(MathErrorKind::Parse, start));
         }
@@ -68,21 +68,7 @@ fn reject_ambiguous_row_breaks(source: &str) -> Result<(), MathError> {
             "begin" | "end" => {
                 if let Some(group) = brace_group(source, end) {
                     if &source[at..end] == "begin" {
-                        let name = &source[group.clone()];
-                        environments.push(
-                            name.contains("matrix")
-                                || name.contains("align")
-                                || matches!(
-                                    name,
-                                    "array"
-                                        | "cases"
-                                        | "rcases"
-                                        | "split"
-                                        | "gathered"
-                                        | "gather"
-                                        | "multline"
-                                ),
-                        );
+                        environments.push(is_structured_environment(&source[group.clone()]));
                     } else {
                         environments.pop();
                     }
@@ -95,6 +81,15 @@ fn reject_ambiguous_row_breaks(source: &str) -> Result<(), MathError> {
         }
     }
     Ok(())
+}
+
+fn is_structured_environment(name: &str) -> bool {
+    name.contains("matrix")
+        || name.contains("align")
+        || matches!(
+            name,
+            "array" | "cases" | "rcases" | "split" | "gathered" | "gather" | "multline"
+        )
 }
 
 fn parse_normalized_formula(
@@ -114,23 +109,16 @@ fn parse_normalized_formula(
         Cow::Borrowed(source)
     };
     let storage = Storage::new();
-    let mut builder = Builder::new(style, limits, wrapped);
-    let mut event_count = 0usize;
-    for event in Parser::new(parser_source.as_ref(), &storage) {
+    let mut builder = Builder::new(limits, wrapped);
+    for (event_count, event) in Parser::new(parser_source.as_ref(), &storage).enumerate() {
         if event_count >= limits.max_events {
             return Err(MathError::new(MathErrorKind::EventLimit, source.len()));
         }
-        event_count += 1;
         let event = event.map_err(|_| MathError::new(MathErrorKind::Parse, 0))?;
         builder.consume(event)?;
     }
     let (arena, root) = builder.finish()?;
-    Ok(ParsedFormula {
-        arena,
-        root,
-        style,
-        event_count,
-    })
+    Ok(ParsedFormula { arena, root, style })
 }
 
 /// 重写 `pulldown-latex` 未实现的纯呈现命令。
@@ -153,17 +141,13 @@ fn substitute_unsupported_presentation(
     source: &str,
     remaining_depth: usize,
 ) -> Result<Cow<'_, str>, MathError> {
-    if ![
-        r"\boxed",
-        r"\tag",
-        r"\label",
-        r"\ref",
-        r"\eqref",
-        r"\leftroot",
-        r"\uproot",
-    ]
-    .iter()
-    .any(|command| source.contains(command))
+    if !source.contains(r"\boxed")
+        && !source.contains(r"\tag")
+        && !source.contains(r"\label")
+        && !source.contains(r"\ref")
+        && !source.contains(r"\eqref")
+        && !source.contains(r"\leftroot")
+        && !source.contains(r"\uproot")
     {
         return Ok(Cow::Borrowed(source));
     }
@@ -204,10 +188,7 @@ fn substitute_unsupported_presentation(
             // 一个完整字符，否则 `\\` 或 `\%` 会被重新扫描成命令/注释开头。
             _ => {
                 let end = if name_end == name_start {
-                    source[name_start..]
-                        .char_indices()
-                        .nth(1)
-                        .map_or(source.len(), |(index, _)| name_start + index)
+                    validate::next_char_end(source, name_start).unwrap_or(source.len())
                 } else {
                     name_end
                 };
@@ -250,19 +231,16 @@ fn root_adjustment_end(source: &str, command_end: usize) -> usize {
     let argument_start = command_end + relative;
 
     if source[argument_start..].starts_with('{') {
-        if let Some(argument) = brace_group(source, argument_start) {
-            let value = source[argument.clone()].trim();
-            if !value.is_empty()
-                && value
-                    .strip_prefix(['+', '-'])
-                    .unwrap_or(value)
-                    .chars()
-                    .all(|character| character.is_ascii_digit())
-            {
-                return argument.end + 1;
-            }
-        }
-        return command_end;
+        let Some(argument) = brace_group(source, argument_start) else {
+            return command_end;
+        };
+        let value = source[argument.clone()].trim();
+        let digits = value.strip_prefix(['+', '-']).unwrap_or(value);
+        return if !value.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            argument.end + 1
+        } else {
+            command_end
+        };
     }
 
     let bytes = source.as_bytes();
@@ -282,42 +260,34 @@ fn root_adjustment_end(source: &str, command_end: usize) -> usize {
 /// 与校验器共用同一词法：被转义的花括号不开启/闭合组，`%` 注释内的
 /// 花括号与转义序列同样不参与分组计数。
 pub(super) fn brace_group(source: &str, at: usize) -> Option<std::ops::Range<usize>> {
-    let offset = source[at..].find(|character: char| !character.is_whitespace())?;
-    let open = at + offset;
-    if !source[open..].starts_with('{') {
+    let open = at + source[at..].find(|character: char| !character.is_whitespace())?;
+    let bytes = source.as_bytes();
+    if bytes.get(open) != Some(&b'{') {
         return None;
     }
-
     let mut depth = 0usize;
-    let mut escaped = false;
     let mut index = open;
-    while index < source.len() {
-        let character = source[index..].chars().next()?;
-        if escaped {
-            escaped = false;
-            index += character.len_utf8();
-            continue;
-        }
-        match character {
-            '\\' => {
-                escaped = true;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => {
                 index += 1;
+                if let Some(character) = source[index..].chars().next() {
+                    index += character.len_utf8();
+                }
             }
-            '%' => {
-                index = super::validate::skip_comment(source, index);
-            }
-            '{' => {
+            b'%' => index = validate::skip_comment(source, index),
+            b'{' => {
                 depth += 1;
                 index += 1;
             }
-            '}' => {
+            b'}' => {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
                     return Some(open + 1..index);
                 }
                 index += 1;
             }
-            _ => index += character.len_utf8(),
+            _ => index += 1,
         }
     }
     None
@@ -331,9 +301,7 @@ fn has_unscoped_line_break(source: &str) -> bool {
     let mut offset = 0usize;
     while offset < bytes.len() {
         match bytes[offset] {
-            b'%' => {
-                offset = super::validate::skip_comment(source, offset);
-            }
+            b'%' => offset = super::validate::skip_comment(source, offset),
             b'\\' if bytes.get(offset + 1) == Some(&b'\\') => {
                 if environment_depth == 0 {
                     return true;
@@ -353,18 +321,11 @@ fn has_unscoped_line_break(source: &str) -> bool {
                         && let Some(end) = bytes[offset + 1..].iter().position(|byte| *byte == b'}')
                     {
                         offset += end + 2;
-                        if command == "begin" {
-                            environment_depth = environment_depth.saturating_add(1);
-                        } else {
-                            environment_depth = environment_depth.saturating_sub(1);
-                        }
+                        environment_depth = environment_depth
+                            .saturating_add_signed(if command == "begin" { 1 } else { -1 });
                     }
                 } else if command.is_empty() {
-                    offset += source[offset..]
-                        .chars()
-                        .next()
-                        .map(char::len_utf8)
-                        .unwrap_or(0);
+                    offset = validate::next_char_end(source, offset).unwrap_or(offset);
                 }
             }
             byte if byte.is_ascii() => offset += 1,
@@ -380,7 +341,7 @@ fn has_unscoped_line_break(source: &str) -> bool {
     false
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct ParseState {
     variant: FontVariant,
     style_override: Option<StyleOverride>,
@@ -419,6 +380,7 @@ struct MatrixBuild {
 
 struct Pending {
     kind: PendingKind,
+    style_override: Option<StyleOverride>,
     children: Vec<NodeId>,
     expected: usize,
 }
@@ -426,22 +388,14 @@ struct Pending {
 enum PendingKind {
     Fraction {
         bar: bool,
-        style_override: Option<StyleOverride>,
     },
-    SquareRoot {
-        style_override: Option<StyleOverride>,
-    },
-    Root {
-        style_override: Option<StyleOverride>,
-    },
+    SquareRoot,
+    Root,
     Scripts {
         ty: ScriptType,
         placement: ScriptPlacement,
-        style_override: Option<StyleOverride>,
     },
-    Negation {
-        style_override: Option<StyleOverride>,
-    },
+    Negation,
 }
 
 struct Builder {
@@ -455,13 +409,10 @@ struct Builder {
 }
 
 impl Builder {
-    fn new(_style: MathStyle, limits: MathLimits, implicit_wrapper: bool) -> Self {
+    fn new(limits: MathLimits, implicit_wrapper: bool) -> Self {
         let root = Container {
             kind: ContainerKind::Root,
-            state: ParseState {
-                variant: FontVariant::Normal,
-                style_override: None,
-            },
+            state: ParseState::default(),
             structural_style_override: None,
             elements: Vec::new(),
             counts_toward_depth: false,
@@ -489,16 +440,17 @@ impl Builder {
             Event::Visual(visual) => self.pending_visual(visual),
             Event::Script { ty, position } => {
                 let style_override = self.current_state()?.style_override;
-                let expected = match ty {
-                    ScriptType::Subscript | ScriptType::Superscript => 2,
-                    ScriptType::SubSuperscript => 3,
+                let expected = if matches!(ty, ScriptType::SubSuperscript) {
+                    3
+                } else {
+                    2
                 };
                 self.push_context(Context::Pending(Pending {
                     kind: PendingKind::Scripts {
                         ty,
                         placement: script_placement(position),
-                        style_override,
                     },
+                    style_override,
                     children: Vec::with_capacity(expected),
                     expected,
                 }))
@@ -562,7 +514,7 @@ impl Builder {
                 })
             }
         };
-        let counts_toward_depth = !std::mem::take(&mut self.skip_next_container_depth);
+        let counts_toward_depth = !mem::take(&mut self.skip_next_container_depth);
         self.push_context(Context::Container(Container {
             kind,
             state,
@@ -592,16 +544,16 @@ impl Builder {
             Visual::Fraction(thickness) => (
                 PendingKind::Fraction {
                     bar: !matches!(thickness, Some(value) if value.value == 0.0),
-                    style_override,
                 },
                 2,
             ),
-            Visual::SquareRoot => (PendingKind::SquareRoot { style_override }, 1),
-            Visual::Root => (PendingKind::Root { style_override }, 2),
-            Visual::Negation => (PendingKind::Negation { style_override }, 1),
+            Visual::SquareRoot => (PendingKind::SquareRoot, 1),
+            Visual::Root => (PendingKind::Root, 2),
+            Visual::Negation => (PendingKind::Negation, 1),
         };
         self.push_context(Context::Pending(Pending {
             kind,
+            style_override,
             children: Vec::with_capacity(expected),
             expected,
         }))
@@ -641,12 +593,13 @@ impl Builder {
     }
 
     fn environment_flow(&mut self, flow: EnvironmentFlow) -> Result<(), MathError> {
-        let Some(Context::Container(container)) = self.contexts.last() else {
+        let Some(Context::Container(Container {
+            kind: ContainerKind::Matrix(_),
+            ..
+        })) = self.contexts.last()
+        else {
             return Err(MathError::new(MathErrorKind::Parse, 0));
         };
-        if !matches!(container.kind, ContainerKind::Matrix(_)) {
-            return Err(MathError::new(MathErrorKind::Parse, 0));
-        }
 
         match flow {
             EnvironmentFlow::Alignment => self.finish_matrix_cell(),
@@ -684,6 +637,7 @@ impl Builder {
     }
 
     fn finish_matrix_row(&mut self) -> Result<(), MathError> {
+        let limits = self.limits;
         let Some(Context::Container(Container {
             kind: ContainerKind::Matrix(matrix),
             ..
@@ -691,13 +645,7 @@ impl Builder {
         else {
             return Err(MathError::new(MathErrorKind::Parse, 0));
         };
-        let len = matrix.cells.len().saturating_sub(matrix.current_row_start);
-        if len > self.limits.max_children || len > u16::MAX as usize {
-            return Err(MathError::new(MathErrorKind::ChildLimit, 0));
-        }
-        matrix.row_lengths.push(len as u16);
-        matrix.current_row_start = matrix.cells.len();
-        Ok(())
+        push_row_length(matrix, limits)
     }
 
     fn deliver(&mut self, mut node: NodeId) -> Result<(), MathError> {
@@ -728,35 +676,29 @@ impl Builder {
 
     fn finish_pending(&mut self, pending: Pending) -> Result<NodeId, MathError> {
         let children = pending.children;
+        let style_override = pending.style_override;
         let node = match pending.kind {
-            PendingKind::Fraction {
-                bar,
-                style_override,
-            } => MathNode::Fraction {
+            PendingKind::Fraction { bar } => MathNode::Fraction {
                 numerator: children[0],
                 denominator: children[1],
                 bar,
                 style_override,
             },
-            PendingKind::SquareRoot { style_override } => MathNode::Radical {
+            PendingKind::SquareRoot => MathNode::Radical {
                 degree: None,
                 body: children[0],
                 style_override,
             },
-            PendingKind::Root { style_override } => MathNode::Radical {
+            PendingKind::Root => MathNode::Radical {
                 degree: Some(children[1]),
                 body: children[0],
                 style_override,
             },
-            PendingKind::Negation { style_override } => MathNode::Negation {
+            PendingKind::Negation => MathNode::Negation {
                 body: children[0],
                 style_override,
             },
-            PendingKind::Scripts {
-                ty,
-                placement,
-                style_override,
-            } => {
+            PendingKind::Scripts { ty, placement } => {
                 if matches!(ty, ScriptType::Superscript)
                     && matches!(placement, ScriptPlacement::AboveBelow)
                     && let Some(accent) = self.single_character(children[1])
@@ -805,13 +747,12 @@ impl Builder {
             ContainerKind::Root => Err(MathError::new(MathErrorKind::Parse, 0)),
             ContainerKind::Group => self.add_row(container.elements),
             ContainerKind::LeftRight { open, close } => {
-                let style_override = container.structural_style_override;
                 let body = self.add_row(container.elements)?;
                 self.add_node(MathNode::Fenced {
                     open,
                     close,
                     body,
-                    style_override,
+                    style_override: container.structural_style_override,
                 })
             }
             ContainerKind::Matrix(mut matrix) => {
@@ -825,11 +766,7 @@ impl Builder {
                     let cell = self.add_row(mem::take(&mut container.elements))?;
                     matrix.cells.push(cell);
                     self.matrix_cell_count += 1;
-                    let len = matrix.cells.len().saturating_sub(matrix.current_row_start);
-                    if len > self.limits.max_children || len > u16::MAX as usize {
-                        return Err(MathError::new(MathErrorKind::ChildLimit, 0));
-                    }
-                    matrix.row_lengths.push(len as u16);
+                    push_row_length(&mut matrix, self.limits)?;
                 }
                 self.add_matrix(matrix, container.structural_style_override)
             }
@@ -849,23 +786,25 @@ impl Builder {
             self.arena.matrix_rows.push(MatrixRow { cells });
             cell_start = end;
         }
-        if row_start > u32::MAX as usize || matrix.row_lengths.len() > u16::MAX as usize {
+        let row_len = matrix.row_lengths.len();
+        if row_start > u32::MAX as usize || row_len > u16::MAX as usize {
             return Err(MathError::new(MathErrorKind::NodeLimit, 0));
         }
         let rows = RowRange {
             start: row_start as u32,
-            len: matrix.row_lengths.len() as u16,
+            len: row_len as u16,
         };
 
-        if matrix.alignments.len() > self.limits.max_children
-            || matrix.alignments.len() > u16::MAX as usize
+        let align_len = matrix.alignments.len();
+        if align_len > self.limits.max_children
+            || align_len > u16::MAX as usize
             || self.arena.alignments.len() > u32::MAX as usize
         {
             return Err(MathError::new(MathErrorKind::ChildLimit, 0));
         }
         let alignments = AlignRange {
             start: self.arena.alignments.len() as u32,
-            len: matrix.alignments.len() as u16,
+            len: align_len as u16,
         };
         self.arena.alignments.extend(matrix.alignments);
         let node = self.add_node(MathNode::Matrix {
@@ -890,6 +829,10 @@ impl Builder {
         content: Content<'_>,
         state: ParseState,
     ) -> Result<NodeId, MathError> {
+        let upright = ParseState {
+            variant: FontVariant::UpRight,
+            ..state
+        };
         match content {
             Content::Text(text) => self.characters_node(
                 text.chars().map(|character| {
@@ -900,29 +843,19 @@ impl Builder {
                     }
                 }),
                 AtomClass::Ord,
-                ParseState {
-                    variant: FontVariant::UpRight,
-                    ..state
-                },
+                upright,
             ),
             Content::Number(number) => self.characters_node(number.chars(), AtomClass::Ord, state),
             Content::Function(name) => {
-                let body = self.characters_node(
-                    name.chars(),
-                    AtomClass::Ord,
-                    ParseState {
-                        variant: FontVariant::UpRight,
-                        ..state
-                    },
-                )?;
+                let body = self.characters_node(name.chars(), AtomClass::Ord, upright)?;
                 self.add_node(MathNode::OperatorName {
                     body,
                     limits: is_limit_operator(name),
                     style_override: state.style_override,
                 })
             }
-            Content::Ordinary { content, stretchy } => {
-                self.add_glyph(content, AtomClass::Ord, state, stretchy, None)
+            Content::Ordinary { content, .. } => {
+                self.add_glyph(content, AtomClass::Ord, state, None)
             }
             Content::LargeOp { content, small } => self.add_node(MathNode::Operator {
                 character: content,
@@ -931,7 +864,7 @@ impl Builder {
                 small,
             }),
             Content::BinaryOp { content, .. } => {
-                self.add_glyph(content, AtomClass::Bin, state, false, None)
+                self.add_glyph(content, AtomClass::Bin, state, None)
             }
             Content::Relation { content, .. } => {
                 let mut buffer = [0u8; 8];
@@ -946,10 +879,10 @@ impl Builder {
                     DelimiterType::Close => AtomClass::Close,
                     DelimiterType::Fence => AtomClass::Inner,
                 };
-                self.add_glyph(content, class, state, false, size.map(delimiter_scale))
+                self.add_glyph(content, class, state, size.map(delimiter_scale))
             }
             Content::Punctuation(character) => {
-                self.add_glyph(character, AtomClass::Punct, state, false, None)
+                self.add_glyph(character, AtomClass::Punct, state, None)
             }
         }
     }
@@ -965,7 +898,7 @@ impl Builder {
             if nodes.len() >= self.limits.max_children {
                 return Err(MathError::new(MathErrorKind::ChildLimit, 0));
             }
-            nodes.push(self.add_glyph(character, class, state, false, None)?);
+            nodes.push(self.add_glyph(character, class, state, None)?);
         }
         if let [node] = nodes.as_slice() {
             Ok(*node)
@@ -979,7 +912,6 @@ impl Builder {
         character: char,
         class: AtomClass,
         state: ParseState,
-        stretchy: bool,
         delimiter_scale: Option<DelimiterScale>,
     ) -> Result<NodeId, MathError> {
         self.add_node(MathNode::Glyph {
@@ -987,7 +919,6 @@ impl Builder {
             class,
             variant: state.variant,
             style_override: state.style_override,
-            stretchy,
             delimiter_scale,
         })
     }
@@ -998,7 +929,8 @@ impl Builder {
     }
 
     fn add_children(&mut self, elements: &[NodeId]) -> Result<ChildRange, MathError> {
-        if elements.len() > self.limits.max_children || elements.len() > u16::MAX as usize {
+        let len = elements.len();
+        if len > self.limits.max_children || len > u16::MAX as usize {
             return Err(MathError::new(MathErrorKind::ChildLimit, 0));
         }
         if self.arena.children.len() > u32::MAX as usize {
@@ -1006,19 +938,18 @@ impl Builder {
         }
         let range = ChildRange {
             start: self.arena.children.len() as u32,
-            len: elements.len() as u16,
+            len: len as u16,
         };
         self.arena.children.extend_from_slice(elements);
         Ok(range)
     }
 
     fn add_node(&mut self, node: MathNode) -> Result<NodeId, MathError> {
-        if self.arena.nodes.len() >= self.limits.max_nodes
-            || self.arena.nodes.len() >= u16::MAX as usize
-        {
+        let len = self.arena.nodes.len();
+        if len >= self.limits.max_nodes || len >= u16::MAX as usize {
             return Err(MathError::new(MathErrorKind::NodeLimit, 0));
         }
-        let id = NodeId(self.arena.nodes.len() as u16);
+        let id = NodeId(len as u16);
         self.arena.nodes.push(node);
         Ok(id)
     }
@@ -1033,6 +964,16 @@ impl Builder {
         let root = self.add_row(root.elements)?;
         Ok((self.arena, root))
     }
+}
+
+fn push_row_length(matrix: &mut MatrixBuild, limits: MathLimits) -> Result<(), MathError> {
+    let len = matrix.cells.len().saturating_sub(matrix.current_row_start);
+    if len > limits.max_children || len > u16::MAX as usize {
+        return Err(MathError::new(MathErrorKind::ChildLimit, 0));
+    }
+    matrix.row_lengths.push(len as u16);
+    matrix.current_row_start = matrix.cells.len();
+    Ok(())
 }
 
 fn font_variant(font: Font) -> FontVariant {
@@ -1159,29 +1100,19 @@ mod tests {
     fn presentation_only_commands_do_not_abort_the_parse() {
         // pulldown-latex 0.7.1 没有 `\boxed` / `\tag` 原语，未知原语会中断整条
         // 公式——一个 `\boxed` 曾让整条回答以原始 TeX 留在屏幕上。
-        assert_eq!(substitute(r"\boxed{E=mc^2}").as_ref(), "E=mc^2");
-        assert_eq!(substitute(r"x=1 \tag{3}").as_ref(), r"x=1 \quad(3)");
-        assert_eq!(substitute(r"x=1 \tag*{A}").as_ref(), r"x=1 \quad A");
-        assert_eq!(
-            substitute(r"\boxed{\boxed{\frac{1}{2}}}").as_ref(),
-            r"\frac{1}{2}",
-            "嵌套装饰会完全展开"
-        );
+        for (source, expected) in [
+            (r"\boxed{E=mc^2}", "E=mc^2"),
+            (r"x=1 \tag{3}", r"x=1 \quad(3)"),
+            (r"x=1 \tag*{A}", r"x=1 \quad A"),
+            (r"\boxed{\boxed{\frac{1}{2}}}", r"\frac{1}{2}"),
+            (r"\\\boxed{x} \tagged{y}", r"\\x \tagged{y}"),
+        ] {
+            assert_eq!(substitute(source).as_ref(), expected);
+        }
         // 未命中的源码保持借用，且无关命令前的 `\\` 行断不得被重新扫描成命令。
-        assert!(matches!(
-            substitute(r"\frac{1}{2} \\ \sqrt{x}"),
-            Cow::Borrowed(_)
-        ));
-        assert_eq!(
-            substitute(r"\\\boxed{x} \tagged{y}").as_ref(),
-            r"\\x \tagged{y}"
-        );
-
-        let numbered = concat!(
-            r"\boxed{\nabla\cdot\mathbf{E}=\frac{\rho}{\varepsilon_0}}",
-            "\n",
-            r"\tag{1}"
-        );
+        let borrowed = substitute(r"\frac{1}{2} \\ \sqrt{x}");
+        assert!(matches!(borrowed, Cow::Borrowed(_)));
+        let numbered = "\\boxed{\\nabla\\cdot\\mathbf{E}=\\frac{\\rho}{\\varepsilon_0}}\n\\tag{1}";
         assert!(parse_formula_source(numbered, true, DEFAULT_LIMITS).is_ok());
     }
 
@@ -1192,14 +1123,12 @@ mod tests {
             panic!()
         };
         let MathNode::Fenced {
-            open: Some('('),
-            close: Some(')'),
-            body,
-            ..
+            open, close, body, ..
         } = formula.arena.node(*fenced)
         else {
             panic!("expected fenced matrix")
         };
+        assert_eq!((*open, *close), (Some('('), Some(')')));
         let MathNode::Row(body_children) = formula.arena.node(*body) else {
             panic!()
         };
@@ -1224,7 +1153,6 @@ mod tests {
             accent.arena.node(root_children(&accent)[0]),
             MathNode::Accent { .. }
         ));
-
         let display = parse_formula_source(r"\sum_{i=0}^{n}", true, DEFAULT_LIMITS).unwrap();
         let MathNode::Scripts { placement, .. } = display.arena.node(root_children(&display)[0])
         else {

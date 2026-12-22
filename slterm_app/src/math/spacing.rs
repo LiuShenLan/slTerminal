@@ -66,6 +66,7 @@ pub(crate) fn atom_spacing(left: AtomClass, right: AtomClass, style: MathStyle, 
 
 /// TeX 会把缺少合法左右操作数的 Bin 原子视为 Ord，避免行首/关系符旁出现运算间距。
 pub(crate) fn normalize_binary(classes: &mut [Option<AtomClass>]) {
+    use AtomClass as A;
     let significant: Vec<usize> = classes
         .iter()
         .enumerate()
@@ -80,22 +81,8 @@ pub(crate) fn normalize_binary(classes: &mut [Option<AtomClass>]) {
             .checked_sub(1)
             .and_then(|i| classes[significant[i]]);
         let right = significant.get(position + 1).and_then(|i| classes[*i]);
-        let invalid_left = left.is_none()
-            || matches!(
-                left,
-                Some(
-                    AtomClass::Bin
-                        | AtomClass::Op
-                        | AtomClass::Rel
-                        | AtomClass::Open
-                        | AtomClass::Punct
-                )
-            );
-        let invalid_right = right.is_none()
-            || matches!(
-                right,
-                Some(AtomClass::Rel | AtomClass::Close | AtomClass::Punct)
-            );
+        let invalid_left = !matches!(left, Some(A::Ord | A::Close | A::Inner));
+        let invalid_right = !matches!(right, Some(A::Ord | A::Op | A::Bin | A::Open | A::Inner));
         if invalid_left || invalid_right {
             classes[index] = Some(AtomClass::Ord);
         }

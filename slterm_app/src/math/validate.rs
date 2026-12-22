@@ -4,76 +4,21 @@ use super::{MathError, MathErrorKind, MathLimits};
 
 /// 这些命令会定义/展开动态控制序列、读写外部资源或改变 TeX 命令表。
 /// 符号和排版命令不在此重复维护白名单，由固定版本 pulldown-latex 继续判定。
-const FORBIDDEN_COMMANDS: &[&str] = &[
-    "DeclareMathOperator",
-    "RequirePackage",
-    "catcode",
-    "chardef",
-    "closein",
-    "closeout",
-    "countdef",
-    "csname",
-    "def",
-    "delcode",
-    "dimendef",
-    "directlua",
-    "dump",
-    "edef",
-    "endcsname",
-    "everycr",
-    "everydisplay",
-    "everyhbox",
-    "everyjob",
-    "everymath",
-    "everypar",
-    "everyvbox",
-    "expandafter",
-    "font",
-    "fontdimen",
-    "futurelet",
-    "gdef",
-    "global",
-    "include",
-    "includegraphics",
-    "immediate",
-    "input",
-    "lccode",
-    "let",
-    "long",
-    "lowercase",
-    "mathchardef",
-    "mathcode",
-    "muskipdef",
-    "newcommand",
-    "newcount",
-    "newdimen",
-    "newenvironment",
-    "newif",
-    "newread",
-    "newskip",
-    "newtoks",
-    "newwrite",
-    "noexpand",
-    "openin",
-    "openout",
-    "outer",
-    "protected",
-    "providecommand",
-    "read",
-    "readline",
-    "renewcommand",
-    "renewenvironment",
-    "shipout",
-    "skipdef",
-    "special",
-    "the",
-    "toksdef",
-    "uccode",
-    "uppercase",
-    "usepackage",
-    "write",
-    "xdef",
-];
+const FORBIDDEN_COMMANDS: &str = "
+    DeclareMathOperator RequirePackage catcode chardef closein closeout countdef csname def
+    delcode dimendef directlua dump edef endcsname everycr everydisplay everyhbox everyjob
+    everymath everypar everyvbox expandafter font fontdimen futurelet gdef global include
+    includegraphics immediate input lccode let long lowercase mathchardef mathcode muskipdef
+    newcommand newcount newdimen newenvironment newif newread newskip newtoks newwrite
+    noexpand openin openout outer protected providecommand read readline renewcommand
+    renewenvironment shipout skipdef special the toksdef uccode uppercase usepackage write xdef
+";
+
+fn is_forbidden_command(command: &str) -> bool {
+    FORBIDDEN_COMMANDS
+        .split_whitespace()
+        .any(|forbidden| forbidden == command)
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ValidationStats {
@@ -103,6 +48,10 @@ pub(super) fn command_end(source: &str, start: usize, at_allowed: bool) -> usize
     end
 }
 
+pub(super) fn next_char_end(source: &str, at: usize) -> Option<usize> {
+    source[at..].chars().next().map(|c| at + c.len_utf8())
+}
+
 pub(crate) fn validate(source: &str, limits: MathLimits) -> Result<ValidationStats, MathError> {
     if source.len() > limits.max_source_bytes {
         return Err(MathError::new(
@@ -129,14 +78,24 @@ fn scan_source(source: &str, limits: MathLimits) -> Result<ValidationStats, Math
     let mut stats = ValidationStats::default();
     let mut groups = Vec::with_capacity(limits.max_depth.min(16));
     let mut environments: Vec<(&str, usize)> = Vec::with_capacity(4);
-    let mut left_rights: Vec<usize> = Vec::new();
+    let mut left_rights = 0usize;
+    macro_rules! update_depth {
+        ($offset:expr) => {{
+            let depth = groups
+                .len()
+                .saturating_add(environments.len())
+                .saturating_add(left_rights);
+            if depth > limits.max_depth {
+                return Err(MathError::new(MathErrorKind::NestingTooDeep, $offset));
+            }
+            stats.max_depth = stats.max_depth.max(depth);
+        }};
+    }
     let mut i = 0usize;
 
     while i < bytes.len() {
         match bytes[i] {
-            b'%' => {
-                i = skip_comment(source, i);
-            }
+            b'%' => i = skip_comment(source, i),
             b'\\' => {
                 let command_offset = i;
                 i += 1;
@@ -149,7 +108,7 @@ fn scan_source(source: &str, limits: MathLimits) -> Result<ValidationStats, Math
                     i = command_end(source, i, true);
                     let command = &source[command_start..i];
                     stats.control_sequences += 1;
-                    if FORBIDDEN_COMMANDS.contains(&command) {
+                    if is_forbidden_command(command) {
                         return Err(MathError::new(
                             MathErrorKind::ForbiddenCommand,
                             command_offset,
@@ -165,43 +124,21 @@ fn scan_source(source: &str, limits: MathLimits) -> Result<ValidationStats, Math
                             i = end;
                             if command == "begin" {
                                 environments.push((name, command_offset));
-                                update_depth(
-                                    groups.len(),
-                                    environments.len(),
-                                    left_rights.len(),
-                                    command_offset,
-                                    limits,
-                                    &mut stats,
-                                )?;
+                                update_depth!(command_offset);
                             } else {
                                 let Some((open, _)) = environments.pop() else {
-                                    return Err(MathError::new(
-                                        MathErrorKind::UnbalancedEnvironment,
-                                        command_offset,
-                                    ));
+                                    return Err(environment_error(command_offset));
                                 };
                                 if open != name {
-                                    return Err(MathError::new(
-                                        MathErrorKind::UnbalancedEnvironment,
-                                        command_offset,
-                                    ));
+                                    return Err(environment_error(command_offset));
                                 }
                             }
                         }
                         "left" => {
-                            left_rights.push(command_offset);
-                            update_depth(
-                                groups.len(),
-                                environments.len(),
-                                left_rights.len(),
-                                command_offset,
-                                limits,
-                                &mut stats,
-                            )?;
+                            left_rights += 1;
+                            update_depth!(command_offset);
                         }
-                        "right" => {
-                            left_rights.pop();
-                        }
+                        "right" => left_rights = left_rights.saturating_sub(1),
                         _ => {}
                     }
                 } else {
@@ -218,14 +155,7 @@ fn scan_source(source: &str, limits: MathLimits) -> Result<ValidationStats, Math
             }
             b'{' => {
                 groups.push(i);
-                update_depth(
-                    groups.len(),
-                    environments.len(),
-                    left_rights.len(),
-                    i,
-                    limits,
-                    &mut stats,
-                )?;
+                update_depth!(i);
                 i += 1;
             }
             b'}' => {
@@ -250,22 +180,8 @@ fn scan_source(source: &str, limits: MathLimits) -> Result<ValidationStats, Math
     Ok(stats)
 }
 
-fn update_depth(
-    groups: usize,
-    environments: usize,
-    left_rights: usize,
-    offset: usize,
-    limits: MathLimits,
-    stats: &mut ValidationStats,
-) -> Result<(), MathError> {
-    let depth = groups
-        .saturating_add(environments)
-        .saturating_add(left_rights);
-    if depth > limits.max_depth {
-        return Err(MathError::new(MathErrorKind::NestingTooDeep, offset));
-    }
-    stats.max_depth = stats.max_depth.max(depth);
-    Ok(())
+fn environment_error(offset: usize) -> MathError {
+    MathError::new(MathErrorKind::UnbalancedEnvironment, offset)
 }
 
 fn environment_name(
@@ -283,17 +199,11 @@ fn environment_name(
 
     let name_start = offset + 1;
     let Some(relative_end) = bytes[name_start..].iter().position(|byte| *byte == b'}') else {
-        return Err(MathError::new(
-            MathErrorKind::UnbalancedEnvironment,
-            command_offset,
-        ));
+        return Err(environment_error(command_offset));
     };
     let name_end = name_start + relative_end;
     if bytes[name_start..name_end].contains(&b'{') || name_start == name_end {
-        return Err(MathError::new(
-            MathErrorKind::UnbalancedEnvironment,
-            command_offset,
-        ));
+        return Err(environment_error(command_offset));
     }
     Ok(Some((&source[name_start..name_end], name_end + 1)))
 }
@@ -306,16 +216,10 @@ mod tests {
     #[test]
     fn source_byte_limit_is_exact_for_utf8_input() {
         let valid = "x".repeat(DEFAULT_LIMITS.max_source_bytes);
-        assert_eq!(
-            validate(&valid, DEFAULT_LIMITS).unwrap().bytes_scanned,
-            valid.len()
-        );
-
-        let invalid = format!("{valid}x");
-        assert_eq!(
-            validate(&invalid, DEFAULT_LIMITS).unwrap_err().kind,
-            MathErrorKind::SourceTooLong
-        );
+        let stats = validate(&valid, DEFAULT_LIMITS).unwrap();
+        assert_eq!(stats.bytes_scanned, valid.len());
+        let error = validate(&format!("{valid}x"), DEFAULT_LIMITS).unwrap_err();
+        assert_eq!(error.kind, MathErrorKind::SourceTooLong);
     }
 
     #[test]
@@ -328,33 +232,10 @@ mod tests {
 
     #[test]
     fn command_table_and_io_mutation_are_rejected_before_parser() {
-        for command in [
-            "def",
-            "gdef",
-            "edef",
-            "xdef",
-            "let",
-            "futurelet",
-            "newcommand",
-            "renewcommand",
-            "providecommand",
-            "newenvironment",
-            "renewenvironment",
-            "DeclareMathOperator",
-            "catcode",
-            "mathcode",
-            "csname",
-            "input",
-            "include",
-            "openin",
-            "openout",
-            "read",
-            "write",
-            "includegraphics",
-            "usepackage",
-            "directlua",
-            "special",
-        ] {
+        let commands = "def gdef edef xdef let futurelet newcommand renewcommand providecommand
+            newenvironment renewenvironment DeclareMathOperator catcode mathcode csname
+            input include openin openout read write includegraphics usepackage directlua special";
+        for command in commands.split_whitespace() {
             let source = format!("\\{command} x");
             let error = validate(&source, DEFAULT_LIMITS).unwrap_err();
             assert_eq!(error.kind, MathErrorKind::ForbiddenCommand, "{command}");

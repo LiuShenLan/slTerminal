@@ -4,7 +4,7 @@ use pulldown_latex::event::{Dimension, DimensionUnit};
 use ttf_parser::GlyphId;
 use unicode_width::UnicodeWidthChar;
 
-use super::font::{GlyphMetrics, MathConstant, MathFont, StretchGlyph};
+use super::font::{GlyphMetrics, MathConstant, MathFont, StretchGlyph, StretchPart};
 use super::ir::{
     AtomClass, ChildRange, ColumnAlign, DelimiterScale, MathNode, MathStyle, NodeId, ParsedFormula,
     ScriptPlacement,
@@ -57,6 +57,12 @@ pub(crate) struct MathLayout {
     pub(crate) text: Vec<MathTextOp>,
 }
 
+impl MathLayout {
+    fn check_ops(&self, limits: MathLimits) -> Result<(), MathError> {
+        ensure_op_budget(self.glyphs.len(), self.rules.len(), self.text.len(), limits)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Segment {
     start: u32,
@@ -99,6 +105,8 @@ struct PlacedChild {
     baseline_y: f32,
 }
 
+type MeasuredPart = (GlyphId, f32, GlyphMetrics);
+
 #[derive(Clone, Copy, Debug)]
 struct LocalGlyph {
     glyph_id: GlyphId,
@@ -130,21 +138,44 @@ struct Geometry {
     italic_correction: f32,
 }
 
+impl Geometry {
+    fn new(metrics: MathMetrics, class: Option<AtomClass>) -> Self {
+        Self {
+            metrics,
+            class,
+            italic_correction: 0.0,
+        }
+    }
+
+    fn italic(metrics: MathMetrics, class: Option<AtomClass>, italic_correction: f32) -> Self {
+        Self {
+            metrics,
+            class,
+            italic_correction,
+        }
+    }
+}
+
+fn font_error<T>(_: T) -> MathError {
+    MathError::new(MathErrorKind::Font, 0)
+}
+
+fn missing_glyph_error<T>(_: T) -> MathError {
+    MathError::new(MathErrorKind::MissingGlyph, 0)
+}
+
 pub(crate) fn layout_formula(
     formula: &ParsedFormula,
     pixel_size: f32,
     pixels_per_point: f32,
     limits: MathLimits,
 ) -> Result<MathLayout, MathError> {
-    if !pixel_size.is_finite()
-        || pixel_size <= 0.0
-        || !pixels_per_point.is_finite()
-        || pixels_per_point <= 0.0
-    {
+    let invalid_scale = |value: f32| !value.is_finite() || value <= 0.0;
+    if invalid_scale(pixel_size) || invalid_scale(pixels_per_point) {
         return Err(MathError::new(MathErrorKind::Font, 0));
     }
 
-    let font = MathFont::load().map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
+    let font = MathFont::load().map_err(font_error)?;
     let (styles, reachable) = style_plan(formula)?;
     let mut builder = LayoutBuilder {
         formula,
@@ -168,33 +199,31 @@ pub(crate) fn layout_formula(
 
 /// 成功返回的布局必须是有限几何：任何非有限或负宽高都收敛为显式错误。
 fn validate_layout_numbers(layout: &MathLayout) -> Result<(), MathError> {
-    let finite_metrics = |value: f32| value.is_finite();
     let metrics = layout.metrics;
-    if !finite_metrics(metrics.width)
-        || !finite_metrics(metrics.height)
-        || !finite_metrics(metrics.depth)
-        || !finite_metrics(metrics.axis)
+    let placed = |x: f32, y: f32, size: f32| {
+        x.is_finite() && y.is_finite() && size.is_finite() && size > 0.0
+    };
+    let rect = |x: f32, y: f32, width: f32, height: f32| {
+        x.is_finite() && y.is_finite() && width.is_finite() && height.is_finite()
+    };
+    let invalid = [metrics.width, metrics.height, metrics.depth, metrics.axis]
+        .iter()
+        .any(|value| !value.is_finite())
         || metrics.width < 0.0
         || metrics.height < 0.0
-    {
-        return Err(MathError::new(MathErrorKind::OpLimit, 0));
-    }
-    if layout.glyphs.iter().any(|glyph| {
-        !glyph.x.is_finite()
-            || !glyph.baseline_y.is_finite()
-            || !glyph.pixel_size.is_finite()
-            || glyph.pixel_size <= 0.0
-    }) || layout.rules.iter().any(|rule| {
-        !rule.x.is_finite()
-            || !rule.y.is_finite()
-            || !rule.width.is_finite()
-            || !rule.height.is_finite()
-    }) || layout.text.iter().any(|text| {
-        !text.x.is_finite()
-            || !text.baseline_y.is_finite()
-            || !text.pixel_size.is_finite()
-            || text.pixel_size <= 0.0
-    }) {
+        || layout
+            .glyphs
+            .iter()
+            .any(|glyph| !placed(glyph.x, glyph.baseline_y, glyph.pixel_size))
+        || layout
+            .rules
+            .iter()
+            .any(|rule| !rect(rule.x, rule.y, rule.width, rule.height))
+        || layout
+            .text
+            .iter()
+            .any(|text| !placed(text.x, text.baseline_y, text.pixel_size));
+    if invalid {
         return Err(MathError::new(MathErrorKind::OpLimit, 0));
     }
     Ok(())
@@ -334,7 +363,6 @@ impl LayoutBuilder<'_> {
                     character,
                     class,
                     variant,
-                    stretchy: _,
                     delimiter_scale,
                     ..
                 } => self.layout_glyph(index, character, variant, class, delimiter_scale)?,
@@ -404,12 +432,7 @@ impl LayoutBuilder<'_> {
         while let Some((node, offset_x, offset_y)) = stack.pop() {
             let plan = self.plans[node.0 as usize];
             for glyph in &self.glyphs[plan.glyphs.bounds()] {
-                ensure_op_budget(
-                    layout.glyphs.len(),
-                    layout.rules.len(),
-                    layout.text.len(),
-                    self.limits,
-                )?;
+                layout.check_ops(self.limits)?;
                 layout.glyphs.push(MathGlyphOp {
                     glyph_id: glyph.glyph_id.0,
                     x: offset_x + glyph.x,
@@ -418,12 +441,7 @@ impl LayoutBuilder<'_> {
                 });
             }
             for rule in &self.rules[plan.rules.bounds()] {
-                ensure_op_budget(
-                    layout.glyphs.len(),
-                    layout.rules.len(),
-                    layout.text.len(),
-                    self.limits,
-                )?;
+                layout.check_ops(self.limits)?;
                 layout.rules.push(MathRuleOp {
                     x: offset_x + rule.x,
                     y: offset_y + rule.y,
@@ -432,12 +450,7 @@ impl LayoutBuilder<'_> {
                 });
             }
             for text in &self.text[plan.text.bounds()] {
-                ensure_op_budget(
-                    layout.glyphs.len(),
-                    layout.rules.len(),
-                    layout.text.len(),
-                    self.limits,
-                )?;
+                layout.check_ops(self.limits)?;
                 layout.text.push(MathTextOp {
                     character: text.character,
                     x: offset_x + text.x,
@@ -461,18 +474,8 @@ impl LayoutBuilder<'_> {
         delimiter_scale: Option<DelimiterScale>,
     ) -> Result<Geometry, MathError> {
         let pixel_size = self.pixel_size(index)?;
-        let glyph = match self.font.styled_glyph(character, variant) {
-            Ok(glyph) => glyph,
-            Err(_) => return self.layout_text_character(index, character, class),
-        };
-        let mut geometry = if let Some(scale) = delimiter_scale {
-            let target = delimiter_scale_factor(scale) * pixel_size;
-            self.vertical_glyph_box(glyph, target, pixel_size, self.axis(index)?)?
-        } else {
-            self.natural_glyph_box(glyph, pixel_size)?
-        };
-        geometry.class = Some(class);
-        Ok(geometry)
+        let target = delimiter_scale.map(|scale| delimiter_scale_factor(scale) * pixel_size);
+        self.layout_styled(index, character, variant, class, target)
     }
 
     fn layout_operator(
@@ -482,32 +485,43 @@ impl LayoutBuilder<'_> {
         variant: super::ir::FontVariant,
         small: bool,
     ) -> Result<Geometry, MathError> {
-        let pixel_size = self.pixel_size(index)?;
-        let glyph = match self.font.styled_glyph(character, variant) {
-            Ok(glyph) => glyph,
-            Err(_) => return self.layout_text_character(index, character, AtomClass::Op),
+        let target = if self.styles[index] == MathStyle::Display && !small {
+            Some(
+                self.font
+                    .display_operator_min_height(self.pixel_size(index)?)
+                    .map_err(font_error)?,
+            )
+        } else {
+            None
         };
-        let mut geometry = if self.styles[index] == MathStyle::Display && !small {
-            let target = self
-                .font
-                .display_operator_min_height(pixel_size)
-                .map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
+        self.layout_styled(index, character, variant, AtomClass::Op, target)
+    }
+
+    fn layout_styled(
+        &mut self,
+        index: usize,
+        character: char,
+        variant: super::ir::FontVariant,
+        class: AtomClass,
+        target: Option<f32>,
+    ) -> Result<Geometry, MathError> {
+        let pixel_size = self.pixel_size(index)?;
+        let Ok(glyph) = self.font.styled_glyph(character, variant) else {
+            return self.layout_text_character(index, character, class);
+        };
+        let mut geometry = if let Some(target) = target {
             self.vertical_glyph_box(glyph, target, pixel_size, self.axis(index)?)?
         } else {
             self.natural_glyph_box(glyph, pixel_size)?
         };
-        geometry.class = Some(AtomClass::Op);
+        geometry.class = Some(class);
         Ok(geometry)
     }
 
     fn layout_passthrough(&mut self, child: NodeId, class: AtomClass) -> Geometry {
         let plan = self.plans[child.0 as usize];
         self.place(child, 0.0, 0.0);
-        Geometry {
-            metrics: plan.metrics,
-            class: Some(class),
-            italic_correction: plan.italic_correction,
-        }
+        Geometry::italic(plan.metrics, Some(class), plan.italic_correction)
     }
 
     fn layout_text_character(
@@ -532,16 +546,15 @@ impl LayoutBuilder<'_> {
             baseline_y: 0.0,
             pixel_size,
         })?;
-        Ok(Geometry {
-            metrics: MathMetrics {
+        Ok(Geometry::new(
+            MathMetrics {
                 width,
                 height,
                 depth,
                 axis: self.axis(index)?,
             },
-            class: Some(class),
-            italic_correction: 0.0,
-        })
+            Some(class),
+        ))
     }
 
     fn layout_row(&mut self, index: usize, range: ChildRange) -> Result<Geometry, MathError> {
@@ -564,8 +577,7 @@ impl LayoutBuilder<'_> {
             if let (Some(left), Some(right)) = (previous, class) {
                 x += atom_spacing(left, right, self.styles[index], em);
             }
-            self.place(child, x, 0.0);
-            include_child(&mut metrics, plan.metrics, x, 0.0);
+            self.place_child(&mut metrics, child, x, 0.0);
             x += plan.metrics.width;
             if let Some(class) = class {
                 previous = Some(class);
@@ -575,15 +587,15 @@ impl LayoutBuilder<'_> {
             italic_correction = plan.italic_correction;
         }
         metrics.width = x.max(metrics.width);
-        Ok(Geometry {
+        Ok(Geometry::italic(
             metrics,
-            class: match significant {
+            match significant {
                 0 => None,
                 1 => single_class,
                 _ => Some(AtomClass::Ord),
             },
             italic_correction,
-        })
+        ))
     }
 
     fn layout_fraction(
@@ -603,37 +615,24 @@ impl LayoutBuilder<'_> {
         } else {
             0.0
         };
-        let numerator_shift = self.constant(
-            if display {
-                MathConstant::FractionNumeratorDisplayShiftUp
-            } else {
-                MathConstant::FractionNumeratorShiftUp
-            },
-            pixel_size,
+        let pick = |normal, display_style| {
+            self.constant(if display { display_style } else { normal }, pixel_size)
+        };
+        let numerator_shift = pick(
+            MathConstant::FractionNumeratorShiftUp,
+            MathConstant::FractionNumeratorDisplayShiftUp,
         )?;
-        let denominator_shift = self.constant(
-            if display {
-                MathConstant::FractionDenominatorDisplayShiftDown
-            } else {
-                MathConstant::FractionDenominatorShiftDown
-            },
-            pixel_size,
+        let denominator_shift = pick(
+            MathConstant::FractionDenominatorShiftDown,
+            MathConstant::FractionDenominatorDisplayShiftDown,
         )?;
-        let numerator_gap = self.constant(
-            if display {
-                MathConstant::FractionNumeratorDisplayGapMin
-            } else {
-                MathConstant::FractionNumeratorGapMin
-            },
-            pixel_size,
+        let numerator_gap = pick(
+            MathConstant::FractionNumeratorGapMin,
+            MathConstant::FractionNumeratorDisplayGapMin,
         )?;
-        let denominator_gap = self.constant(
-            if display {
-                MathConstant::FractionDenominatorDisplayGapMin
-            } else {
-                MathConstant::FractionDenominatorGapMin
-            },
-            pixel_size,
+        let denominator_gap = pick(
+            MathConstant::FractionDenominatorGapMin,
+            MathConstant::FractionDenominatorDisplayGapMin,
         )?;
         let rule_y = -axis - rule * 0.5;
         let numerator_shift =
@@ -648,8 +647,9 @@ impl LayoutBuilder<'_> {
             + 2.0 * padding;
         let numerator_x = (width - numerator_plan.metrics.width) * 0.5;
         let denominator_x = (width - denominator_plan.metrics.width) * 0.5;
-        self.place(numerator, numerator_x, -numerator_shift);
-        self.place(denominator, denominator_x, denominator_shift);
+        let mut metrics = self.empty_metrics(index)?;
+        self.place_child(&mut metrics, numerator, numerator_x, -numerator_shift);
+        self.place_child(&mut metrics, denominator, denominator_x, denominator_shift);
         if bar {
             self.push_rule(LocalRule {
                 x: 0.0,
@@ -658,26 +658,9 @@ impl LayoutBuilder<'_> {
                 height: rule,
             })?;
         }
-        let mut metrics = self.empty_metrics(index)?;
-        include_child(
-            &mut metrics,
-            numerator_plan.metrics,
-            numerator_x,
-            -numerator_shift,
-        );
-        include_child(
-            &mut metrics,
-            denominator_plan.metrics,
-            denominator_x,
-            denominator_shift,
-        );
         include_rule(&mut metrics, 0.0, rule_y, width, rule);
         metrics.width = width;
-        Ok(Geometry {
-            metrics,
-            class: Some(AtomClass::Inner),
-            italic_correction: 0.0,
-        })
+        Ok(Geometry::new(metrics, Some(AtomClass::Inner)))
     }
 
     fn layout_scripts(
@@ -708,8 +691,7 @@ impl LayoutBuilder<'_> {
         let base_plan = self.plans[base.0 as usize];
         let pixel_size = self.pixel_size(index)?;
         let mut metrics = self.empty_metrics(index)?;
-        self.place(base, 0.0, 0.0);
-        include_child(&mut metrics, base_plan.metrics, 0.0, 0.0);
+        self.place_child(&mut metrics, base, 0.0, 0.0);
         let script_x = base_plan.metrics.width + base_plan.italic_correction.max(0.0);
         let mut sup_shift = self.constant(MathConstant::SuperscriptShiftUp, pixel_size)?;
         let mut sub_shift = self.constant(MathConstant::SubscriptShiftDown, pixel_size)?;
@@ -747,14 +729,12 @@ impl LayoutBuilder<'_> {
         let mut script_width: f32 = 0.0;
         if let Some(superscript) = superscript {
             let plan = self.plans[superscript.0 as usize];
-            self.place(superscript, script_x, -sup_shift);
-            include_child(&mut metrics, plan.metrics, script_x, -sup_shift);
+            self.place_child(&mut metrics, superscript, script_x, -sup_shift);
             script_width = script_width.max(plan.metrics.width);
         }
         if let Some(subscript) = subscript {
             let plan = self.plans[subscript.0 as usize];
-            self.place(subscript, script_x, sub_shift);
-            include_child(&mut metrics, plan.metrics, script_x, sub_shift);
+            self.place_child(&mut metrics, subscript, script_x, sub_shift);
             script_width = script_width.max(plan.metrics.width);
         }
         if subscript.is_some() || superscript.is_some() {
@@ -764,11 +744,7 @@ impl LayoutBuilder<'_> {
                     + self.constant(MathConstant::SpaceAfterScript, pixel_size)?,
             );
         }
-        Ok(Geometry {
-            metrics,
-            class: base_plan.class,
-            italic_correction: 0.0,
-        })
+        Ok(Geometry::new(metrics, base_plan.class))
     }
 
     fn layout_limits(
@@ -789,32 +765,26 @@ impl LayoutBuilder<'_> {
         }
         let base_x = (width - base_plan.metrics.width) * 0.5;
         let mut metrics = self.empty_metrics(index)?;
-        self.place(base, base_x, 0.0);
-        include_child(&mut metrics, base_plan.metrics, base_x, 0.0);
+        self.place_child(&mut metrics, base, base_x, 0.0);
         if let Some(superscript) = superscript {
             let plan = self.plans[superscript.0 as usize];
             let gap = self.constant(MathConstant::UpperLimitGapMin, pixel_size)?;
             let rise = self.constant(MathConstant::UpperLimitBaselineRiseMin, pixel_size)?;
             let shift = (base_plan.metrics.height + gap + plan.metrics.depth).max(rise);
             let x = (width - plan.metrics.width) * 0.5 + base_plan.italic_correction * 0.5;
-            self.place(superscript, x, -shift);
-            include_child(&mut metrics, plan.metrics, x, -shift);
+            self.place_child(&mut metrics, superscript, x, -shift);
         }
         if let Some(subscript) = subscript {
             let plan = self.plans[subscript.0 as usize];
             let gap = self.constant(MathConstant::LowerLimitGapMin, pixel_size)?;
             let drop = self.constant(MathConstant::LowerLimitBaselineDropMin, pixel_size)?;
             let shift = (base_plan.metrics.depth + gap + plan.metrics.height).max(drop);
-            let x = (width - plan.metrics.width) * 0.5 - base_plan.italic_correction * 0.5;
-            self.place(subscript, x.max(0.0), shift);
-            include_child(&mut metrics, plan.metrics, x.max(0.0), shift);
+            let x =
+                ((width - plan.metrics.width) * 0.5 - base_plan.italic_correction * 0.5).max(0.0);
+            self.place_child(&mut metrics, subscript, x, shift);
         }
         metrics.width = metrics.width.max(width);
-        Ok(Geometry {
-            metrics,
-            class: base_plan.class,
-            italic_correction: 0.0,
-        })
+        Ok(Geometry::new(metrics, base_plan.class))
     }
 
     fn layout_radical(
@@ -836,10 +806,7 @@ impl LayoutBuilder<'_> {
         )?;
         let rule = self.constant(MathConstant::RadicalRuleThickness, pixel_size)?;
         let extra = self.constant(MathConstant::RadicalExtraAscender, pixel_size)?;
-        let root = self
-            .font
-            .glyph_id('√')
-            .map_err(|_| MathError::new(MathErrorKind::MissingGlyph, 0))?;
+        let root = self.font.glyph_id('√').map_err(missing_glyph_error)?;
         let glyph_start = self.glyphs.len();
         let body_total = body_plan.metrics.height + body_plan.metrics.depth;
         let target = body_total + gap + rule;
@@ -872,16 +839,11 @@ impl LayoutBuilder<'_> {
         if let Some(degree) = degree {
             let degree_plan = self.plans[degree.0 as usize];
             let before = self.constant(MathConstant::RadicalKernBeforeDegree, pixel_size)?;
-            let after = self.constant(MathConstant::RadicalKernAfterDegree, pixel_size)?;
-            let raise = self
-                .font
-                .radical_degree_raise()
-                .map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
+            let raise = self.font.radical_degree_raise().map_err(font_error)?;
             let x = before - degree_plan.metrics.width;
             let baseline = -(radical.metrics.height * raise) + degree_plan.metrics.depth;
             min_x = x.min(0.0);
             degree_placement = Some((degree, x, baseline));
-            let _ = after;
         }
         let x_shift = -min_x;
         if x_shift > 0.0 {
@@ -891,27 +853,15 @@ impl LayoutBuilder<'_> {
                 last.x += x_shift;
             }
         }
-        if let Some((degree, x, baseline)) = degree_placement {
-            self.place(degree, x + x_shift, baseline);
-        }
         let mut metrics = self.empty_metrics(index)?;
         metrics.width = x_shift + body_x + body_plan.metrics.width;
         metrics.height =
             (radical.metrics.height + extra).max(body_plan.metrics.height + gap + rule + extra);
         metrics.depth = radical.metrics.depth.max(body_plan.metrics.depth);
         if let Some((degree, x, baseline)) = degree_placement {
-            include_child(
-                &mut metrics,
-                self.plans[degree.0 as usize].metrics,
-                x + x_shift,
-                baseline,
-            );
+            self.place_child(&mut metrics, degree, x + x_shift, baseline);
         }
-        Ok(Geometry {
-            metrics,
-            class: Some(AtomClass::Ord),
-            italic_correction: 0.0,
-        })
+        Ok(Geometry::new(metrics, Some(AtomClass::Ord)))
     }
 
     fn layout_fenced(
@@ -929,34 +879,23 @@ impl LayoutBuilder<'_> {
         let mut x = 0.0;
         let mut metrics = self.empty_metrics(index)?;
         if let Some(open) = open {
-            let glyph = self
-                .font
-                .glyph_id(open)
-                .map_err(|_| MathError::new(MathErrorKind::MissingGlyph, 0))?;
+            let glyph = self.font.glyph_id(open).map_err(missing_glyph_error)?;
             let delimiter = self.vertical_glyph_box(glyph, target, pixel_size, axis)?;
             include_metrics(&mut metrics, delimiter.metrics, x, 0.0);
             x += delimiter.metrics.width;
         }
-        self.place(body, x, 0.0);
-        include_child(&mut metrics, body_plan.metrics, x, 0.0);
+        self.place_child(&mut metrics, body, x, 0.0);
         x += body_plan.metrics.width;
         if let Some(close) = close {
             let glyph_start = self.glyphs.len();
-            let glyph = self
-                .font
-                .glyph_id(close)
-                .map_err(|_| MathError::new(MathErrorKind::MissingGlyph, 0))?;
+            let glyph = self.font.glyph_id(close).map_err(missing_glyph_error)?;
             let delimiter = self.vertical_glyph_box(glyph, target, pixel_size, axis)?;
             self.shift_glyphs(glyph_start, x, 0.0);
             include_metrics(&mut metrics, delimiter.metrics, x, 0.0);
             x += delimiter.metrics.width;
         }
         metrics.width = metrics.width.max(x);
-        Ok(Geometry {
-            metrics,
-            class: Some(AtomClass::Inner),
-            italic_correction: 0.0,
-        })
+        Ok(Geometry::new(metrics, Some(AtomClass::Inner)))
     }
 
     fn layout_accent(
@@ -982,16 +921,13 @@ impl LayoutBuilder<'_> {
             })?;
             let mut metrics = body_plan.metrics;
             metrics.height += gap + rule;
-            return Ok(Geometry {
+            return Ok(Geometry::italic(
                 metrics,
-                class: Some(AtomClass::Ord),
-                italic_correction: body_plan.italic_correction,
-            });
+                Some(AtomClass::Ord),
+                body_plan.italic_correction,
+            ));
         }
-        let glyph = self
-            .font
-            .glyph_id(accent)
-            .map_err(|_| MathError::new(MathErrorKind::MissingGlyph, 0))?;
+        let glyph = self.font.glyph_id(accent).map_err(missing_glyph_error)?;
         let glyph_start = self.glyphs.len();
         let accent_box = self.horizontal_glyph_box(glyph, body_plan.metrics.width, pixel_size)?;
         let gap = (self.constant(MathConstant::AccentBaseHeight, pixel_size)?
@@ -1000,16 +936,15 @@ impl LayoutBuilder<'_> {
         let x = ((body_plan.metrics.width - accent_box.metrics.width) * 0.5).max(0.0);
         let baseline = -body_plan.metrics.height - gap - accent_box.metrics.depth;
         self.shift_glyphs(glyph_start, x, baseline);
-        self.place(body, 0.0, 0.0);
         let mut metrics = self.empty_metrics(index)?;
-        include_child(&mut metrics, body_plan.metrics, 0.0, 0.0);
+        self.place_child(&mut metrics, body, 0.0, 0.0);
         include_metrics(&mut metrics, accent_box.metrics, x, baseline);
         metrics.width = metrics.width.max(body_plan.metrics.width);
-        Ok(Geometry {
+        Ok(Geometry::italic(
             metrics,
-            class: Some(AtomClass::Ord),
-            italic_correction: body_plan.italic_correction,
-        })
+            Some(AtomClass::Ord),
+            body_plan.italic_correction,
+        ))
     }
 
     fn layout_matrix(
@@ -1018,15 +953,16 @@ impl LayoutBuilder<'_> {
         rows: super::ir::RowRange,
         alignments: super::ir::AlignRange,
     ) -> Result<Geometry, MathError> {
-        let rows = self.formula.arena.rows(rows).to_vec();
-        let alignments = self.formula.arena.row_alignments(alignments).to_vec();
-        let cells: Vec<Vec<NodeId>> = rows
+        let formula = self.formula;
+        let rows = formula.arena.rows(rows);
+        let alignments = formula.arena.row_alignments(alignments);
+        let cells: Vec<&[NodeId]> = rows
             .iter()
-            .map(|row| self.formula.arena.children(row.cells).to_vec())
+            .map(|row| formula.arena.children(row.cells))
             .collect();
         let column_count = cells
             .iter()
-            .map(Vec::len)
+            .map(|row| row.len())
             .max()
             .unwrap_or(0)
             .max(alignments.len());
@@ -1068,18 +1004,13 @@ impl LayoutBuilder<'_> {
                     }
                     ColumnAlign::Right => column_x + column_widths[column] - plan.metrics.width,
                 };
-                self.place(*cell, x, baseline);
-                include_child(&mut metrics, plan.metrics, x, baseline);
+                self.place_child(&mut metrics, *cell, x, baseline);
                 column_x += column_widths[column] + column_gap;
             }
             top = baseline + row_depths[row_index] + row_gap;
         }
         metrics.width = metrics.width.max(width);
-        Ok(Geometry {
-            metrics,
-            class: Some(AtomClass::Inner),
-            italic_correction: 0.0,
-        })
+        Ok(Geometry::new(metrics, Some(AtomClass::Inner)))
     }
 
     fn layout_space(
@@ -1090,27 +1021,24 @@ impl LayoutBuilder<'_> {
     ) -> Result<Geometry, MathError> {
         let em = self.pixel_size(index)?;
         let convert = |dimension: Dimension| -> Result<f32, MathError> {
-            if !dimension.value.is_finite() {
-                return Err(MathError::new(MathErrorKind::Parse, 0));
-            }
             let pixels = dimension_pixels(dimension, em, self.pixels_per_point);
-            if !pixels.is_finite() {
-                return Err(MathError::new(MathErrorKind::Parse, 0));
+            if dimension.value.is_finite() && pixels.is_finite() {
+                Ok(pixels)
+            } else {
+                Err(MathError::new(MathErrorKind::Parse, 0))
             }
-            Ok(pixels)
         };
         let width = width.map(convert).transpose()?.unwrap_or(0.0);
         let height = height.map(convert).transpose()?.unwrap_or(0.0).max(0.0);
-        Ok(Geometry {
-            metrics: MathMetrics {
+        Ok(Geometry::new(
+            MathMetrics {
                 width,
                 height,
                 depth: 0.0,
                 axis: self.axis(index)?,
             },
-            class: None,
-            italic_correction: 0.0,
-        })
+            None,
+        ))
     }
 
     fn layout_negation(&mut self, index: usize, body: NodeId) -> Result<Geometry, MathError> {
@@ -1120,23 +1048,22 @@ impl LayoutBuilder<'_> {
             .font
             .glyph_id('\u{0338}')
             .or_else(|_| self.font.glyph_id('/'))
-            .map_err(|_| MathError::new(MathErrorKind::MissingGlyph, 0))?;
+            .map_err(missing_glyph_error)?;
         let glyph_start = self.glyphs.len();
         let slash = self.natural_glyph_box(glyph, pixel_size)?;
         let width = body_plan.metrics.width.max(slash.metrics.width);
         let body_x = (width - body_plan.metrics.width) * 0.5;
         let slash_x = (width - slash.metrics.width) * 0.5;
-        self.place(body, body_x, 0.0);
         self.shift_glyphs(glyph_start, slash_x, 0.0);
         let mut metrics = self.empty_metrics(index)?;
-        include_child(&mut metrics, body_plan.metrics, body_x, 0.0);
+        self.place_child(&mut metrics, body, body_x, 0.0);
         include_metrics(&mut metrics, slash.metrics, slash_x, 0.0);
         metrics.width = width;
-        Ok(Geometry {
+        Ok(Geometry::italic(
             metrics,
-            class: body_plan.class,
-            italic_correction: body_plan.italic_correction,
-        })
+            body_plan.class,
+            body_plan.italic_correction,
+        ))
     }
 
     fn natural_glyph_box(
@@ -1152,16 +1079,16 @@ impl LayoutBuilder<'_> {
             baseline_y: 0.0,
             pixel_size,
         })?;
-        Ok(Geometry {
-            metrics: MathMetrics {
+        Ok(Geometry::italic(
+            MathMetrics {
                 width: (x + metrics.advance.max(metrics.x_max)).max(0.0),
                 height: metrics.height.max(0.0),
                 depth: metrics.depth.max(0.0),
                 axis: 0.0,
             },
-            class: None,
-            italic_correction: metrics.italic_correction.max(0.0),
-        })
+            None,
+            metrics.italic_correction.max(0.0),
+        ))
     }
 
     fn vertical_glyph_box(
@@ -1175,47 +1102,24 @@ impl LayoutBuilder<'_> {
         let stretch = self
             .font
             .vertical_stretch(glyph, target, pixel_size)
-            .map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
-        let Some(stretch) = stretch else {
-            let geometry = self.natural_glyph_box(glyph, pixel_size)?;
-            return Ok(self.center_on_axis(glyph_start, geometry, axis));
-        };
-        match stretch {
-            StretchGlyph::Single { glyph_id, .. } => {
-                let geometry = self.natural_glyph_box(glyph_id, pixel_size)?;
-                Ok(self.center_on_axis(glyph_start, geometry, axis))
-            }
-            StretchGlyph::Assembly { parts, advance } => {
-                let scale = pixel_size
-                    / self
-                        .font
-                        .units_per_em()
-                        .map_err(|_| MathError::new(MathErrorKind::Font, 0))?
-                        as f32;
-                let total = advance * scale;
+            .map_err(font_error)?;
+        let glyph = match stretch {
+            None => glyph,
+            Some(StretchGlyph::Single { glyph_id, .. }) => glyph_id,
+            Some(StretchGlyph::Assembly { parts, advance }) => {
+                let (total, measured) = self.measure_assembly(parts, advance, pixel_size)?;
                 let bottom = -axis + total * 0.5;
-                let measured: Vec<(GlyphId, f32, GlyphMetrics)> = parts
-                    .into_iter()
-                    .map(|part| {
-                        self.glyph_metrics(part.glyph_id, pixel_size)
-                            .map(|metrics| (part.glyph_id, part.origin * scale, metrics))
-                    })
-                    .collect::<Result<_, _>>()?;
-                let min_x = measured
+                let x_shift = -measured
                     .iter()
-                    .map(|(_, _, m)| m.x_min)
+                    .map(|(_, _, metrics)| metrics.x_min)
                     .fold(0.0f32, f32::min);
-                let x_shift = -min_x;
-                let mut geometry = Geometry {
-                    metrics: MathMetrics {
-                        width: 0.0,
-                        height: 0.0,
-                        depth: 0.0,
+                let mut geometry = Geometry::new(
+                    MathMetrics {
                         axis,
+                        ..MathMetrics::default()
                     },
-                    class: None,
-                    italic_correction: 0.0,
-                };
+                    None,
+                );
                 for (glyph_id, origin, metrics) in measured {
                     let baseline = bottom - origin - metrics.depth;
                     self.push_glyph(LocalGlyph {
@@ -1232,9 +1136,28 @@ impl LayoutBuilder<'_> {
                         geometry.metrics.height.max(metrics.height - baseline);
                     geometry.metrics.depth = geometry.metrics.depth.max(metrics.depth + baseline);
                 }
-                Ok(geometry)
+                return Ok(geometry);
             }
-        }
+        };
+        let geometry = self.natural_glyph_box(glyph, pixel_size)?;
+        Ok(self.center_on_axis(glyph_start, geometry, axis))
+    }
+
+    fn measure_assembly(
+        &self,
+        parts: Vec<StretchPart>,
+        advance: f32,
+        pixel_size: f32,
+    ) -> Result<(f32, Vec<MeasuredPart>), MathError> {
+        let scale = pixel_size / self.font.units_per_em().map_err(font_error)? as f32;
+        let measured = parts
+            .into_iter()
+            .map(|part| {
+                self.glyph_metrics(part.glyph_id, pixel_size)
+                    .map(|metrics| (part.glyph_id, part.origin * scale, metrics))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok((advance * scale, measured))
     }
 
     fn horizontal_glyph_box(
@@ -1246,41 +1169,23 @@ impl LayoutBuilder<'_> {
         let stretch = self
             .font
             .horizontal_stretch(glyph, target, pixel_size)
-            .map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
-        let Some(stretch) = stretch else {
-            return self.natural_glyph_box(glyph, pixel_size);
-        };
-        match stretch {
-            StretchGlyph::Single { glyph_id, .. } => self.natural_glyph_box(glyph_id, pixel_size),
-            StretchGlyph::Assembly { parts, advance } => {
-                let scale = pixel_size
-                    / self
-                        .font
-                        .units_per_em()
-                        .map_err(|_| MathError::new(MathErrorKind::Font, 0))?
-                        as f32;
-                let measured: Vec<(GlyphId, f32, GlyphMetrics)> = parts
-                    .into_iter()
-                    .map(|part| {
-                        self.glyph_metrics(part.glyph_id, pixel_size)
-                            .map(|metrics| (part.glyph_id, part.origin * scale, metrics))
-                    })
-                    .collect::<Result<_, _>>()?;
-                let min_x = measured
+            .map_err(font_error)?;
+        let glyph_id = match stretch {
+            None => glyph,
+            Some(StretchGlyph::Single { glyph_id, .. }) => glyph_id,
+            Some(StretchGlyph::Assembly { parts, advance }) => {
+                let (total, measured) = self.measure_assembly(parts, advance, pixel_size)?;
+                let x_shift = -measured
                     .iter()
                     .map(|(_, origin, metrics)| origin + metrics.x_min)
                     .fold(0.0f32, f32::min);
-                let x_shift = -min_x;
-                let mut geometry = Geometry {
-                    metrics: MathMetrics {
-                        width: advance * scale + x_shift,
-                        height: 0.0,
-                        depth: 0.0,
-                        axis: 0.0,
+                let mut geometry = Geometry::new(
+                    MathMetrics {
+                        width: total + x_shift,
+                        ..MathMetrics::default()
                     },
-                    class: None,
-                    italic_correction: 0.0,
-                };
+                    None,
+                );
                 for (glyph_id, origin, metrics) in measured {
                     self.push_glyph(LocalGlyph {
                         glyph_id,
@@ -1295,15 +1200,16 @@ impl LayoutBuilder<'_> {
                     geometry.metrics.height = geometry.metrics.height.max(metrics.height);
                     geometry.metrics.depth = geometry.metrics.depth.max(metrics.depth);
                 }
-                Ok(geometry)
+                return Ok(geometry);
             }
-        }
+        };
+        self.natural_glyph_box(glyph_id, pixel_size)
     }
 
     fn glyph_metrics(&self, glyph: GlyphId, pixel_size: f32) -> Result<GlyphMetrics, MathError> {
         self.font
             .glyph_metrics(glyph, pixel_size)
-            .map_err(|_| MathError::new(MathErrorKind::Font, 0))
+            .map_err(font_error)
     }
 
     fn pixel_size(&self, index: usize) -> Result<f32, MathError> {
@@ -1320,10 +1226,7 @@ impl LayoutBuilder<'_> {
     /// 70%/50%，那是为阅读字号印刷调的；摆在等宽正文旁边，它们落到
     /// 14px 与 10px，分式分子不再像与周围散文属于同一文档。
     fn script_scale(&self, script_script: bool) -> Result<f32, MathError> {
-        let scale = self
-            .font
-            .script_scale(script_script)
-            .map_err(|_| MathError::new(MathErrorKind::Font, 0))?;
+        let scale = self.font.script_scale(script_script).map_err(font_error)?;
         let floor = if script_script {
             super::MIN_SCRIPT_SCRIPT_SCALE
         } else {
@@ -1337,9 +1240,7 @@ impl LayoutBuilder<'_> {
     }
 
     fn constant(&self, constant: MathConstant, pixel_size: f32) -> Result<f32, MathError> {
-        self.font
-            .constant(constant, pixel_size)
-            .map_err(|_| MathError::new(MathErrorKind::Font, 0))
+        self.font.constant(constant, pixel_size).map_err(font_error)
     }
 
     fn empty_metrics(&self, index: usize) -> Result<MathMetrics, MathError> {
@@ -1358,36 +1259,36 @@ impl LayoutBuilder<'_> {
     }
 
     fn push_glyph(&mut self, glyph: LocalGlyph) -> Result<(), MathError> {
-        ensure_op_budget(
-            self.glyphs.len(),
-            self.rules.len(),
-            self.text.len(),
-            self.limits,
-        )?;
+        self.check_ops()?;
         self.glyphs.push(glyph);
         Ok(())
     }
 
     fn push_rule(&mut self, rule: LocalRule) -> Result<(), MathError> {
-        ensure_op_budget(
-            self.glyphs.len(),
-            self.rules.len(),
-            self.text.len(),
-            self.limits,
-        )?;
+        self.check_ops()?;
         self.rules.push(rule);
         Ok(())
     }
 
     fn push_text(&mut self, text: LocalText) -> Result<(), MathError> {
+        self.check_ops()?;
+        self.text.push(text);
+        Ok(())
+    }
+
+    fn check_ops(&self) -> Result<(), MathError> {
         ensure_op_budget(
             self.glyphs.len(),
             self.rules.len(),
             self.text.len(),
             self.limits,
-        )?;
-        self.text.push(text);
-        Ok(())
+        )
+    }
+
+    fn place_child(&mut self, metrics: &mut MathMetrics, node: NodeId, x: f32, baseline_y: f32) {
+        let child = self.plans[node.0 as usize].metrics;
+        self.place(node, x, baseline_y);
+        include_metrics(metrics, child, x, baseline_y);
     }
 
     fn shift_glyphs(&mut self, start: usize, x: f32, baseline_y: f32) {
@@ -1425,15 +1326,11 @@ fn ensure_op_budget(
     text: usize,
     limits: MathLimits,
 ) -> Result<(), MathError> {
-    if glyphs.saturating_add(rules).saturating_add(text) >= limits.max_ops {
-        Err(MathError::new(MathErrorKind::OpLimit, 0))
-    } else {
+    if glyphs.saturating_add(rules).saturating_add(text) < limits.max_ops {
         Ok(())
+    } else {
+        Err(MathError::new(MathErrorKind::OpLimit, 0))
     }
-}
-
-fn include_child(metrics: &mut MathMetrics, child: MathMetrics, x: f32, baseline_y: f32) {
-    include_metrics(metrics, child, x, baseline_y);
 }
 
 fn include_metrics(metrics: &mut MathMetrics, child: MathMetrics, x: f32, baseline_y: f32) {
@@ -1486,18 +1383,16 @@ mod tests {
     }
 
     fn glyph_style(formula: &ParsedFormula, styles: &[MathStyle], character: char) -> MathStyle {
-        formula
-            .arena
-            .nodes
-            .iter()
-            .enumerate()
-            .find_map(|(index, node)| match node {
-                MathNode::Glyph {
-                    character: found, ..
-                } if *found == character => Some(styles[index]),
-                _ => None,
-            })
-            .unwrap()
+        for (index, node) in formula.arena.nodes.iter().enumerate() {
+            if let MathNode::Glyph {
+                character: found, ..
+            } = node
+                && *found == character
+            {
+                return styles[index];
+            }
+        }
+        panic!("missing glyph {character}")
     }
 
     #[test]
@@ -1524,13 +1419,8 @@ mod tests {
 
     #[test]
     fn fraction_layout_emits_positioned_glyphs_and_rule() {
-        let layout = layout_formula(
-            &formula(r"\frac{x+1}{y}", true),
-            20.0,
-            96.0 / 72.27,
-            DEFAULT_LIMITS,
-        )
-        .unwrap();
+        let parsed = formula(r"\frac{x+1}{y}", true);
+        let layout = layout_formula(&parsed, 20.0, 96.0 / 72.27, DEFAULT_LIMITS).unwrap();
         assert_eq!(layout.rules.len(), 1);
         assert_eq!(layout.glyphs.len(), 4);
         assert!(layout.metrics.width > 0.0);
