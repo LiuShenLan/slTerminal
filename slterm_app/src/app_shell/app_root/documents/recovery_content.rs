@@ -23,16 +23,8 @@ impl AppRoot {
             if !valid_binding {
                 return Err(AppRootError::MissingPanel);
             }
-            let target = DocumentPanelTarget {
-                project_id,
-                view,
-                focus: false,
-                activate_project: false,
-            };
-            self.build_diff_content(&target, document_id, None, window, cx)
-        } else {
-            self.build_external_content(project_id, view, document_id, paged, window, cx)
         }
+        self.build_external_content(project_id, view, document_id, paged, window, cx)
     }
 
     /// 提交已构造并已登记焦点的占位替换内容；不修改其他项。
@@ -44,11 +36,7 @@ impl AppRoot {
         registration: super::super::focus_manager::FocusRegistration,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let project = self
-            .projects
-            .get(&project_id)
-            .cloned()
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
+        let project = self.project_entity(project_id)?;
         let is_diff = project.read(cx).panels.get(&panel_id).is_some_and(|panel| {
             matches!(&panel.content, PanelContent::Recovery(_))
                 && matches!(&panel.view_key, ViewKey::Diff { .. })
@@ -73,31 +61,23 @@ impl AppRoot {
         Ok(())
     }
 
-    /// 非文档布局视图恢复失败时的占位面板：保持布局与 PanelHost 闭合。
-    pub(in crate::app_shell::app_root) fn restore_failed_panel(
+    fn install_recovery_panel(
         &mut self,
         project_id: ProjectId,
         view: ViewKey,
+        recovery: gpui::Entity<super::super::document_recovery::DocumentRecoveryView>,
         cx: &mut Context<'_, Self>,
     ) -> Result<PanelId, AppRootError> {
-        let project = self
-            .projects
-            .get(&project_id)
-            .cloned()
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
+        let project = self.project_entity(project_id)?;
         let panel_id = self.panel_ids.allocate()?;
         let parent = self.project_focus_token(project_id, cx)?;
-        let recovery = cx.new(|cx| {
-            super::super::document_recovery::DocumentRecoveryView::new(
-                super::super::document_recovery::DocumentRecoveryKind::PanelUnavailable,
-                cx,
-            )
-        });
-        let focus_handle = recovery.read(cx).focus_handle.clone();
         let visible = self.snapshot.registry().active() == Some(project_id);
-        let focus =
-            self.focus_manager
-                .register(&focus_handle, parent, Some(project_id), visible)?;
+        let focus = self.focus_manager.register(
+            &recovery.read(cx).focus_handle,
+            parent,
+            Some(project_id),
+            visible,
+        )?;
         project.update(cx, |project, _| {
             project.panels.insert(
                 panel_id,
@@ -106,6 +86,22 @@ impl AppRoot {
         });
         self.panel_focus.insert(panel_id, focus);
         Ok(panel_id)
+    }
+
+    /// 非文档布局视图恢复失败时的占位面板：保持布局与 PanelHost 闭合。
+    pub(in crate::app_shell::app_root) fn restore_failed_panel(
+        &mut self,
+        project_id: ProjectId,
+        view: ViewKey,
+        cx: &mut Context<'_, Self>,
+    ) -> Result<PanelId, AppRootError> {
+        let recovery = cx.new(|cx| {
+            super::super::document_recovery::DocumentRecoveryView::new(
+                super::super::document_recovery::DocumentRecoveryKind::PanelUnavailable,
+                cx,
+            )
+        });
+        self.install_recovery_panel(project_id, view, recovery, cx)
     }
 
     pub(in crate::app_shell::app_root) fn restore_recovery_panel(
@@ -117,13 +113,6 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<PanelId, AppRootError> {
-        let project = self
-            .projects
-            .get(&project_id)
-            .cloned()
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
-        let panel_id = self.panel_ids.allocate()?;
-        let parent = self.project_focus_token(project_id, cx)?;
         let recovery =
             cx.new(|cx| super::super::document_recovery::DocumentRecoveryView::new(kind, cx));
         let event_view = view.clone();
@@ -145,20 +134,7 @@ impl AppRoot {
                 super::super::events::notify_panel_callback_failed(cx);
             }
         });
-        let visible = self.snapshot.registry().active() == Some(project_id);
-        let focus = self.focus_manager.register(
-            &recovery.read(cx).focus_handle,
-            parent,
-            Some(project_id),
-            visible,
-        )?;
-        project.update(cx, |project, _| {
-            project.panels.insert(
-                panel_id,
-                PanelHost::new(panel_id, view, PanelContent::Recovery(recovery)),
-            );
-        });
-        self.panel_focus.insert(panel_id, focus);
+        let panel_id = self.install_recovery_panel(project_id, view, recovery, cx)?;
         self.panel_subscriptions.insert(panel_id, subscription);
         Ok(panel_id)
     }

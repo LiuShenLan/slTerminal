@@ -172,6 +172,13 @@ mod tests {
     const STATE_B: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b";
     const STATE_C: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2c";
 
+    fn enabled_autosave() -> DocumentAutosaveCoordinator {
+        DocumentAutosaveCoordinator::from_settings(&Settings {
+            document_autosave: true,
+            ..Settings::default()
+        })
+    }
+
     fn dirty_document() -> (DocumentRegistry, DocumentId) {
         let id = DocumentId::from_str(DOCUMENT).unwrap();
         let mut registry = DocumentRegistry::new();
@@ -231,10 +238,7 @@ mod tests {
     #[test]
     fn document_autosave_waits_for_all_views_to_blur() {
         let (registry, id) = dirty_document();
-        let mut autosave = DocumentAutosaveCoordinator::from_settings(&Settings {
-            document_autosave: true,
-            ..Settings::default()
-        });
+        let mut autosave = enabled_autosave();
         let editor = view(slterm_workspace::ViewKeyKind::Editor, id);
         let markdown = view(slterm_workspace::ViewKeyKind::Markdown, id);
         autosave.on_edit(id, Instant::now());
@@ -253,10 +257,7 @@ mod tests {
     fn idle_save_and_failure_retry_follow_document_revision() {
         let (mut registry, id) = dirty_document();
         let start = Instant::now();
-        let mut autosave = DocumentAutosaveCoordinator::from_settings(&Settings {
-            document_autosave: true,
-            ..Settings::default()
-        });
+        let mut autosave = enabled_autosave();
         autosave.on_edit(id, start);
         assert!(
             autosave
@@ -290,10 +291,7 @@ mod tests {
         for read_revoked in [false, true] {
             let (mut registry, id) = dirty_document();
             let start = Instant::now();
-            let mut autosave = DocumentAutosaveCoordinator::from_settings(&Settings {
-                document_autosave: true,
-                ..Settings::default()
-            });
+            let mut autosave = enabled_autosave();
             autosave.on_edit(id, start);
             let request = registry.external_request(id, 0).unwrap();
             let change = if read_revoked {

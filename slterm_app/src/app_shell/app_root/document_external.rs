@@ -12,7 +12,7 @@ use slterm_document::{
 use slterm_path::{CanonicalPath, ResolvedPath};
 
 use super::AppRoot;
-use super::diff::DiffView;
+use super::documents::DocumentViewEntity;
 use super::panel_host::PanelContent;
 use super::task_service::TaskId;
 use crate::app_shell::document_external::{DocumentExternalResult, DocumentExternalService};
@@ -195,9 +195,20 @@ impl AppRoot {
         }
     }
 
+    fn document_id_for_path(&self, path: &std::path::Path) -> Option<DocumentId> {
+        self.document_relocation_aliases
+            .get(path)
+            .copied()
+            .or_else(|| {
+                self.snapshot.documents().find_map(|(id, location)| {
+                    (location.canonical_path().as_path() == path).then_some(id)
+                })
+            })
+    }
+
     /// 前台只收割事件并捕获不可变请求；真实路径解析、读取与授权均在后台完成。
     pub(super) fn poll_fs_watch(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.close_in_progress || self.application_close.is_some() || self.close_completed {
+        if self.document_closing() {
             return;
         }
         let pending = self
@@ -228,16 +239,7 @@ impl AppRoot {
                     self.check_hooks_external(key, cx);
                 }
             }
-            let Some(document_id) = self
-                .document_relocation_aliases
-                .get(&path)
-                .copied()
-                .or_else(|| {
-                    self.snapshot.documents().find_map(|(id, location)| {
-                        (location.canonical_path().as_path() == path).then_some(id)
-                    })
-                })
-            else {
+            let Some(document_id) = self.document_id_for_path(&path) else {
                 continue;
             };
             let Some(session) = self.documents.session(document_id) else {
@@ -263,16 +265,7 @@ impl AppRoot {
         }
         let mut changed = false;
         for (source, target) in pending.renames {
-            let document_id = self
-                .document_relocation_aliases
-                .get(&source)
-                .copied()
-                .or_else(|| {
-                    self.snapshot.documents().find_map(|(id, location)| {
-                        (location.canonical_path().as_path() == source).then_some(id)
-                    })
-                });
-            let Some(document_id) = document_id else {
+            let Some(document_id) = self.document_id_for_path(&source) else {
                 continue;
             };
             match CanonicalPath::new(target) {
@@ -381,39 +374,27 @@ impl AppRoot {
         self.reconcile_fs_watch();
         let grants = self.document_read_grants(document_id);
         let service = self.document_external_service.clone();
-        let executor = cx.background_executor().clone();
-        let window_handle = window.window_handle();
-        self.tasks
-            .register_with_new(task_id, move || {
-                let reading = executor.spawn(async move {
-                    // 后台读取使用最新授权代次；请求捕获后若代次推进，回执即失权。
-                    let current = crate::app_shell::authorization::current_generation();
-                    let result = if refresh_only {
-                        service.refresh_request(request, &grants, current)
-                    } else {
-                        service
-                            .relocate(request, &target, &grants, current)
-                            .map(Some)
-                    };
-                    (result, target, refresh_only)
-                });
-                cx.spawn(async move |this, cx| {
-                    let (result, target, refresh_only) = reading.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_document_external(
-                                document_id,
-                                target,
-                                refresh_only,
-                                result,
-                                window,
-                                cx,
-                            );
-                        });
-                    });
-                })
-            })
-            .expect("Document 外部任务必须按 DocumentId 唯一");
+        self.spawn_window_document_task(
+            task_id,
+            window,
+            cx,
+            move || {
+                // 后台读取使用最新授权代次；请求捕获后若代次推进，回执即失权。
+                let current = crate::app_shell::authorization::current_generation();
+                let result = if refresh_only {
+                    service.refresh_request(request, &grants, current)
+                } else {
+                    service
+                        .relocate(request, &target, &grants, current)
+                        .map(Some)
+                };
+                (result, target, refresh_only)
+            },
+            move |root, (result, target, refresh_only), window, cx| {
+                root.finish_document_external(document_id, target, refresh_only, result, window, cx)
+            },
+        )
+        .expect("Document 外部任务必须按 DocumentId 唯一");
     }
 
     pub(super) fn finish_document_external(
@@ -430,7 +411,7 @@ impl AppRoot {
             log::warn!("Document 外部回执身份已失效");
             return;
         }
-        if self.close_in_progress || self.application_close.is_some() || self.close_completed {
+        if self.document_closing() {
             self.pending_document_relocations.clear();
             self.pending_document_refreshes.clear();
             self.last_document_relocation_targets.clear();
@@ -440,10 +421,10 @@ impl AppRoot {
         }
         match result {
             Ok(Some(result)) => {
-                self.apply_document_external_result(
+                self.apply_external_result(
                     document_id,
                     target,
-                    refresh_only,
+                    ExternalApplyMode::Normal { refresh_only },
                     result,
                     window,
                     cx,
@@ -465,25 +446,6 @@ impl AppRoot {
         }
         self.resume_blocked_batch_saves(cx);
         cx.notify();
-    }
-
-    pub(super) fn apply_document_external_result(
-        &mut self,
-        document_id: DocumentId,
-        target: CanonicalPath,
-        refresh_only: bool,
-        result: DocumentExternalResult,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.apply_external_result(
-            document_id,
-            target,
-            ExternalApplyMode::Normal { refresh_only },
-            result,
-            window,
-            cx,
-        );
     }
 
     /// 冲突决定面的「重载磁盘」：跳过本地脏态冲突判定，直接应用磁盘内容。
@@ -697,57 +659,18 @@ impl AppRoot {
 
     /// 新视图构造会推进租约；失败回滚必须恢复仍存活旧视图的写资格。
     fn renew_document_view_leases(&mut self, document_id: DocumentId, cx: &mut App) {
-        let panels = self
-            .projects
-            .values()
-            .flat_map(|project| {
-                project
-                    .read(cx)
-                    .panels
-                    .values()
-                    .filter_map(|panel| {
-                        let matches_document = match &panel.view_key {
-                            slterm_workspace::ViewKey::Editor {
-                                document_id: id, ..
-                            }
-                            | slterm_workspace::ViewKey::Markdown {
-                                document_id: id, ..
-                            }
-                            | slterm_workspace::ViewKey::Diff {
-                                document_id: id, ..
-                            } => *id == document_id,
-                            _ => false,
-                        };
-                        if !matches_document {
-                            return None;
-                        }
-                        match &panel.content {
-                            PanelContent::Editor(editor) => {
-                                Some(ExternalPanel::Editor(editor.view.clone()))
-                            }
-                            PanelContent::Markdown(view) => {
-                                Some(ExternalPanel::Markdown(view.view.clone()))
-                            }
-                            PanelContent::Paged(view) => Some(ExternalPanel::Paged(view.clone())),
-                            PanelContent::Diff(view) => Some(ExternalPanel::Diff(view.clone())),
-                            _ => None,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        for panel in panels {
-            match panel {
-                ExternalPanel::Editor(view) => {
+        for (_, _, _, entity) in self.document_view_entities(document_id, cx) {
+            match entity {
+                DocumentViewEntity::Editor(view) => {
                     view.update(cx, |view, _| view.renew_view_lease());
                 }
-                ExternalPanel::Paged(view) => {
+                DocumentViewEntity::Paged(view) => {
                     view.update(cx, |view, _| view.renew_view_lease());
                 }
-                ExternalPanel::Markdown(view) => {
+                DocumentViewEntity::Markdown(view) => {
                     view.update(cx, |view, cx| view.renew_view_lease(cx));
                 }
-                ExternalPanel::Diff(view) => {
+                DocumentViewEntity::Diff(view) => {
                     view.update(cx, |view, cx| view.renew_view_lease(cx));
                 }
             }
@@ -761,50 +684,22 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), super::commands::AppRootError> {
-        let session = self
-            .documents
-            .session(document_id)
-            .cloned()
-            .ok_or(super::commands::AppRootError::MissingPanel)?;
+        let session = self.document_session(document_id)?;
         let mismatched = self
-            .projects
-            .values()
-            .flat_map(|project| {
-                project
-                    .read(cx)
-                    .panels
-                    .values()
-                    .filter_map(|panel| {
-                        let project_id = panel.view_key.project_id()?;
-                        let matches_document = match &panel.view_key {
-                            slterm_workspace::ViewKey::Editor {
-                                document_id: id, ..
-                            }
-                            | slterm_workspace::ViewKey::Markdown {
-                                document_id: id, ..
-                            }
-                            | slterm_workspace::ViewKey::Diff {
-                                document_id: id, ..
-                            } => *id == document_id,
-                            _ => false,
-                        };
-                        let mismatched = match &panel.content {
-                            PanelContent::Editor(_) | PanelContent::Markdown(_) => {
-                                session.paged().is_some()
-                            }
-                            PanelContent::Paged(_) => session.text().is_some(),
-                            PanelContent::Diff(view) => {
-                                view.read(cx).right_is_paged() != session.paged().is_some()
-                            }
-                            _ => false,
-                        };
-                        (matches_document && mismatched).then_some((
-                            project_id,
-                            panel.id,
-                            panel.view_key.clone(),
-                        ))
-                    })
-                    .collect::<Vec<_>>()
+            .document_view_entities(document_id, cx)
+            .into_iter()
+            .filter_map(|(_, panel_id, view, entity)| {
+                let project_id = view.project_id()?;
+                let mismatched = match &entity {
+                    DocumentViewEntity::Editor(_) | DocumentViewEntity::Markdown(_) => {
+                        session.paged().is_some()
+                    }
+                    DocumentViewEntity::Paged(_) => session.text().is_some(),
+                    DocumentViewEntity::Diff(view) => {
+                        view.read(cx).right_is_paged() != session.paged().is_some()
+                    }
+                };
+                mismatched.then_some((project_id, panel_id, view))
             })
             .collect::<Vec<_>>();
         let close_language_selector = self.language_selector_menu.as_ref().is_some_and(|menu| {
@@ -949,67 +844,12 @@ impl AppRoot {
                 self.document_syntax.retain(|(id, _), _| *id != document_id);
             }
         }
-        let panels = self
-            .projects
-            .values()
-            .flat_map(|project| {
-                project
-                    .read(cx)
-                    .panels
-                    .values()
-                    .filter_map(|panel| {
-                        let matches = match &panel.view_key {
-                            slterm_workspace::ViewKey::Editor {
-                                document_id: id, ..
-                            }
-                            | slterm_workspace::ViewKey::Markdown {
-                                document_id: id, ..
-                            }
-                            | slterm_workspace::ViewKey::Diff {
-                                document_id: id, ..
-                            } => *id == document_id,
-                            _ => false,
-                        };
-                        if !matches {
-                            return None;
-                        }
-                        match &panel.content {
-                            PanelContent::Editor(editor) => {
-                                Some(ExternalPanel::Editor(editor.view.clone()))
-                            }
-                            PanelContent::Markdown(view) => {
-                                Some(ExternalPanel::Markdown(view.view.clone()))
-                            }
-                            PanelContent::Paged(view) => Some(ExternalPanel::Paged(view.clone())),
-                            PanelContent::Diff(view) => Some(ExternalPanel::Diff(view.clone())),
-                            _ => None,
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect::<Vec<_>>();
-        for panel in panels {
-            match panel {
-                ExternalPanel::Editor(view) => {
-                    if outcome == ExternalApplyOutcome::Reloaded {
-                        view.update(cx, |view, cx| view.apply_snapshot(&session, cx));
-                    }
-                    let automatic = slterm_document::LanguageRegistry::new()
-                        .for_path(session.location().canonical_path().as_path())
-                        .unwrap_or(slterm_document::LanguageId::PlainText);
-                    let effective = view.read(cx).language_override().unwrap_or(automatic);
-                    let syntax = match self.document_syntax(document_id, effective) {
-                        Ok(syntax) => syntax,
-                        Err(error) => {
-                            log::warn!("外部改名后的语法 worker 未建立: {error}");
-                            None
-                        }
-                    };
-                    view.update(cx, |view, cx| {
-                        view.relocate_language(automatic, syntax, cx);
-                    });
+        for (_, _, _, entity) in self.document_view_entities(document_id, cx) {
+            match entity {
+                DocumentViewEntity::Editor(view) => {
+                    self.apply_external_editor(document_id, &view, &session, outcome, cx);
                 }
-                ExternalPanel::Markdown(view) => {
+                DocumentViewEntity::Markdown(view) => {
                     view.update(cx, |view, cx| {
                         if outcome == ExternalApplyOutcome::Reloaded {
                             view.apply_snapshot(&session, cx);
@@ -1018,56 +858,27 @@ impl AppRoot {
                         }
                     });
                 }
-                ExternalPanel::Paged(view) => {
+                DocumentViewEntity::Paged(view) => {
                     if let Some(paged) = &paged {
-                        view.update(cx, |view, cx| {
-                            if outcome == ExternalApplyOutcome::Reloaded {
-                                let request = self
-                                    .documents
-                                    .text_request(document_id, 9)
-                                    .expect("已提交的分页重载必须能建立文本请求");
-                                view.apply_snapshot(&session, request, paged.page_reader(), cx);
-                            } else {
-                                view.relocate_reader(paged.page_reader(), cx);
-                            }
-                        });
+                        self.apply_external_paged(document_id, &view, &session, paged, outcome, cx);
                     }
                 }
-                ExternalPanel::Diff(view) => {
+                DocumentViewEntity::Diff(view) => {
                     let (right_editor, right_paged) = view.read(cx).external_right_views();
-                    let automatic = slterm_document::LanguageRegistry::new()
-                        .for_path(session.location().canonical_path().as_path())
-                        .unwrap_or(slterm_document::LanguageId::PlainText);
                     if let Some(editor) = right_editor {
-                        if outcome == ExternalApplyOutcome::Reloaded {
-                            editor.update(cx, |view, cx| view.apply_snapshot(&session, cx));
-                        }
-                        let effective = editor.read(cx).language_override().unwrap_or(automatic);
-                        let syntax = match self.document_syntax(document_id, effective) {
-                            Ok(syntax) => syntax,
-                            Err(error) => {
-                                log::warn!("Diff 工作区侧语法 worker 未建立: {error}");
-                                None
-                            }
-                        };
-                        editor.update(cx, |view, cx| {
-                            view.relocate_language(automatic, syntax, cx);
-                        });
+                        self.apply_external_editor(document_id, &editor, &session, outcome, cx);
                     }
                     if let Some(paged_view) = right_paged
                         && let Some(paged) = &paged
                     {
-                        paged_view.update(cx, |view, cx| {
-                            if outcome == ExternalApplyOutcome::Reloaded {
-                                let request = self
-                                    .documents
-                                    .text_request(document_id, 9)
-                                    .expect("已提交的分页重载必须能建立文本请求");
-                                view.apply_snapshot(&session, request, paged.page_reader(), cx);
-                            } else {
-                                view.relocate_reader(paged.page_reader(), cx);
-                            }
-                        });
+                        self.apply_external_paged(
+                            document_id,
+                            &paged_view,
+                            &session,
+                            paged,
+                            outcome,
+                            cx,
+                        );
                     }
                 }
             }
@@ -1079,9 +890,56 @@ impl AppRoot {
         );
         Ok(())
     }
+
+    /// 外部重载/改名后同步编辑器正文、语言与语法 worker。
+    fn apply_external_editor(
+        &mut self,
+        document_id: DocumentId,
+        view: &Entity<crate::app_shell::text_view::DocumentTextView>,
+        session: &slterm_document::DocumentSession,
+        outcome: ExternalApplyOutcome,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if outcome == ExternalApplyOutcome::Reloaded {
+            view.update(cx, |view, cx| view.apply_snapshot(session, cx));
+        }
+        let automatic = slterm_document::LanguageRegistry::new()
+            .for_path(session.location().canonical_path().as_path())
+            .unwrap_or(slterm_document::LanguageId::PlainText);
+        let effective = view.read(cx).language_override().unwrap_or(automatic);
+        let syntax = match self.document_syntax(document_id, effective) {
+            Ok(syntax) => syntax,
+            Err(error) => {
+                log::warn!("外部改名后的语法 worker 未建立: {error}");
+                None
+            }
+        };
+        view.update(cx, |view, cx| {
+            view.relocate_language(automatic, syntax, cx);
+        });
+    }
+
+    fn apply_external_paged(
+        &mut self,
+        document_id: DocumentId,
+        view: &Entity<crate::app_shell::text_view::PagedTextView>,
+        session: &slterm_document::DocumentSession,
+        paged: &Arc<crate::app_shell::paged_document::PagedDocument>,
+        outcome: ExternalApplyOutcome,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let request = (outcome == ExternalApplyOutcome::Reloaded).then(|| {
+            self.documents
+                .text_request(document_id, 9)
+                .expect("已提交的分页重载必须能建立文本请求")
+        });
+        view.update(cx, |view, cx| match request {
+            Some(request) => view.apply_snapshot(session, request, paged.page_reader(), cx),
+            None => view.relocate_reader(paged.page_reader(), cx),
+        });
+    }
 }
 
-/// 收集实体后再更新，避免在 ProjectView 不可变读取期间重入可变更新。
 /// 外部结果应用模式：普通刷新或冲突决定面的强制重载。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExternalApplyMode {
@@ -1097,11 +955,4 @@ impl ExternalApplyMode {
     const fn force_reload(self) -> bool {
         matches!(self, Self::ConflictReload)
     }
-}
-
-enum ExternalPanel {
-    Editor(Entity<crate::app_shell::text_view::DocumentTextView>),
-    Markdown(Entity<crate::app_shell::markdown::MarkdownView>),
-    Paged(Entity<crate::app_shell::text_view::PagedTextView>),
-    Diff(Entity<DiffView>),
 }

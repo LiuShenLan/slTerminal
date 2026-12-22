@@ -3,20 +3,22 @@
 /// 根外授权占位必须提供真实重新授权入口：显式点击后读盘、保留 DocumentId 并替换占位。
 #[gpui::test]
 fn outside_document_reauthorization_replaces_placeholder(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project_root = temp_project_dir(&temp, "project");
-    let outside = temp.path().join("outside.txt");
-    std::fs::write(&outside, "disk\n").unwrap();
-    let outside = dunce::canonicalize(&outside).unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let document =
-        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    let location =
-        slterm_path::ResolvedPath::new(CanonicalPath::new(outside.clone()).unwrap(), None);
-persist_single_document_snapshot(&paths, &project_root, document, location);
-
-    let (root, mut window, _) = open_persisted_root(cx, &paths);
-    draw_frame(&mut window);
+    let fixture = open_persisted_document_fixture(
+        cx,
+        persisted_document_id(PERSISTED_DOCUMENT),
+        |temp, _| {
+            let outside = temp.path().join("outside.txt");
+            std::fs::write(&outside, "disk\n").unwrap();
+            let outside = dunce::canonicalize(&outside).unwrap();
+            slterm_path::ResolvedPath::new(CanonicalPath::new(outside).unwrap(), None)
+        },
+    );
+    let PersistedDocumentFixture {
+        _temp,
+        root,
+        mut window,
+        document,
+    } = fixture;
 
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
     let button = window
@@ -64,21 +66,23 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
 /// 重授权失败必须保留占位、显示脱敏失败态，并允许用户重试。
 #[gpui::test]
 fn failed_outside_document_reauthorization_keeps_placeholder(cx: &mut TestAppContext) {
-    let temp = tempfile::tempdir().unwrap();
-    let project_root = temp_project_dir(&temp, "project");
-    let outside = temp.path().join("outside.txt");
-    std::fs::write(&outside, "disk\n").unwrap();
-    let outside = dunce::canonicalize(&outside).unwrap();
-    std::fs::remove_file(&outside).unwrap();
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let document =
-        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-    let location =
-        slterm_path::ResolvedPath::new(CanonicalPath::new(outside.clone()).unwrap(), None);
-persist_single_document_snapshot(&paths, &project_root, document, location);
-
-    let (root, mut window, _) = open_persisted_root(cx, &paths);
-    draw_frame(&mut window);
+    let fixture = open_persisted_document_fixture(
+        cx,
+        persisted_document_id(PERSISTED_DOCUMENT),
+        |temp, _| {
+            let outside = temp.path().join("outside.txt");
+            std::fs::write(&outside, "disk\n").unwrap();
+            let outside = dunce::canonicalize(&outside).unwrap();
+            std::fs::remove_file(&outside).unwrap();
+            slterm_path::ResolvedPath::new(CanonicalPath::new(outside).unwrap(), None)
+        },
+    );
+    let PersistedDocumentFixture {
+        _temp,
+        root,
+        mut window,
+        document,
+    } = fixture;
 
     let button = window
         .debug_bounds("document-recovery-reauthorize")
@@ -107,35 +111,31 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
     );
 }
 
-
-
-
-
-
-
-
-
 /// 恢复占位重开时焦点注册失败：必须保留原占位且不留下无会话真实面板。
 #[gpui::test]
 fn reopening_placeholder_focus_failure_keeps_placeholder_and_registry_clean(
     cx: &mut TestAppContext,
 ) {
-    let temp = tempfile::tempdir().unwrap();
-    let project_root = temp_project_dir(&temp, "project");
-    let missing = project_root.join("missing.txt");
-    let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-    let document =
-        slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2e").unwrap();
-    let location =
-        slterm_path::ResolvedPath::new(CanonicalPath::new(missing.clone()).unwrap(), None);
-persist_single_document_snapshot(&paths, &project_root, document, location);
-    let (root, mut window, _) = open_persisted_root(cx, &paths);
-    draw_frame(&mut window);
+    let fixture = open_persisted_document_fixture(
+        cx,
+        persisted_document_id(PERSISTED_REOPEN_DOCUMENT),
+        |_, project_root| {
+            let missing = project_root.join("missing.txt");
+            slterm_path::ResolvedPath::new(CanonicalPath::new(missing).unwrap(), None)
+        },
+    );
+    let PersistedDocumentFixture {
+        _temp: temp,
+        root,
+        mut window,
+        document,
+    } = fixture;
     assert!(window.debug_bounds("document-recovery-unavailable").is_some());
     assert!(root.read_with(cx, |root, _| root.documents.session(document).is_none()));
 
+    let missing = temp.path().join("project").join("missing.txt");
     std::fs::write(&missing, "restored\n").unwrap();
-    let open_path = CanonicalPath::new(dunce::canonicalize(&missing).unwrap()).unwrap();
+    let open_path = canonical(&missing);
     root.update(cx, |root, _| {
         root.focus_manager.fail_next_request_focus_for_test();
     });
@@ -152,10 +152,10 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
     });
     wait_ready("等待占位重开失败回执超时", || {
         draw_frame(&mut window);
-            !root.read_with(cx, |root, _| {
+        !root.read_with(cx, |root, _| {
             root.tasks
-            .is_registered(super::super::task_service::TaskId::DocumentOpen)
-            })
+                .is_registered(super::super::task_service::TaskId::DocumentOpen)
+        })
     });
     root.read_with(cx, |root, cx| {
         assert!(
@@ -174,4 +174,3 @@ persist_single_document_snapshot(&paths, &project_root, document, location);
         );
     });
 }
-

@@ -18,11 +18,11 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        if !request.interactive || !self.opening_placeholders.is_empty() {
-            return Ok(());
-        }
         // 已有恢复占位（无会话的既有 Document）：真实安装路径原位替换，不另建占位。
-        if request.preferred_document_id.is_some() {
+        if !request.interactive
+            || !self.opening_placeholders.is_empty()
+            || request.preferred_document_id.is_some()
+        {
             return Ok(());
         }
         let project_id = request.project_id;

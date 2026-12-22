@@ -1,39 +1,3 @@
-
-use crate::app_shell::text_view::DocumentTextView;
-
-fn editor_for(
-    root: &Entity<AppRoot>,
-    cx: &TestAppContext,
-    project: &str,
-    document: slterm_document::DocumentId,
-) -> Entity<DocumentTextView> {
-    root.read_with(cx, |root, cx| {
-        root.projects[&project_id(project)]
-            .read(cx)
-            .panels
-            .values()
-            .find(|panel| {
-                matches!(
-                    panel.view_key,
-                    ViewKey::Editor { document_id, .. } if document_id == document
-                )
-            })
-            .and_then(|panel| panel.editor().cloned())
-            .unwrap()
-    })
-}
-
-fn type_local_draft(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    cx: &TestAppContext,
-    project: &str,
-    document: slterm_document::DocumentId,
-) {
-    let editor = editor_for(root, cx, project, document);
-    replace_editor_range(&editor, window, Some(0..0), "local ");
-}
-
 fn conflict_fixture(
     cx: &mut TestAppContext,
 ) -> (
@@ -51,7 +15,8 @@ fn conflict_fixture(
     let (root, mut window) = root_with_project(cx, PROJECT_A, &project);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = first_document(&root, cx);
-    type_local_draft(&root, &mut window, cx, PROJECT_A, document);
+    let editor = project_editor(&root, cx, PROJECT_A);
+    replace_editor_range(&editor, &mut window, Some(0..0), "local ");
     std::fs::write(file.as_path(), "outside").unwrap();
     (temp, file, root, window, document)
 }
@@ -86,7 +51,6 @@ fn explicit_save_conflict_opens_decision_and_overwrite_writes(cx: &mut TestAppCo
     });
 }
 
-
 /// 取消只收合决定面，磁盘与本地草稿都不变。
 #[gpui::test]
 fn save_conflict_cancel_keeps_draft_and_disk(cx: &mut TestAppContext) {
@@ -111,11 +75,6 @@ fn save_conflict_cancel_keeps_draft_and_disk(cx: &mut TestAppContext) {
     });
 }
 
-
-
-
-
-
 /// 决定面默认焦点在安全项（取消）：Enter 必须关闭且不写盘。
 #[gpui::test]
 fn save_conflict_default_focus_cancel_activates_with_enter(cx: &mut TestAppContext) {
@@ -139,6 +98,3 @@ fn save_conflict_default_focus_cancel_activates_with_enter(cx: &mut TestAppConte
         "取消不得写盘"
     );
 }
-
-
-

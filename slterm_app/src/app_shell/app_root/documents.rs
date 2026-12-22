@@ -86,16 +86,24 @@ pub(super) fn view_document_id(view: &slterm_workspace::ViewKey) -> Option<Docum
     }
 }
 
-enum DocumentEditPanel {
+/// 共享 Document 的运行面板实体；先收集再更新，避免读取 ProjectView 期间重入。
+pub(super) enum DocumentViewEntity {
     Editor(gpui::Entity<DocumentTextView>),
     Markdown(gpui::Entity<MarkdownView>),
+    Paged(gpui::Entity<PagedTextView>),
     Diff(gpui::Entity<super::diff::DiffView>),
 }
 
-/// 可见转换时需要刷新或取消的共享正文派生视图。
-enum DocumentDerivedEntity {
-    Markdown(gpui::Entity<MarkdownView>),
-    Diff(gpui::Entity<super::diff::DiffView>),
+impl DocumentViewEntity {
+    fn from_panel(panel: &PanelHost) -> Option<Self> {
+        Some(match &panel.content {
+            PanelContent::Editor(editor) => Self::Editor(editor.view.clone()),
+            PanelContent::Markdown(markdown) => Self::Markdown(markdown.view.clone()),
+            PanelContent::Paged(view) => Self::Paged(view.clone()),
+            PanelContent::Diff(view) => Self::Diff(view.clone()),
+            _ => return None,
+        })
+    }
 }
 
 /// 显式保存路径：普通条件保存或用户在冲突决定面确认的覆盖保存。
@@ -115,6 +123,128 @@ fn encoding_reopen_supported(error: &DocumentOpenError) -> bool {
 }
 
 impl AppRoot {
+    pub(super) fn document_closing(&self) -> bool {
+        self.close_in_progress || self.application_close.is_some() || self.close_completed
+    }
+
+    /// 收集引用同一 Document 的面板实体；调用方在遍历外统一分发更新。
+    pub(super) fn document_view_entities(
+        &self,
+        document_id: DocumentId,
+        cx: &App,
+    ) -> Vec<(ProjectId, PanelId, ViewKey, DocumentViewEntity)> {
+        let mut panels = Vec::new();
+        for (project_id, project) in &self.projects {
+            let project = project.read(cx);
+            for panel in project.panels.values() {
+                if view_document_id(&panel.view_key) != Some(document_id) {
+                    continue;
+                }
+                if let Some(entity) = DocumentViewEntity::from_panel(panel) {
+                    panels.push((*project_id, panel.id, panel.view_key.clone(), entity));
+                }
+            }
+        }
+        panels
+    }
+
+    /// 将可阻塞工作放后台执行，回前台在窗口存活时更新 AppRoot。
+    pub(super) fn spawn_window_document_task<T>(
+        &mut self,
+        task_id: TaskId,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+        work: impl FnOnce() -> T + Send + 'static,
+        finish: impl FnOnce(&mut Self, T, &mut Window, &mut Context<'_, Self>) + 'static,
+    ) -> Result<(), super::task_service::TaskError>
+    where
+        T: Send + 'static,
+    {
+        let executor = cx.background_executor().clone();
+        let window_handle = window.window_handle();
+        self.tasks.register_with_new(task_id, move || {
+            let background = executor.spawn(async move { work() });
+            cx.spawn(async move |this, cx| {
+                let output = background.await;
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |root, cx| finish(root, output, window, cx));
+                });
+            })
+        })
+    }
+
+    fn is_paged_document(&self, document_id: DocumentId) -> bool {
+        self.documents
+            .session(document_id)
+            .is_some_and(|session| session.paged().is_some())
+    }
+
+    pub(super) fn project_entity(
+        &self,
+        project_id: ProjectId,
+    ) -> Result<gpui::Entity<super::project_view::ProjectView>, ProjectRegistryError> {
+        self.projects
+            .get(&project_id)
+            .cloned()
+            .ok_or(ProjectRegistryError::ProjectNotFound)
+    }
+
+    pub(super) fn document_session(
+        &self,
+        document_id: DocumentId,
+    ) -> Result<slterm_document::DocumentSession, AppRootError> {
+        self.documents
+            .session(document_id)
+            .cloned()
+            .ok_or(AppRootError::MissingPanel)
+    }
+
+    fn text_document_session(
+        &self,
+        document_id: DocumentId,
+    ) -> Result<slterm_document::DocumentSession, AppRootError> {
+        self.documents
+            .session(document_id)
+            .cloned()
+            .filter(|session| session.text().is_some())
+            .ok_or(AppRootError::MissingPanel)
+    }
+
+    fn document_canonical_path(&self, document_id: DocumentId) -> Option<CanonicalPath> {
+        self.documents
+            .session(document_id)
+            .map(|session| session.location().canonical_path().clone())
+    }
+
+    fn document_edit_sink(
+        root: gpui::WeakEntity<Self>,
+        document_id: DocumentId,
+    ) -> crate::app_shell::text_view::DocumentEditSink {
+        Box::new(move |request, origin, app| {
+            let root = root
+                .upgrade()
+                .ok_or(EditTransactionError::DocumentNotFound(document_id))?;
+            root.update(app, |root, cx| {
+                root.apply_document_edit(document_id, origin, request, cx)
+            })
+        })
+    }
+
+    /// 关闭开始后丢弃在途打开回执：排空队列、对账 Registry 并回投 Closing。
+    fn finish_closing_document_open(
+        &mut self,
+        request: &mut DocumentOpenRequest,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.pending_document_opens.clear();
+        self.reconcile_document_registry(cx);
+        if let Some(completion) = request.take_completion() {
+            completion(Err(AppRootError::Closing), window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn document_read_grants(&self, document_id: DocumentId) -> Vec<PathGrant> {
         let mut grants = self.document_grants(document_id);
         if let Some(grant) = self.document_session_read_grants.get(&document_id) {
@@ -195,7 +325,7 @@ impl AppRoot {
     }
 
     fn start_next_document_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.close_in_progress || self.application_close.is_some() || self.close_completed {
+        if self.document_closing() {
             self.pending_document_opens.clear();
             return;
         }
@@ -211,46 +341,27 @@ impl AppRoot {
             return;
         }
         let service = self.document_open_service.clone();
-        let executor = cx.background_executor().clone();
-        let window_handle = window.window_handle();
-        self.tasks
-            .register_with_new(TaskId::DocumentOpen, move || {
-                let resolving = executor.spawn(async move {
-                    let result = service.resolve_with_grants(
-                        &request.project_root,
-                        &request.path,
-                        &request.read_grants,
-                    );
-                    (request, result)
-                });
-                cx.spawn(async move |this, cx| {
-                    let (request, result) = resolving.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_document_resolve(request, result, window, cx);
-                        });
-                    });
-                })
-            })
-            .expect("DocumentOpen 单任务登记必须唯一");
-    }
-
-    pub(super) fn finish_document_resolve(
-        &mut self,
-        request: DocumentOpenRequest,
-        result: Result<ResolvedDocument, DocumentOpenError>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let resolved = match result {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                self.finish_document_open(request, Err(error), window, cx);
-                return;
-            }
-        };
-        self.tasks.complete(TaskId::DocumentOpen);
-        self.start_resolved_document_open(request, resolved, window, cx);
+        self.spawn_window_document_task(
+            TaskId::DocumentOpen,
+            window,
+            cx,
+            move || {
+                let result = service.resolve_with_grants(
+                    &request.project_root,
+                    &request.path,
+                    &request.read_grants,
+                );
+                (request, result)
+            },
+            move |root, (request, result), window, cx| match result {
+                Ok(resolved) => {
+                    root.tasks.complete(TaskId::DocumentOpen);
+                    root.start_resolved_document_open(request, resolved, window, cx);
+                }
+                Err(error) => root.finish_document_open(request, Err(error), window, cx),
+            },
+        )
+        .expect("DocumentOpen 单任务登记必须唯一");
     }
 
     fn start_resolved_document_open(
@@ -276,11 +387,8 @@ impl AppRoot {
                 self.start_reopen_reauthorization(request, id, recorded, grant, window, cx);
                 return;
             }
-            let needs_paged_body = self
-                .documents
-                .session(id)
-                .is_some_and(|session| session.paged().is_some())
-                && !self.paged_documents.contains_key(&id);
+            let needs_paged_body =
+                self.is_paged_document(id) && !self.paged_documents.contains_key(&id);
             if !needs_paged_body {
                 self.finish_document_open(
                     request,
@@ -313,14 +421,9 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.close_in_progress || self.application_close.is_some() || self.close_completed {
+        if self.document_closing() {
             self.document_open_active = false;
-            self.pending_document_opens.clear();
-            self.reconcile_document_registry(cx);
-            if let Some(completion) = request.completion.take() {
-                completion(Err(AppRootError::Closing), window, cx);
-            }
-            cx.notify();
+            self.finish_closing_document_open(&mut request, window, cx);
             return;
         }
         // 交互式打开先建页签/面板占位，读取完成后原位替换；失败时清理。
@@ -336,25 +439,20 @@ impl AppRoot {
             return;
         }
         let service = self.document_open_service.clone();
-        let executor = cx.background_executor().clone();
-        let window_handle = window.window_handle();
         let requested_encoding = request.encoding;
-        self.tasks
-            .register_with_new(TaskId::DocumentOpen, move || {
-                let reading = executor.spawn(async move {
-                    let result = service.load(resolved, requested_encoding);
-                    (request, result)
-                });
-                cx.spawn(async move |this, cx| {
-                    let (request, result) = reading.await;
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_document_read(request, result, window, cx);
-                        });
-                    });
-                })
-            })
-            .expect("DocumentOpen 读取任务必须唯一");
+        self.spawn_window_document_task(
+            TaskId::DocumentOpen,
+            window,
+            cx,
+            move || {
+                let result = service.load(resolved, requested_encoding);
+                (request, result)
+            },
+            |root, (request, result), window, cx| {
+                root.finish_document_read(request, result, window, cx)
+            },
+        )
+        .expect("DocumentOpen 读取任务必须唯一");
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -404,7 +502,7 @@ impl AppRoot {
                 .remove(&id)
                 .map(|entry| (id, entry))
         });
-        if self.close_in_progress || self.application_close.is_some() || self.close_completed {
+        if self.document_closing() {
             if let Ok(opened) = &result
                 && opened.outcome == DocumentOpenOutcome::Opened
             {
@@ -413,12 +511,7 @@ impl AppRoot {
             if let Some((_, (project_id, panel_id, view))) = opening {
                 self.discard_opening_placeholder(project_id, panel_id, view, cx);
             }
-            self.pending_document_opens.clear();
-            self.reconcile_document_registry(cx);
-            if let Some(completion) = request.completion.take() {
-                completion(Err(AppRootError::Closing), window, cx);
-            }
-            cx.notify();
+            self.finish_closing_document_open(&mut request, window, cx);
             return;
         }
         // 用户在读取期间关闭了占位页签：放弃本次打开，不让面板弹回。
@@ -574,7 +667,8 @@ impl AppRoot {
         }
         let (candidate, view) =
             candidate.with_opened_document(project_id, target_group, opened.id, location)?;
-        if let Ok(panel_id) = self.panel_for_view(project_id, &view, cx) {
+        let panel_id = if let Ok(panel_id) = self.panel_for_view(project_id, &view, cx) {
+            let mut focused_replacement = false;
             let is_recovery_placeholder = self.projects.get(&project_id).is_some_and(|project| {
                 project
                     .read(cx)
@@ -582,7 +676,6 @@ impl AppRoot {
                     .get(&panel_id)
                     .is_some_and(|panel| matches!(panel.content, PanelContent::Recovery(_)))
             });
-            let mut focused_replacement = false;
             if is_recovery_placeholder {
                 // 重新打开同一文件时把恢复占位替换为真实视图，占位不是死端。
                 let paged = match opened.body {
@@ -629,69 +722,55 @@ impl AppRoot {
                     .ok_or(AppRootError::MissingPanel)?;
                 self.focus_panel_for_open(project_id, token, activate_project, window, cx)?;
             }
-            self.projects
-                .get(&project_id)
-                .cloned()
-                .ok_or(ProjectRegistryError::ProjectNotFound)?
-                .update(cx, |project, _| project.focused_panel = Some(panel_id));
-            self.commit_project_snapshot(candidate, cx);
-            if activate_project {
-                self.restore_project_panels(project_id, window, cx);
-            }
-            self.sync_project_visibility(cx);
-            return Ok(());
-        }
-
-        let target = DocumentPanelTarget {
-            project_id,
-            view,
-            focus: true,
-            activate_project,
-        };
-        let panel_id = if self
-            .documents
-            .session(opened.id)
-            .is_some_and(|session| session.paged().is_some())
-        {
-            let (reader, pending) = match opened.body {
-                Some(OpenedDocumentBody::Paged(document)) => {
-                    let reader = document.page_reader();
-                    (reader, Some(document))
+            panel_id
+        } else {
+            let target = DocumentPanelTarget {
+                project_id,
+                view,
+                focus: true,
+                activate_project,
+            };
+            if self.is_paged_document(opened.id) {
+                let (reader, pending) = match opened.body {
+                    Some(OpenedDocumentBody::Paged(document)) => {
+                        let reader = document.page_reader();
+                        (reader, Some(document))
+                    }
+                    None => (
+                        self.paged_documents
+                            .get(&opened.id)
+                            .ok_or(AppRootError::MissingPanel)?
+                            .page_reader(),
+                        None,
+                    ),
+                    Some(OpenedDocumentBody::Editable(_)) => {
+                        return Err(document_open_io(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "分页 Document 收到可编辑正文",
+                        )));
+                    }
+                };
+                let built = self.build_paged_content(&target, opened.id, reader, window, cx);
+                let panel = self.install_built_panel(target, built, window, cx)?;
+                if let Some(document) = pending {
+                    self.paged_documents.insert(opened.id, document);
                 }
-                None => (
-                    self.paged_documents
-                        .get(&opened.id)
-                        .ok_or(AppRootError::MissingPanel)?
-                        .page_reader(),
-                    None,
-                ),
-                Some(OpenedDocumentBody::Editable(_)) => {
+                panel
+            } else if matches!(&target.view, ViewKey::Markdown { .. }) {
+                let built = self.build_markdown_content(&target, opened.id, window, cx);
+                self.install_built_panel(target, built, window, cx)?
+            } else {
+                if matches!(opened.body, Some(OpenedDocumentBody::Paged(_))) {
                     return Err(document_open_io(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "分页 Document 收到可编辑正文",
+                        "可编辑 Document 收到分页正文",
                     )));
                 }
-            };
-            let panel = self.install_paged_panel(target, opened.id, reader, window, cx)?;
-            if let Some(document) = pending {
-                self.paged_documents.insert(opened.id, document);
+                let built = self.build_source_content(&target, opened.id, window, cx);
+                self.install_built_panel(target, built, window, cx)?
             }
-            panel
-        } else if matches!(&target.view, ViewKey::Markdown { .. }) {
-            self.install_markdown_panel(target, opened.id, window, cx)?
-        } else {
-            if matches!(opened.body, Some(OpenedDocumentBody::Paged(_))) {
-                return Err(document_open_io(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "可编辑 Document 收到分页正文",
-                )));
-            }
-            self.install_source_panel(target, opened.id, window, cx)?
         };
-        self.projects
-            .get(&project_id)
-            .cloned()
-            .ok_or(ProjectRegistryError::ProjectNotFound)?
+        self.project_entity(project_id)?
             .update(cx, |project, _| project.focused_panel = Some(panel_id));
         self.commit_project_snapshot(candidate, cx);
         if activate_project {
@@ -714,11 +793,7 @@ impl AppRoot {
         if let Some(syntax) = self.document_syntax.get(&key) {
             return Ok(Some(syntax.clone()));
         }
-        let session = self
-            .documents
-            .session(document_id)
-            .cloned()
-            .ok_or(AppRootError::MissingPanel)?;
+        let session = self.document_session(document_id)?;
         let syntax = DocumentSyntax::new(&session, language)
             .map(|syntax| Rc::new(std::cell::RefCell::new(syntax)));
         if let Some(syntax) = &syntax {
@@ -734,12 +809,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(PanelContent, FocusHandle), AppRootError> {
-        let session = self
-            .documents
-            .session(document_id)
-            .cloned()
-            .filter(|session| session.text().is_some())
-            .ok_or(AppRootError::MissingPanel)?;
+        let session = self.text_document_session(document_id)?;
         let automatic_language = slterm_document::LanguageRegistry::new()
             .for_path(session.location().canonical_path().as_path())
             .unwrap_or(slterm_document::LanguageId::PlainText);
@@ -758,14 +828,7 @@ impl AppRoot {
             let editor = cx.new(|cx| {
                 DocumentTextView::new(
                     &session,
-                    Box::new(move |request, origin, app| {
-                        let root = edit_root
-                            .upgrade()
-                            .ok_or(EditTransactionError::DocumentNotFound(document_id))?;
-                        root.update(app, |root, cx| {
-                            root.apply_document_edit(document_id, origin, request, cx)
-                        })
-                    }),
+                    Self::document_edit_sink(edit_root, document_id),
                     automatic_language,
                     syntax,
                     view_key,
@@ -837,17 +900,6 @@ impl AppRoot {
         Ok(build(window, cx))
     }
 
-    fn install_source_panel(
-        &mut self,
-        target: DocumentPanelTarget,
-        document_id: DocumentId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<PanelId, AppRootError> {
-        let built = self.build_source_content(&target, document_id, window, cx)?;
-        self.install_panel(target, window, cx, move |_, _| built)
-    }
-
     /// Diff 复合视图：工作区侧复用来源 Editor 与专属 ViewState 租约，固定 HEAD 由后台刷新。
     pub(super) fn build_diff_content(
         &mut self,
@@ -857,37 +909,18 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(PanelContent, FocusHandle), AppRootError> {
-        let session = self
-            .documents
-            .session(document_id)
-            .cloned()
-            .ok_or(AppRootError::MissingPanel)?;
-        let view_key = target.view.clone();
         let cache = self.page_cache.clone();
-        let right = if session.paged().is_some() {
+        let right = if self.is_paged_document(document_id) {
             // 超限工作区按真实分页只读展示；差异不可用时仍保留正文。
-            let paged = self
+            let reader = self
                 .paged_documents
                 .get(&document_id)
-                .cloned()
-                .ok_or(AppRootError::MissingPanel)?;
-            let reader = paged.page_reader();
-            let request = self
-                .documents
-                .text_request(document_id, 9)
-                .map_err(|_| AppRootError::MissingPanel)?;
-            let view_states = self.side_view_persistence.editor_view_states();
-            let view = cx.new(|cx| {
-                PagedTextView::new(
-                    &session,
-                    cache.clone(),
-                    reader,
-                    request,
-                    view_key.clone(),
-                    view_states.clone(),
-                    cx,
-                )
-            });
+                .ok_or(AppRootError::MissingPanel)?
+                .page_reader();
+            let (content, _) = self.build_paged_content(target, document_id, reader, window, cx)?;
+            let PanelContent::Paged(view) = content else {
+                return Err(AppRootError::MissingPanel);
+            };
             super::diff::DiffRightContent::Paged { view }
         } else {
             let (right, _) = self.build_source_content(target, document_id, window, cx)?;
@@ -909,12 +942,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(PanelContent, FocusHandle), AppRootError> {
-        let session = self
-            .documents
-            .session(document_id)
-            .cloned()
-            .filter(|session| session.text().is_some())
-            .ok_or(AppRootError::MissingPanel)?;
+        let session = self.text_document_session(document_id)?;
         let syntax = self.document_syntax(document_id, slterm_document::LanguageId::Markdown)?;
         let view_key = target.view.clone();
         let view_states = self.side_view_persistence.editor_view_states();
@@ -931,14 +959,7 @@ impl AppRoot {
         let editor = cx.new(|cx| {
             MarkdownView::new(
                 &session,
-                Box::new(move |request, origin, app| {
-                    let root = root
-                        .upgrade()
-                        .ok_or(EditTransactionError::DocumentNotFound(document_id))?;
-                    root.update(app, |root, cx| {
-                        root.apply_document_edit(document_id, origin, request, cx)
-                    })
-                }),
+                Self::document_edit_sink(root.clone(), document_id),
                 syntax,
                 render_services,
                 resource_grants,
@@ -983,30 +1004,15 @@ impl AppRoot {
         ))
     }
 
-    fn install_markdown_panel(
-        &mut self,
-        target: DocumentPanelTarget,
-        document_id: DocumentId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<PanelId, AppRootError> {
-        let built = self.build_markdown_content(&target, document_id, window, cx)?;
-        self.install_panel(target, window, cx, move |_, _| built)
-    }
-
     pub(super) fn build_paged_content(
         &mut self,
         target: &DocumentPanelTarget,
         document_id: slterm_document::DocumentId,
         reader: crate::app_shell::paged_document::BoundPageReader,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(PanelContent, FocusHandle), AppRootError> {
-        let session = self
-            .documents
-            .session(document_id)
-            .cloned()
-            .ok_or(AppRootError::MissingPanel)?;
+        let session = self.document_session(document_id)?;
         let request = self
             .documents
             .text_request(document_id, 9)
@@ -1014,25 +1020,21 @@ impl AppRoot {
         let cache = self.page_cache.clone();
         let view_key = target.view.clone();
         let view_states = self.side_view_persistence.editor_view_states();
-        let build = move |_: &mut Window, cx: &mut Context<'_, Self>| {
-            let paged = cx.new(|cx| {
-                PagedTextView::new(&session, cache, reader, request, view_key, view_states, cx)
-            });
-            let focus_handle = paged.read(cx).focus_handle(cx);
-            (PanelContent::Paged(paged), focus_handle)
-        };
-        Ok(build(window, cx))
+        let paged = cx.new(|cx| {
+            PagedTextView::new(&session, cache, reader, request, view_key, view_states, cx)
+        });
+        let focus_handle = paged.read(cx).focus_handle(cx);
+        Ok((PanelContent::Paged(paged), focus_handle))
     }
 
-    fn install_paged_panel(
+    fn install_built_panel(
         &mut self,
         target: DocumentPanelTarget,
-        document_id: slterm_document::DocumentId,
-        reader: crate::app_shell::paged_document::BoundPageReader,
+        built: Result<(PanelContent, FocusHandle), AppRootError>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<PanelId, AppRootError> {
-        let built = self.build_paged_content(&target, document_id, reader, window, cx)?;
+        let built = built?;
         self.install_panel(target, window, cx, move |_, _| built)
     }
 
@@ -1054,11 +1056,7 @@ impl AppRoot {
         };
         if matches!(target.view, ViewKey::Diff { .. }) {
             self.build_diff_content(&target, document_id, None, window, cx)
-        } else if self
-            .documents
-            .session(document_id)
-            .is_some_and(|session| session.paged().is_some())
-        {
+        } else if self.is_paged_document(document_id) {
             let reader = paged.ok_or(AppRootError::MissingPanel)?.page_reader();
             self.build_paged_content(&target, document_id, reader, window, cx)
         } else if matches!(target.view, ViewKey::Markdown { .. }) {
@@ -1136,11 +1134,7 @@ impl AppRoot {
             focus,
             activate_project,
         } = target;
-        let project = self
-            .projects
-            .get(&project_id)
-            .cloned()
-            .ok_or(ProjectRegistryError::ProjectNotFound)?;
+        let project = self.project_entity(project_id)?;
         let panel_id = self.panel_ids.allocate()?;
         let parent = self.project_focus_token(project_id, cx)?;
         let (content, focus_handle) = build(window, cx);
@@ -1236,44 +1230,25 @@ impl AppRoot {
             }
             let visible_derived = self.visible_document_derived_views.clone();
             let views = self
-                .projects
-                .values()
-                .flat_map(|project| {
-                    project
-                        .read(cx)
-                        .panels
-                        .values()
-                        .filter_map(|panel| {
-                            let matches_document = matches!(&panel.view_key, ViewKey::Editor { document_id: actual, .. } | ViewKey::Markdown { document_id: actual, .. } | ViewKey::Diff { document_id: actual, .. } if *actual == document_id);
-                            if !matches_document {
-                                return None;
-                            }
-                            match &panel.content {
-                                PanelContent::Editor(editor)
-                                    if editor.view.entity_id() != origin =>
-                                {
-                                    Some(DocumentEditPanel::Editor(editor.view.clone()))
-                                }
-                                // 隐藏的 Markdown／Diff 不消费共享编辑；可见转换时统一刷新。
-                                PanelContent::Markdown(markdown)
-                                    if visible_derived.contains(&panel.view_key) =>
-                                {
-                                    Some(DocumentEditPanel::Markdown(markdown.view.clone()))
-                                }
-                                PanelContent::Diff(diff)
-                                    if visible_derived.contains(&panel.view_key) =>
-                                {
-                                    Some(DocumentEditPanel::Diff(diff.clone()))
-                                }
-                                _ => None,
-                            }
-                        })
-                        .collect::<Vec<_>>()
+                .document_view_entities(document_id, cx)
+                .into_iter()
+                .filter_map(|(_, _, view_key, entity)| match entity {
+                    DocumentViewEntity::Editor(view) if view.entity_id() != origin => {
+                        Some(DocumentViewEntity::Editor(view))
+                    }
+                    // 隐藏的 Markdown／Diff 不消费共享编辑；可见转换时统一刷新。
+                    DocumentViewEntity::Markdown(view) if visible_derived.contains(&view_key) => {
+                        Some(DocumentViewEntity::Markdown(view))
+                    }
+                    DocumentViewEntity::Diff(view) if visible_derived.contains(&view_key) => {
+                        Some(DocumentViewEntity::Diff(view))
+                    }
+                    _ => None,
                 })
                 .collect::<Vec<_>>();
             for view in views {
                 match view {
-                    DocumentEditPanel::Editor(view) => {
+                    DocumentViewEntity::Editor(view) => {
                         view.update(cx, |view, cx| match &request {
                             DocumentEditRequest::Edit(transaction, _) => {
                                 view.apply_edit_snapshot(&session, transaction, cx);
@@ -1281,7 +1256,7 @@ impl AppRoot {
                             DocumentEditRequest::Travel { .. } => view.apply_snapshot(&session, cx),
                         });
                     }
-                    DocumentEditPanel::Markdown(view) => {
+                    DocumentViewEntity::Markdown(view) => {
                         view.update(cx, |view, cx| match &request {
                             DocumentEditRequest::Edit(transaction, _) => {
                                 view.apply_edit_snapshot(&session, transaction, origin, cx);
@@ -1289,7 +1264,7 @@ impl AppRoot {
                             DocumentEditRequest::Travel { .. } => view.apply_snapshot(&session, cx),
                         });
                     }
-                    DocumentEditPanel::Diff(view) => {
+                    DocumentViewEntity::Diff(view) => {
                         view.update(cx, |view, cx| match &request {
                             DocumentEditRequest::Edit(transaction, _) => {
                                 view.apply_shared_edit(&session, transaction, origin, cx);
@@ -1299,20 +1274,14 @@ impl AppRoot {
                             }
                         });
                     }
+                    DocumentViewEntity::Paged(_) => {}
                 }
             }
-        }
-        if outcome == EditApplyOutcome::Applied {
             // 脏正文进入崩溃快照队列；撤销回干净基线会排入删除。
             self.sync_document_snapshot(&session);
         }
         self.refresh_editor_git_for_document(document_id, false, cx);
         Ok(response)
-    }
-
-    /// 当前可见的 Markdown／Diff 派生视图：活跃项目内每个组的 active 视图。
-    fn visible_document_derived_view_keys(&self) -> Vec<ViewKey> {
-        Self::visible_document_derived_view_keys_in(&self.snapshot)
     }
 
     /// 快照内的可见派生视图键；构造期与运行期共用同一判定。
@@ -1343,22 +1312,20 @@ impl AppRoot {
         keys
     }
 
-    fn document_derived_entity(&self, key: &ViewKey, cx: &App) -> Option<DocumentDerivedEntity> {
+    fn document_derived_entity(&self, key: &ViewKey, cx: &App) -> Option<DocumentViewEntity> {
         for project in self.projects.values() {
             let project = project.read(cx);
             for panel in project.panels.values() {
                 if &panel.view_key != key {
                     continue;
                 }
-                match &panel.content {
+                return match &panel.content {
                     PanelContent::Markdown(markdown) => {
-                        return Some(DocumentDerivedEntity::Markdown(markdown.view.clone()));
+                        Some(DocumentViewEntity::Markdown(markdown.view.clone()))
                     }
-                    PanelContent::Diff(diff) => {
-                        return Some(DocumentDerivedEntity::Diff(diff.clone()));
-                    }
-                    _ => return None,
-                }
+                    PanelContent::Diff(diff) => Some(DocumentViewEntity::Diff(diff.clone())),
+                    _ => None,
+                };
             }
         }
         None
@@ -1366,7 +1333,7 @@ impl AppRoot {
 
     /// 可见性转换：隐藏时取消在途重算，重新可见只投递一次最新正文。
     pub(super) fn reconcile_document_derived_views(&mut self, cx: &mut App) {
-        let desired = self.visible_document_derived_view_keys();
+        let desired = Self::visible_document_derived_view_keys_in(&self.snapshot);
         let shown = desired
             .iter()
             .filter(|key| !self.visible_document_derived_views.contains(key))
@@ -1382,12 +1349,13 @@ impl AppRoot {
         for key in hidden {
             if let Some(entity) = self.document_derived_entity(&key, cx) {
                 match entity {
-                    DocumentDerivedEntity::Markdown(view) => {
+                    DocumentViewEntity::Markdown(view) => {
                         view.update(cx, |view, _| view.cancel_pending());
                     }
-                    DocumentDerivedEntity::Diff(view) => {
+                    DocumentViewEntity::Diff(view) => {
                         view.update(cx, |view, _| view.cancel_pending());
                     }
+                    _ => {}
                 }
             }
         }
@@ -1400,12 +1368,13 @@ impl AppRoot {
             };
             if let Some(entity) = self.document_derived_entity(&key, cx) {
                 match entity {
-                    DocumentDerivedEntity::Markdown(view) => {
+                    DocumentViewEntity::Markdown(view) => {
                         view.update(cx, |view, cx| view.apply_snapshot(&session, cx));
                     }
-                    DocumentDerivedEntity::Diff(view) => {
+                    DocumentViewEntity::Diff(view) => {
                         view.update(cx, |view, cx| view.refresh_shared(&session, cx));
                     }
+                    _ => {}
                 }
             }
         }
@@ -1416,11 +1385,7 @@ impl AppRoot {
         if self.ensure_not_closing().is_err() {
             return;
         }
-        let Some(path) = self
-            .documents
-            .session(document_id)
-            .map(|session| session.location().canonical_path().clone())
-        else {
+        let Some(path) = self.document_canonical_path(document_id) else {
             return;
         };
         let task_id = TaskId::DocumentSystemOpen(document_id);
@@ -1480,11 +1445,7 @@ impl AppRoot {
         document_id: DocumentId,
         result: crate::audit::AuditResult,
     ) {
-        let Some(location) = self
-            .documents
-            .session(document_id)
-            .map(|session| session.location().canonical_path().clone())
-        else {
+        let Some(location) = self.document_canonical_path(document_id) else {
             return;
         };
         self.audit_agent_root_document_save_at(&location, result);
@@ -1511,6 +1472,34 @@ impl AppRoot {
             Some(window_handle),
             cx,
         );
+    }
+
+    /// 保存失败：释放保存闸门并按尝试 revision 抑制自动重试。
+    fn fail_document_save(
+        &mut self,
+        document_id: DocumentId,
+        save_generation: u64,
+        attempted_revision: u64,
+    ) {
+        if let Err(error) = self.documents.fail_save(document_id, save_generation) {
+            log::warn!("Document 保存失败闸门未释放: {error}");
+        }
+        self.document_autosave
+            .save_failed(&self.documents, document_id, attempted_revision);
+    }
+
+    fn settle_document_save_success(
+        &mut self,
+        document_id: DocumentId,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.audit_agent_root_document_save(document_id, crate::audit::AuditResult::Ok);
+        // 保存清脏后冗余快照排入删除；失败路径保留现场。
+        self.reconcile_saved_document(document_id);
+        if !self.pending_document_saves.contains(&document_id) {
+            // 仍有排队保存时不提前回执，由后续保存尝试落定。
+            self.continue_commit_write_after_save(document_id, true, cx);
+        }
     }
 
     pub(super) fn save_document_with_mode(
@@ -1589,25 +1578,15 @@ impl AppRoot {
                                     crate::audit::AuditResult::Error,
                                 );
                                 log::warn!("Document 保存回执未采纳: {error}");
-                                let _ = root.documents.fail_save(document_id, save_generation);
-                                root.document_autosave.save_failed(
-                                    &root.documents,
+                                root.fail_document_save(
                                     document_id,
+                                    save_generation,
                                     attempted_revision,
                                 );
                                 super::events::notify_document_save_state(error, cx);
                                 root.continue_commit_write_after_save(document_id, false, cx);
                             } else {
-                                root.audit_agent_root_document_save(
-                                    document_id,
-                                    crate::audit::AuditResult::Ok,
-                                );
-                                // 保存清脏后冗余快照排入删除；失败路径保留现场。
-                                root.reconcile_saved_document(document_id);
-                                if !root.pending_document_saves.contains(&document_id) {
-                                    // 仍有排队保存时不提前回执，由后续保存尝试落定。
-                                    root.continue_commit_write_after_save(document_id, true, cx);
-                                }
+                                root.settle_document_save_success(document_id, cx);
                             }
                         }
                         Err(error) => {
@@ -1615,14 +1594,9 @@ impl AppRoot {
                                 document_id,
                                 crate::audit::AuditResult::Error,
                             );
-                            if let Err(error) =
-                                root.documents.fail_save(document_id, save_generation)
-                            {
-                                log::warn!("Document 保存失败闸门未释放: {error}");
-                            }
-                            root.document_autosave.save_failed(
-                                &root.documents,
+                            root.fail_document_save(
                                 document_id,
+                                save_generation,
                                 attempted_revision,
                             );
                             log::warn!("Document 保存失败: {error}");
@@ -1651,9 +1625,7 @@ impl AppRoot {
                 }
             })
         }) {
-            let _ = self.documents.fail_save(document_id, save_generation);
-            self.document_autosave
-                .save_failed(&self.documents, document_id, attempted_revision);
+            self.fail_document_save(document_id, save_generation, attempted_revision);
             log::warn!("Document 保存任务未登记: {error:?}");
             // 任务未登记时没有后续回执，直接取消等待中的 Git 写。
             self.abort_commit_write_after_save(document_id);
@@ -1720,37 +1692,19 @@ impl AppRoot {
         let Some(session) = self.documents.session(document_id).cloned() else {
             return;
         };
-        let mut editors = Vec::new();
-        let mut markdowns = Vec::new();
-        let mut diffs = Vec::new();
-        for project in self.projects.values() {
-            for panel in project.read(cx).panels.values() {
-                let matches_document = matches!(
-                    &panel.view_key,
-                    ViewKey::Editor { document_id: actual, .. }
-                        | ViewKey::Markdown { document_id: actual, .. }
-                        | ViewKey::Diff { document_id: actual, .. }
-                        if *actual == document_id
-                );
-                if !matches_document {
-                    continue;
+        for (_, _, _, entity) in self.document_view_entities(document_id, cx) {
+            match entity {
+                DocumentViewEntity::Editor(view) => {
+                    view.update(cx, |view, cx| view.apply_document_metadata(&session, cx));
                 }
-                match &panel.content {
-                    PanelContent::Editor(editor) => editors.push(editor.view.clone()),
-                    PanelContent::Markdown(markdown) => markdowns.push(markdown.view.clone()),
-                    PanelContent::Diff(diff) => diffs.push(diff.clone()),
-                    _ => {}
+                DocumentViewEntity::Markdown(view) => {
+                    view.update(cx, |view, cx| view.apply_document_metadata(&session, cx));
                 }
+                DocumentViewEntity::Diff(view) => {
+                    view.update(cx, |view, cx| view.apply_document_metadata(&session, cx));
+                }
+                DocumentViewEntity::Paged(_) => {}
             }
-        }
-        for editor in editors {
-            editor.update(cx, |view, cx| view.apply_document_metadata(&session, cx));
-        }
-        for markdown in markdowns {
-            markdown.update(cx, |view, cx| view.apply_document_metadata(&session, cx));
-        }
-        for diff in diffs {
-            diff.update(cx, |view, cx| view.apply_document_metadata(&session, cx));
         }
         cx.notify();
     }
@@ -1771,9 +1725,11 @@ impl AppRoot {
             activate_project: false,
         };
         if matches!(&target.view, ViewKey::Markdown { .. }) {
-            self.install_markdown_panel(target, document_id, window, cx)
+            let built = self.build_markdown_content(&target, document_id, window, cx);
+            self.install_built_panel(target, built, window, cx)
         } else {
-            self.install_source_panel(target, document_id, window, cx)
+            let built = self.build_source_content(&target, document_id, window, cx);
+            self.install_built_panel(target, built, window, cx)
         }
     }
 
@@ -1831,11 +1787,8 @@ impl AppRoot {
         for project in self.projects.values() {
             project.update(cx, |project, cx| {
                 for panel in project.panels.values() {
-                    let document_id = match &panel.view_key {
-                        ViewKey::Editor { document_id, .. }
-                        | ViewKey::Markdown { document_id, .. }
-                        | ViewKey::Diff { document_id, .. } => *document_id,
-                        _ => continue,
+                    let Some(document_id) = view_document_id(&panel.view_key) else {
+                        continue;
                     };
                     if !referenced.contains(&document_id)
                         && let PanelContent::Paged(view) = &panel.content

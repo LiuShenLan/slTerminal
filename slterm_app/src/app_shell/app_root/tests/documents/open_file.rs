@@ -7,28 +7,10 @@ fn path_file_identity_deduplicates_document(cx: &mut TestAppContext) {
     let alias = project_root.join("alias.txt");
     std::fs::write(&file, "shared\n").unwrap();
     std::fs::hard_link(&file, &alias).unwrap();
-    let (root, mut window, _state) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        &project_root,
-    );
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
 
-    super::documents::open_document(
-        &root,
-        &mut window,
-        PROJECT_A,
-        GROUP_A,
-        CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap(),
-    );
-    super::documents::open_document(
-        &root,
-        &mut window,
-        PROJECT_A,
-        GROUP_A,
-        CanonicalPath::new(dunce::canonicalize(&alias).unwrap()).unwrap(),
-    );
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, canonical(&file));
+    open_document(&root, &mut window, PROJECT_A, GROUP_A, canonical(&alias));
 
     root.read_with(cx, |root, cx| {
         assert_eq!(root.documents.len(), 1, "文件身份必须唯一");
@@ -47,16 +29,10 @@ fn disabling_managed_integration_hot_clears_document_read_only(cx: &mut TestAppC
     let project_root = temp_project_dir(&temp, "project");
     let file = project_root.join("settings.json");
     std::fs::write(&file, "{}").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _state) = open_root(cx);
+    let file = canonical(&file);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     // 构造期会按设置重建受保护集合；注入必须在其后、打开之前。
     crate::ai_hook::set_managed_cli_configs_for_test(&[file.as_path().to_path_buf()]);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        &project_root,
-    );
     new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
     open_document(&root, &mut window, PROJECT_A, GROUP_A, file.clone());
     let document = root.read_with(cx, |root, _| {
@@ -84,7 +60,6 @@ fn disabling_managed_integration_hot_clears_document_read_only(cx: &mut TestAppC
     crate::ai_hook::set_managed_cli_configs_for_test(&[]);
 }
 
-
 /// 读取失败必须移除加载占位，不留下永远「打开中」的页签。
 #[gpui::test]
 fn document_open_failure_removes_loading_placeholder(cx: &mut TestAppContext) {
@@ -92,14 +67,8 @@ fn document_open_failure_removes_loading_placeholder(cx: &mut TestAppContext) {
     let project_root = temp_project_dir(&temp, "placeholder-failure");
     let file = project_root.join("gone.txt");
     std::fs::write(&file, "hello\n").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
-    let (root, mut window, _) = open_root(cx);
-    add_project(
-        &root,
-        &mut window,
-        PROJECT_A,
-        &project_root,
-    );
+    let file = canonical(&file);
+    let (root, mut window) = root_with_project(cx, PROJECT_A, &project_root);
     activate_project(&root, &mut window, PROJECT_A);
 
     let gate = DocumentReadGate::install(&root, cx, file.as_path());

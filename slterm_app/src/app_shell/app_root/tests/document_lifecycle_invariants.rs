@@ -22,7 +22,7 @@ fn editor_fixture(cx: &mut TestAppContext, with_writer: bool) -> EditorFixture {
     let project = temp_project_dir(&temp, "project");
     let file = project.join("note.txt");
     std::fs::write(&file, "old\n").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let file = canonical(&file);
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let (root, mut window, runtime) = if with_writer {
         let (root, window, _, runtime) = load_persistent_root(cx, &paths);
@@ -85,6 +85,21 @@ impl EditorFixture {
                 .unwrap();
         });
     }
+
+    fn close_with(&mut self, decision: CloseDecision) {
+        let view = self.view();
+        let document = self.document;
+        entity_update(&mut self.window, &self.root, |root, window, cx| {
+            root.close_view_from_request(
+                view,
+                BTreeMap::from([(document, decision)]),
+                false,
+                window,
+                cx,
+            )
+            .unwrap();
+        });
+    }
 }
 
 fn set_autosave(cx: &mut TestAppContext, enabled: bool) {
@@ -103,6 +118,29 @@ fn snapshot_path(paths: &AppPaths, document: slterm_document::DocumentId) -> std
         .join(format!("{document}.snap"))
 }
 
+fn attach_snapshot_writer(
+    cx: &mut TestAppContext,
+    fixture: &EditorFixture,
+    run_id: &str,
+) -> (
+    DocumentSnapshotWriter,
+    crate::persistence::document_snapshot::writer::DocumentSnapshotClient,
+    std::path::PathBuf,
+) {
+    let paths = AppPaths::new(
+        fixture._temp.path().join("config"),
+        fixture._temp.path().join("local"),
+    )
+    .unwrap();
+    let writer = DocumentSnapshotWriter::start(&paths).unwrap();
+    let client = writer.client();
+    fixture.root.update(cx, |root, _| {
+        root.install_snapshot_client(Some(client.clone()), run_id.to_owned());
+    });
+    let snapshot = snapshot_path(&paths, fixture.document);
+    (writer, client, snapshot)
+}
+
 /// DL-13：冲突重载把正文变干净后必须排队删除崩溃快照，不得复活旧草稿。
 #[gpui::test]
 fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
@@ -110,7 +148,7 @@ fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
     let project = temp_project_dir(&temp, "project");
     let file = project.join("draft.txt");
     std::fs::write(&file, "old").unwrap();
-    let file = CanonicalPath::new(dunce::canonicalize(&file).unwrap()).unwrap();
+    let file = canonical(&file);
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut writer = DocumentSnapshotWriter::start(&paths).unwrap();
     let client = writer.client();
@@ -127,12 +165,7 @@ fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
     });
     replace_editor_range(&editor, &mut window, Some(0..0), "draft ");
     window.run_until_parked();
-    let report = client
-        .flush()
-        .unwrap()
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap();
-    assert!(report.failures().is_empty(), "{report:?}");
+    flush_snapshot_client(&client);
     let snapshot = snapshot_path(&paths, document);
     assert!(snapshot.exists(), "脏草稿必须写出崩溃快照");
 
@@ -153,12 +186,7 @@ fn conflict_reload_deletes_crashed_draft_snapshot(cx: &mut TestAppContext) {
         assert!(!session.is_dirty());
         assert!(root.save_conflict.is_none());
     });
-    let report = client
-        .flush()
-        .unwrap()
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap();
-    assert!(report.failures().is_empty(), "{report:?}");
+    flush_snapshot_client(&client);
     assert!(
         !snapshot.exists(),
         "强制重载磁盘后旧草稿快照必须删除，重启不得复活已放弃草稿"
@@ -274,33 +302,14 @@ fn dirty_document_save_close_writes_disk_and_deletes_snapshot_after_commit(
     cx: &mut TestAppContext,
 ) {
     let mut fixture = editor_fixture(cx, true);
-    let paths = AppPaths::new(
-        fixture._temp.path().join("config"),
-        fixture._temp.path().join("local"),
-    )
-    .unwrap();
-    let mut snapshot_writer = DocumentSnapshotWriter::start(&paths).unwrap();
-    let snapshot_client = snapshot_writer.client();
-    fixture.root.update(cx, |root, _| {
-        root.install_snapshot_client(Some(snapshot_client.clone()), "run-save-close".to_owned());
-    });
+    let (mut snapshot_writer, snapshot_client, snapshot) =
+        attach_snapshot_writer(cx, &fixture, "run-save-close");
     fixture.edit("saved ");
     fixture.window.run_until_parked();
     flush_snapshot_client(&snapshot_client);
-    let snapshot = snapshot_path(&paths, fixture.document);
     assert!(snapshot.exists(), "脏正文必须先写出快照");
 
-    let view = fixture.view();
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.close_view_from_request(
-            view,
-            BTreeMap::from([(fixture.document, CloseDecision::Save)]),
-            false,
-            window,
-            cx,
-        )
-        .unwrap();
-    });
+    fixture.close_with(CloseDecision::Save);
     let root = fixture.root.clone();
     wait_for(&mut fixture.window, cx, |window, cx| {
         window.run_until_parked();
@@ -336,37 +345,15 @@ fn dirty_document_save_close_writes_disk_and_deletes_snapshot_after_commit(
 #[gpui::test]
 fn dirty_document_discard_retains_snapshot_until_retry_commits(cx: &mut TestAppContext) {
     let mut fixture = editor_fixture(cx, true);
-    let paths = AppPaths::new(
-        fixture._temp.path().join("config"),
-        fixture._temp.path().join("local"),
-    )
-    .unwrap();
-    let mut snapshot_writer = DocumentSnapshotWriter::start(&paths).unwrap();
-    let snapshot_client = snapshot_writer.client();
-    fixture.root.update(cx, |root, _| {
-        root.install_snapshot_client(
-            Some(snapshot_client.clone()),
-            "run-discard-close".to_owned(),
-        );
-    });
+    let (mut snapshot_writer, snapshot_client, snapshot) =
+        attach_snapshot_writer(cx, &fixture, "run-discard-close");
     fixture.edit("draft ");
     fixture.window.run_until_parked();
     flush_snapshot_client(&snapshot_client);
-    let snapshot = snapshot_path(&paths, fixture.document);
     assert!(snapshot.exists());
     crate::persistence::workspace::test_faults::fail_next_close_commit();
 
-    let view = fixture.view();
-    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
-        root.close_view_from_request(
-            view,
-            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
-            false,
-            window,
-            cx,
-        )
-        .unwrap();
-    });
+    fixture.close_with(CloseDecision::Discard);
     let root = fixture.root.clone();
     wait_for(&mut fixture.window, cx, |window, cx| {
         window.run_until_parked();
@@ -394,7 +381,8 @@ fn dirty_document_discard_retains_snapshot_until_retry_commits(cx: &mut TestAppC
                 .is_some_and(|session| session.is_dirty())
         );
     });
-    flus_snapshot_assert(&snapshot_client, &snapshot, true);
+    flush_snapshot_client(&snapshot_client);
+    assert!(snapshot.exists());
     assert_eq!(
         std::fs::read_to_string(fixture.file.as_path()).unwrap(),
         "old\n"
@@ -427,13 +415,4 @@ fn dirty_document_discard_retains_snapshot_until_retry_commits(cx: &mut TestAppC
     drop(fixture.root);
     cx.run_until_parked();
     snapshot_writer.shutdown().unwrap();
-}
-
-fn flus_snapshot_assert(
-    client: &crate::persistence::document_snapshot::writer::DocumentSnapshotClient,
-    snapshot: &std::path::Path,
-    exists: bool,
-) {
-    flush_snapshot_client(client);
-    assert_eq!(snapshot.exists(), exists);
 }
