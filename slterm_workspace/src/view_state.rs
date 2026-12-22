@@ -554,6 +554,3 @@ mod view_state_tests {
         }
     }
 }
-
-#[cfg(test)]
-mod view_state_repair_tests {}

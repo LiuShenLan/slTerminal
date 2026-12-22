@@ -351,6 +351,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-mod svg_invariant_tests {}

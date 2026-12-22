@@ -545,6 +545,3 @@ mod host_tests {
         assert!(hub.session_agent(PaneId(7)).is_none(), "会话结束后身份清空");
     }
 }
-
-#[cfg(test)]
-mod identity_tests {}

@@ -190,9 +190,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod runtime_status_tests {}
-
 impl super::AppRoot {
     /// 有效根状态：运行期复核结果优先；未复核时沿用启动探测事实。
     pub(super) fn effective_root_status(

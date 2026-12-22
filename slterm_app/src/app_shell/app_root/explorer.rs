@@ -1630,12 +1630,6 @@ impl SideView {
 }
 
 #[cfg(test)]
-mod explorer_ignored_tests {}
-
-#[cfg(test)]
-mod explorer_scale_tests {}
-
-#[cfg(test)]
 mod explorer_link_tests {
     use super::{read_directory, verify_terminal_cwd};
     use slterm_path::CanonicalPath;

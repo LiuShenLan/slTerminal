@@ -374,6 +374,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-mod replace_invariant_tests {}

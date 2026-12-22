@@ -525,9 +525,6 @@ fn spawn_on_term(
 }
 
 #[cfg(test)]
-mod local_options_tests {}
-
-#[cfg(test)]
 mod shutdown_tests {
     use super::*;
 

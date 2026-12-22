@@ -863,9 +863,6 @@ pub fn parse_hex_rgb(value: &str) -> Option<Rgb8> {
 }
 
 #[cfg(test)]
-mod core_purity_tests {}
-
-#[cfg(test)]
 mod runtime_settings_tests {
     use super::*;
 
@@ -930,15 +927,6 @@ mod enum_names_tests {
         assert_round_trip!(AgentDisplayMode);
     }
 }
-
-#[cfg(test)]
-mod hex_rgb_tests {}
-
-#[cfg(test)]
-mod term_theme_tests {}
-
-#[cfg(test)]
-mod persist_tests {}
 
 #[cfg(test)]
 mod write_validation_tests {

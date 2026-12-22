@@ -679,9 +679,6 @@ fn slice_from_line<'a>(screen: &'a str, lines: &[&str], index: usize) -> &'a str
 }
 
 #[cfg(test)]
-mod agent_status_tests {}
-
-#[cfg(test)]
 mod screen_rules_tests {
     use super::*;
 

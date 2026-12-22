@@ -473,9 +473,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod segment_invariant_tests {}
-
-#[cfg(test)]
 mod duplicate_identity_tests {
     use super::*;
 

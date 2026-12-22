@@ -159,6 +159,3 @@ mod invariant_regression_tests {
         assert_eq!(location.link_origin(), Some(&origin));
     }
 }
-
-#[cfg(test)]
-mod document_state_invariant_tests {}

@@ -369,6 +369,3 @@ mod tests {
         assert_eq!(gb18030.encode(&gb18030.text).unwrap(), bytes);
     }
 }
-
-#[cfg(test)]
-mod encoding_invariant_tests {}

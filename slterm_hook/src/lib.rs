@@ -523,18 +523,6 @@ mod payload_tests {
     }
 }
 
-#[cfg(test)]
-mod routing_tests {}
-
-#[cfg(test)]
-mod gate_tests {}
-
-#[cfg(test)]
-mod helper_env_tests {}
-
-#[cfg(test)]
-mod side_channel_tests {}
-
 /// 真实进程生命周期回归:provider 可能留着 stdin 句柄不放,管道接收方也可能
 /// 停止排水。两者都不能钉住已安装的 helper。
 #[cfg(test)]
