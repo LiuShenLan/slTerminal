@@ -6,9 +6,9 @@ use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
     WeakEntity, div,
 };
-use gpui_component::ActiveTheme as _;
 
 use super::AppRoot;
+use super::settings_overlay::widgets;
 use crate::i18n::Message;
 
 /// 应用页启动诊断面板：修复计数是当前启动事实，确认状态只影响提示重复。
@@ -33,18 +33,13 @@ pub(super) fn render_startup_report_panel(
         .flex_col()
         .gap_1()
         .pt_3()
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsStartupReportTitle)),
-        );
+        .child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsStartupReportTitle),
+        ));
     if report.has_repairs() {
         let line = |text: String, selector: &'static str| {
-            div()
-                .debug_selector(move || selector.to_owned())
-                .text_sm()
-                .child(text)
+            widgets::sm_text(text).debug_selector(move || selector.to_owned())
         };
         if report.workspace > 0 {
             panel = panel.child(line(
@@ -91,19 +86,17 @@ pub(super) fn render_startup_report_panel(
         }
         if acknowledged.as_deref() == Some(report.fingerprint().as_str()) {
             panel = panel.child(
-                div()
-                    .debug_selector(|| "settings-startup-report-acknowledged".to_owned())
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::SettingsStartupReportAcknowledged)),
+                widgets::muted_xs(
+                    cx,
+                    language.text(Message::SettingsStartupReportAcknowledged),
+                )
+                .debug_selector(|| "settings-startup-report-acknowledged".to_owned()),
             );
         }
     } else {
-        panel = panel.child(
-            div()
-                .text_sm()
-                .child(language.text(Message::SettingsStartupReportNone)),
-        );
+        panel = panel.child(widgets::sm_text(
+            language.text(Message::SettingsStartupReportNone),
+        ));
     }
     panel.into_any_element()
 }

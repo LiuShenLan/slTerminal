@@ -33,6 +33,23 @@ fn header_action(
     super::render::clickable_text(element, &focus, cx, activate).into_any_element()
 }
 
+/// 页头根动作：点击后经弱句柄转发到 AppRoot 方法。
+fn header_root_action(
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+    root: &gpui::WeakEntity<super::AppRoot>,
+    id: &'static str,
+    label: SharedString,
+    action: impl Fn(&mut super::AppRoot, &mut Window, &mut Context<'_, super::AppRoot>)
+    + Clone
+    + 'static,
+) -> AnyElement {
+    let root = root.clone();
+    header_action(window, cx, id, label, move |_view, window, cx| {
+        let _ = root.update(cx, |root, cx| action(root, window, cx));
+    })
+}
+
 impl SettingsView {
     /// 页头按页选择动作：检查更新只出现在「应用」页。
     pub(super) fn render_page_header(
@@ -43,26 +60,24 @@ impl SettingsView {
     ) -> AnyElement {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         if page == SettingsPageId::PlanBalance {
-            let plan_root = self.root.clone();
             return div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_3()
-                .child(header_action(
+                .child(header_root_action(
                     window,
                     cx,
+                    &self.root,
                     "settings-open-plan-balance",
                     language
                         .text(crate::i18n::Message::SettingsPlanBalanceOpen)
                         .to_owned()
                         .into(),
-                    move |_view, window, cx| {
-                        let _ = plan_root.update(cx, |root, cx| {
-                            if let Err(error) = root.open_plan_balance_dialog(window, cx) {
-                                log::warn!("套餐凭据对话框打开失败: {error:?}");
-                            }
-                        });
+                    |root, window, cx| {
+                        if let Err(error) = root.open_plan_balance_dialog(window, cx) {
+                            log::warn!("套餐凭据对话框打开失败: {error:?}");
+                        }
                     },
                 ))
                 .into_any_element();
@@ -89,54 +104,46 @@ impl SettingsView {
         );
         let mut row = div().flex().flex_row().items_center().gap_3().child(reset);
         if page == SettingsPageId::Application {
-            let cleanup_root = self.root.clone();
-            row = row.child(header_action(
+            row = row.child(header_root_action(
                 window,
                 cx,
+                &self.root,
                 "settings-open-cleanup",
                 language
                     .text(crate::i18n::Message::CleanupOpen)
                     .to_owned()
                     .into(),
-                move |_view, window, cx| {
-                    let _ = cleanup_root.update(cx, |root, cx| {
-                        if let Err(error) = root.open_cleanup_dialog(window, cx) {
-                            log::warn!("清理对话框打开失败: {error:?}");
-                        }
-                    });
+                |root, window, cx| {
+                    if let Err(error) = root.open_cleanup_dialog(window, cx) {
+                        log::warn!("清理对话框打开失败: {error:?}");
+                    }
                 },
             ));
-            let diagnostics_root = self.root.clone();
-            row = row.child(header_action(
+            row = row.child(header_root_action(
                 window,
                 cx,
+                &self.root,
                 "settings-open-diagnostics",
                 language
                     .text(crate::i18n::Message::DiagnosticsOpen)
                     .to_owned()
                     .into(),
-                move |_view, window, cx| {
-                    let _ = diagnostics_root.update(cx, |root, cx| {
-                        if let Err(error) = root.open_diagnostics_dialog(window, cx) {
-                            log::warn!("诊断对话框打开失败: {error:?}");
-                        }
-                    });
+                |root, window, cx| {
+                    if let Err(error) = root.open_diagnostics_dialog(window, cx) {
+                        log::warn!("诊断对话框打开失败: {error:?}");
+                    }
                 },
             ));
-            let check_root = self.root.clone();
-            row = row.child(header_action(
+            row = row.child(header_root_action(
                 window,
                 cx,
+                &self.root,
                 "settings-check-updates",
                 language
                     .text(crate::i18n::Message::UpdateCheckNow)
                     .to_owned()
                     .into(),
-                move |_view, window, cx| {
-                    let _ = check_root.update(cx, |root, cx| {
-                        root.check_for_updates_now(window, cx);
-                    });
-                },
+                |root, window, cx| root.check_for_updates_now(window, cx),
             ));
         }
         row.into_any_element()

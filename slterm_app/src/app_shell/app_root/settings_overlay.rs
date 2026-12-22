@@ -11,10 +11,12 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, relative,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div, relative,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
+use slterm_settings::SettingsKeyDef;
 use slterm_settings::SettingsRegistry;
 use slterm_settings::json::Value;
 use slterm_workspace::{PanelGroupId, ProjectId, SideViewId, ViewKey};
@@ -27,14 +29,15 @@ use super::focus_manager::{FocusRegistration, FocusToken};
 use super::keybind_config::current_keybinds;
 use super::panel_host::PanelContent;
 use super::settings_controls::{
-    FIELDS, PathRule, SettingsControl, SettingsFieldUi, fields_for_page, path_rule, path_shape_ok,
-    path_target_allowed, typed_value, ui_scale_description,
+    ChoiceOption, FIELDS, PathRule, SettingsControl, SettingsFieldUi, fields_for_page, path_rule,
+    path_shape_ok, path_target_allowed, typed_value, ui_scale_description,
 };
 use crate::settings_state::{SettingsPageId, SettingsViewState, SettingsViewStateStore};
 
 mod hooks;
 mod settings_runtime;
 mod shortcuts;
+pub(super) mod widgets;
 
 /// 设置页可点击文本动作：统一焦点环、Enter/Space 与鼠标激活。
 fn settings_action(
@@ -45,6 +48,149 @@ fn settings_action(
 ) -> gpui::Stateful<gpui::Div> {
     let element = div().id(id).debug_selector(move || id.to_owned());
     super::render::clickable_text(element, focus, cx, activate)
+}
+
+/// 状态条显式重试入口：统一 accent 文本与根动作路由。
+fn status_retry_action(
+    cx: &Context<'_, SettingsView>,
+    selector: &'static str,
+    label: impl Into<SharedString>,
+    action: impl Fn(&mut AppRoot, &mut Context<'_, AppRoot>) + 'static,
+) -> AnyElement {
+    widgets::action_trigger(cx, selector, label, move |view, _window, cx| {
+        if let Some(root) = view.root.upgrade() {
+            root.update(cx, |root, cx| action(root, cx));
+        }
+    })
+    .text_xs()
+    .text_color(cx.theme().accent)
+    .into_any_element()
+}
+
+/// 导航页面行：选中色、焦点环、键鼠激活与截断标签。
+fn nav_page_row(
+    cx: &mut Context<'_, SettingsView>,
+    page: SettingsPageId,
+    selected: bool,
+    focus: &FocusHandle,
+    language: crate::i18n::UiLanguage,
+) -> AnyElement {
+    let slug = page.slug();
+    let accent = cx.theme().accent;
+    let foreground = cx.theme().foreground;
+    let muted = cx.theme().muted_foreground;
+    let label = language.text(page.message()).to_owned();
+    div()
+        .id(gpui::ElementId::Name(
+            format!("settings-page-{slug}").into(),
+        ))
+        .track_focus(focus)
+        .tab_stop(true)
+        .focus_visible(move |_| super::sidebar::side_button_focus_style(accent))
+        .h(ui::px(24.0))
+        .pl(ui::px(20.0))
+        .pr_2()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .cursor_pointer()
+        .text_sm()
+        .text_color(if selected { foreground } else { muted })
+        .debug_selector(move || format!("settings-page-{slug}"))
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                view.select_page(page, cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| view.select_page(page, cx)),
+        )
+        .child(super::sidebar_ui::truncated_label(
+            format!("settings-page-label-{slug}"),
+            label.clone(),
+            Some(label),
+        ))
+        .into_any_element()
+}
+
+/// 导航分组标题：折叠箭头、分隔线与瞬态折叠开关。
+fn nav_group_header(
+    cx: &mut Context<'_, SettingsView>,
+    group: crate::settings_state::SettingsPageGroup,
+    title: crate::i18n::Message,
+    collapsed: bool,
+    selector: &'static str,
+    language: crate::i18n::UiLanguage,
+) -> AnyElement {
+    let state_selector = format!(
+        "{selector}-{}",
+        if collapsed { "collapsed" } else { "expanded" }
+    );
+    div()
+        .id(selector)
+        .debug_selector(move || selector.to_owned())
+        .pt_1()
+        .px_2()
+        .text_sm()
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .cursor_pointer()
+        .text_color(cx.theme().muted_foreground)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| {
+                match group {
+                    crate::settings_state::SettingsPageGroup::Global => {
+                        view.global_group_collapsed = !view.global_group_collapsed;
+                    }
+                    crate::settings_state::SettingsPageGroup::Agent => {
+                        view.agent_group_collapsed = !view.agent_group_collapsed;
+                    }
+                }
+                // 折叠是瞬态视图状态，不写盘。
+                cx.notify();
+            }),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .debug_selector(move || state_selector.clone())
+                .child(format!(
+                    "{} {}",
+                    if collapsed { "▸" } else { "▾" },
+                    language.text(title)
+                )),
+        )
+        .into_any_element()
+}
+
+/// 设置导航底部动作：导入/导出/恢复默认共用同一焦点环与文本样式。
+fn sidebar_footer_action(
+    cx: &mut Context<'_, SettingsView>,
+    id: &'static str,
+    focus: &FocusHandle,
+    label: impl Into<SharedString>,
+    action: impl Fn(&mut AppRoot, &mut Window, &mut Context<'_, AppRoot>) + Clone + 'static,
+) -> AnyElement {
+    let accent = cx.theme().accent;
+    let muted = cx.theme().muted_foreground;
+    settings_action(id, focus, cx, move |view: &mut SettingsView, window, cx| {
+        let root = view.root.clone();
+        let _ = root.update(cx, |root, cx| action(root, window, cx));
+    })
+    .focus_visible(move |_| super::sidebar::side_button_focus_style(accent))
+    .mx_2()
+    .mb_1()
+    .px_2()
+    .py_1()
+    .text_xs()
+    .cursor_pointer()
+    .text_color(muted)
+    .child(label.into())
+    .into_any_element()
 }
 
 pub(super) struct SettingsView {
@@ -579,17 +725,23 @@ impl SettingsView {
     }
 
     fn render_page(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        if self.selected_page == SettingsPageId::AgentBasic {
-            // 基础配置是结构化字段，但页级恢复默认仍复用统一页头入口。
+        if matches!(
+            self.selected_page,
+            SettingsPageId::AgentBasic | SettingsPageId::PlanBalance
+        ) {
+            // 结构化页与标量页共用页头入口（还原默认/打开凭据）。
             let header = self.render_page_header(self.selected_page, window, cx);
+            let body = if self.selected_page == SettingsPageId::AgentBasic {
+                super::settings_agents::render_agent_basic_page(self, window, cx)
+            } else {
+                self.render_plan_balance_page(cx)
+            };
             return div()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(header)
-                .child(super::settings_agents::render_agent_basic_page(
-                    self, window, cx,
-                ))
+                .child(body)
                 .into_any_element();
         }
         if self.selected_page == SettingsPageId::Hooks {
@@ -597,16 +749,6 @@ impl SettingsView {
         }
         if self.selected_page == SettingsPageId::BackgroundTasks {
             return self.render_background_tasks_page(cx);
-        }
-        if self.selected_page == SettingsPageId::PlanBalance {
-            let header = self.render_page_header(self.selected_page, window, cx);
-            return div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(header)
-                .child(self.render_plan_balance_page(cx))
-                .into_any_element();
         }
         if self.selected_page == SettingsPageId::Shortcuts {
             return self.render_shortcuts_page(cx);
@@ -621,17 +763,15 @@ impl SettingsView {
             if current_section != Some(field.section) {
                 current_section = Some(field.section);
                 children.push(
-                    div()
-                        .pt_3()
-                        .pb_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(
-                            cx.global::<crate::app_shell::config::Settings>()
-                                .language
-                                .text(field.section),
-                        )
-                        .into_any_element(),
+                    widgets::muted_xs(
+                        cx,
+                        cx.global::<crate::app_shell::config::Settings>()
+                            .language
+                            .text(field.section),
+                    )
+                    .pt_3()
+                    .pb_1()
+                    .into_any_element(),
                 );
             }
             children.push(self.render_field(
@@ -711,222 +851,19 @@ impl SettingsView {
         let key = field.key;
         let control: AnyElement = match &field.control {
             SettingsControl::Toggle => {
-                let enabled = matches!(current, Some(Value::Bool(true)));
-                let next = Value::Bool(!enabled);
-                let next_key = next.clone();
-                let focus = Self::control_focus(window, cx, format!("toggle-{key}"));
-                div()
-                    .id(gpui::ElementId::Name(
-                        format!("settings-toggle-{key}").into(),
-                    ))
-                    .track_focus(&focus)
-                    .tab_stop(true)
-                    .focus_visible(|_| super::sidebar::side_button_focus_style(cx.theme().accent))
-                    .w(ui::px(36.0))
-                    .h(ui::px(20.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if enabled {
-                        cx.theme().accent
-                    } else {
-                        cx.theme().border
-                    })
-                    .bg(if enabled {
-                        cx.theme().accent.opacity(0.35)
-                    } else {
-                        cx.theme().transparent
-                    })
-                    .cursor_pointer()
-                    .debug_selector(move || format!("settings-field-{key}-toggle"))
-                    .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            view.commit_field(key, next_key.clone(), cx);
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| view.commit_field(key, next.clone(), cx)),
-                    )
-                    .child(
-                        div()
-                            .size(ui::px(14.0))
-                            .m(ui::px(3.0))
-                            .rounded_full()
-                            .when(enabled, |dot| dot.ml(ui::px(19.0)))
-                            .bg(if enabled {
-                                cx.theme().accent
-                            } else {
-                                cx.theme().muted_foreground
-                            }),
-                    )
-                    .into_any_element()
+                render_field_toggle(key, matches!(current, Some(Value::Bool(true))), window, cx)
             }
-            SettingsControl::Choice(options) => {
-                let current_text = value_text(current);
-                let pills = options.iter().map(|option| {
-                    let is_selected = current_text.as_deref() == Some(option.value);
-                    let value = typed_value(def, option.value);
-                    let label = option
-                        .label
-                        .map(|message| language.text(message))
-                        .unwrap_or(option.value);
-                    let pill_key = option.value;
-                    let focus = Self::control_focus(window, cx, format!("choice-{key}-{pill_key}"));
-                    let key_value = value.clone();
-                    div()
-                        .id(gpui::ElementId::Name(
-                            format!("settings-choice-{key}-{pill_key}").into(),
-                        ))
-                        .track_focus(&focus)
-                        .tab_stop(true)
-                        .focus_visible(|_| {
-                            super::sidebar::side_button_focus_style(cx.theme().accent)
-                        })
-                        .px_2()
-                        .h(ui::px(22.0))
-                        .flex()
-                        .items_center()
-                        .rounded_md()
-                        .border_1()
-                        .text_xs()
-                        .border_color(if is_selected {
-                            cx.theme().accent
-                        } else {
-                            cx.theme().border
-                        })
-                        .text_color(if is_selected {
-                            cx.theme().foreground
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .debug_selector(move || format!("settings-choice-{key}-{pill_key}"))
-                        .cursor_pointer()
-                        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                view.commit_field(key, key_value.clone(), cx);
-                            }
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, _, cx| {
-                                view.commit_field(key, value.clone(), cx)
-                            }),
-                        )
-                        .child(label)
-                });
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .justify_end()
-                    .gap_1()
-                    .children(pills)
-                    .into_any_element()
-            }
+            SettingsControl::Choice(options) => render_field_choice(
+                key,
+                def,
+                options,
+                value_text(current).as_deref(),
+                language,
+                window,
+                cx,
+            ),
             SettingsControl::Stepper { min, max, step } => {
-                let (min, max, step) = (*min, *max, *step);
-                let current_number = current.and_then(value_number);
-                let display = current_number
-                    .map(format_number)
-                    .unwrap_or_else(|| "—".to_owned());
-                let step_value = move |direction: f64| {
-                    let base = current_number.unwrap_or(min);
-                    let next = (base + direction * step).clamp(min, max);
-                    let snapped = min + ((next - min) / step).round() * step;
-                    Value::Number(if (snapped - snapped.round()).abs() < 1e-9 {
-                        snapped.round()
-                    } else {
-                        snapped
-                    })
-                };
-                let down = step_value(-1.0);
-                let up = step_value(1.0);
-                let focus = Self::control_focus(window, cx, format!("step-{key}"));
-                let focus_for_mouse = focus.clone();
-                let up_key = up.clone();
-                let down_key = down.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id(gpui::ElementId::Name(
-                                format!("settings-step-down-{key}").into(),
-                            ))
-                            .px_2()
-                            .h(ui::px(22.0))
-                            .flex()
-                            .items_center()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .cursor_pointer()
-                            .debug_selector(move || format!("settings-field-{key}-down"))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, _, cx| {
-                                    view.commit_field(key, down.clone(), cx)
-                                }),
-                            )
-                            .child("−"),
-                    )
-                    .child(
-                        div()
-                            .id(gpui::ElementId::Name(
-                                format!("settings-step-value-{key}").into(),
-                            ))
-                            .track_focus(&focus)
-                            .tab_stop(true)
-                            .focus_visible(|_| {
-                                super::sidebar::side_button_focus_style(cx.theme().accent)
-                            })
-                            .debug_selector(move || format!("settings-field-{key}-stepper"))
-                            .min_w(ui::px(44.0))
-                            .text_center()
-                            .text_sm()
-                            .text_color(cx.theme().foreground)
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |_, _, window, cx| {
-                                    focus_for_mouse.focus(window, cx);
-                                }),
-                            )
-                            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
-                                match event.keystroke.key.as_str() {
-                                    "up" | "right" => {
-                                        view.commit_field(key, up_key.clone(), cx);
-                                    }
-                                    "down" | "left" => {
-                                        view.commit_field(key, down_key.clone(), cx);
-                                    }
-                                    _ => {}
-                                }
-                            }))
-                            .child(display),
-                    )
-                    .child(
-                        div()
-                            .id(gpui::ElementId::Name(
-                                format!("settings-step-up-{key}").into(),
-                            ))
-                            .px_2()
-                            .h(ui::px(22.0))
-                            .flex()
-                            .items_center()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(cx.theme().border)
-                            .cursor_pointer()
-                            .debug_selector(move || format!("settings-field-{key}-up"))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, _, cx| {
-                                    view.commit_field(key, up.clone(), cx)
-                                }),
-                            )
-                            .child("+"),
-                    )
-                    .into_any_element()
+                render_field_stepper(key, *min, *max, *step, current, window, cx)
             }
             SettingsControl::Text | SettingsControl::Color => {
                 let input = self.inputs.get(key).expect("文本字段的输入实体必须已创建");
@@ -961,10 +898,8 @@ impl SettingsView {
                     .min_w_0()
                     .gap_1()
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().foreground)
-                            .child(language.text(field.label)),
+                        widgets::sm_text(language.text(field.label))
+                            .text_color(cx.theme().foreground),
                     )
                     .when_some(field.description, |element, description| {
                         let text = if key == "ui_scale" {
@@ -972,12 +907,7 @@ impl SettingsView {
                         } else {
                             language.text(description).to_owned()
                         };
-                        element.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(text),
-                        )
+                        element.child(widgets::muted_xs(cx, text))
                     })
                     .when(matches!(key, "font_size" | "editor_font_size"), |element| {
                         match effective_font_size_text(
@@ -985,27 +915,21 @@ impl SettingsView {
                             current.and_then(value_number),
                             ui::ui_scale(),
                         ) {
-                            Some(text) => element.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .debug_selector(move || {
-                                        format!("settings-field-{key}-effective")
-                                    })
-                                    .child(text),
-                            ),
+                            Some(text) => {
+                                element.child(widgets::muted_xs(cx, text).debug_selector(
+                                    move || format!("settings-field-{key}-effective"),
+                                ))
+                            }
                             None => element,
                         }
                     })
                     .when(invalid, |element| {
                         element.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().danger)
-                                .debug_selector(move || format!("settings-field-{key}-invalid"))
-                                .child(
-                                    language.text(crate::i18n::Message::SettingsStatusInvalidValue),
-                                ),
+                            widgets::danger_xs(
+                                cx,
+                                language.text(crate::i18n::Message::SettingsStatusInvalidValue),
+                            )
+                            .debug_selector(move || format!("settings-field-{key}-invalid")),
                         )
                     })
                     .when_some(note, |element, note| {
@@ -1015,17 +939,211 @@ impl SettingsView {
                             None => language.text(message).to_owned(),
                         };
                         element.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .debug_selector(move || format!("settings-field-{key}-actual"))
-                                .child(text),
+                            widgets::muted_xs(cx, text)
+                                .debug_selector(move || format!("settings-field-{key}-actual")),
                         )
                     }),
             )
             .child(control)
             .into_any_element()
     }
+}
+
+fn render_field_toggle(
+    key: &'static str,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+) -> AnyElement {
+    let next = Value::Bool(!enabled);
+    let next_key = next.clone();
+    let focus = SettingsView::control_focus(window, cx, format!("toggle-{key}"));
+    let accent = cx.theme().accent;
+    let element = div()
+        .id(gpui::ElementId::Name(
+            format!("settings-toggle-{key}").into(),
+        ))
+        .track_focus(&focus)
+        .tab_stop(true)
+        .focus_visible(move |_| super::sidebar::side_button_focus_style(accent))
+        .cursor_pointer()
+        .debug_selector(move || format!("settings-field-{key}-toggle"))
+        .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                view.commit_field(key, next_key.clone(), cx);
+            }
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| view.commit_field(key, next.clone(), cx)),
+        );
+    widgets::switch_track(element, cx, enabled).into_any_element()
+}
+
+fn render_field_choice(
+    key: &'static str,
+    def: &SettingsKeyDef,
+    options: &[ChoiceOption],
+    current_text: Option<&str>,
+    language: crate::i18n::UiLanguage,
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+) -> AnyElement {
+    let pills = options.iter().map(|option| {
+        let is_selected = current_text == Some(option.value);
+        let value = typed_value(def, option.value);
+        let label = option
+            .label
+            .map(|message| language.text(message))
+            .unwrap_or(option.value);
+        let pill_key = option.value;
+        let focus = SettingsView::control_focus(window, cx, format!("choice-{key}-{pill_key}"));
+        let accent = cx.theme().accent;
+        let key_value = value.clone();
+        div()
+            .id(gpui::ElementId::Name(
+                format!("settings-choice-{key}-{pill_key}").into(),
+            ))
+            .track_focus(&focus)
+            .tab_stop(true)
+            .focus_visible(move |_| super::sidebar::side_button_focus_style(accent))
+            .px_2()
+            .h(ui::px(22.0))
+            .flex()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .text_xs()
+            .border_color(if is_selected {
+                cx.theme().accent
+            } else {
+                cx.theme().border
+            })
+            .text_color(if is_selected {
+                cx.theme().foreground
+            } else {
+                cx.theme().muted_foreground
+            })
+            .debug_selector(move || format!("settings-choice-{key}-{pill_key}"))
+            .cursor_pointer()
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    view.commit_field(key, key_value.clone(), cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, _, cx| view.commit_field(key, value.clone(), cx)),
+            )
+            .child(label)
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .gap_1()
+        .children(pills)
+        .into_any_element()
+}
+
+fn stepper_button(
+    key: &'static str,
+    suffix: &'static str,
+    label: &'static str,
+    value: Value,
+    cx: &mut Context<'_, SettingsView>,
+) -> AnyElement {
+    div()
+        .id(gpui::ElementId::Name(
+            format!("settings-step-{suffix}-{key}").into(),
+        ))
+        .px_2()
+        .h(ui::px(22.0))
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .cursor_pointer()
+        .debug_selector(move || format!("settings-field-{key}-{suffix}"))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |view, _, _, cx| view.commit_field(key, value.clone(), cx)),
+        )
+        .child(label)
+        .into_any_element()
+}
+
+fn render_field_stepper(
+    key: &'static str,
+    min: f64,
+    max: f64,
+    step: f64,
+    current: Option<&Value>,
+    window: &mut Window,
+    cx: &mut Context<'_, SettingsView>,
+) -> AnyElement {
+    let current_number = current.and_then(value_number);
+    let display = current_number
+        .map(format_number)
+        .unwrap_or_else(|| "—".to_owned());
+    let step_value = move |direction: f64| {
+        let base = current_number.unwrap_or(min);
+        let next = (base + direction * step).clamp(min, max);
+        let snapped = min + ((next - min) / step).round() * step;
+        Value::Number(if (snapped - snapped.round()).abs() < 1e-9 {
+            snapped.round()
+        } else {
+            snapped
+        })
+    };
+    let down = step_value(-1.0);
+    let up = step_value(1.0);
+    let focus = SettingsView::control_focus(window, cx, format!("step-{key}"));
+    let focus_for_mouse = focus.clone();
+    let up_key = up.clone();
+    let down_key = down.clone();
+    let accent = cx.theme().accent;
+    let foreground = cx.theme().foreground;
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(stepper_button(key, "down", "−", down, cx))
+        .child(
+            div()
+                .id(gpui::ElementId::Name(
+                    format!("settings-step-value-{key}").into(),
+                ))
+                .track_focus(&focus)
+                .tab_stop(true)
+                .focus_visible(move |_| super::sidebar::side_button_focus_style(accent))
+                .debug_selector(move || format!("settings-field-{key}-stepper"))
+                .min_w(ui::px(44.0))
+                .text_center()
+                .text_sm()
+                .text_color(foreground)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |_, _, window, cx| {
+                        focus_for_mouse.focus(window, cx);
+                    }),
+                )
+                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                    match event.keystroke.key.as_str() {
+                        "up" | "right" => {
+                            view.commit_field(key, up_key.clone(), cx);
+                        }
+                        "down" | "left" => {
+                            view.commit_field(key, down_key.clone(), cx);
+                        }
+                        _ => {}
+                    }
+                }))
+                .child(display),
+        )
+        .child(stepper_button(key, "up", "+", up, cx))
+        .into_any_element()
 }
 
 /// 当前字段值的文本形态；数值去掉多余的 `.0`。
@@ -1223,51 +1341,6 @@ impl Render for SettingsView {
                 )
             })
             .collect();
-        let page_row = |page: SettingsPageId| {
-            let is_selected = page == selected;
-            let slug = page.slug();
-            let focus = nav_focus
-                .iter()
-                .find(|(candidate, _)| *candidate == page)
-                .map(|(_, focus)| focus.clone())
-                .expect("设置页焦点句柄必须已建立");
-            div()
-                .id(gpui::ElementId::Name(
-                    format!("settings-page-{slug}").into(),
-                ))
-                .track_focus(&focus)
-                .tab_stop(true)
-                .focus_visible(|_| super::sidebar::side_button_focus_style(cx.theme().accent))
-                .h(ui::px(24.0))
-                .pl(ui::px(20.0))
-                .pr_2()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .cursor_pointer()
-                .text_sm()
-                .when(is_selected, |element| {
-                    element.text_color(cx.theme().foreground)
-                })
-                .when(!is_selected, |element| {
-                    element.text_color(cx.theme().muted_foreground)
-                })
-                .debug_selector(move || format!("settings-page-{slug}"))
-                .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        view.select_page(page, cx);
-                    }
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, _, cx| view.select_page(page, cx)),
-                )
-                .child(super::sidebar_ui::truncated_label(
-                    format!("settings-page-label-{slug}"),
-                    language.text(page.message()).to_owned(),
-                    Some(language.text(page.message()).to_owned()),
-                ))
-        };
         let group_pages = |group: crate::settings_state::SettingsPageGroup| {
             filtered
                 .iter()
@@ -1302,52 +1375,18 @@ impl Render for SettingsView {
             if pages.is_empty() {
                 continue;
             }
-            let state_selector = format!(
-                "{selector}-{}",
-                if collapsed { "collapsed" } else { "expanded" }
-            );
-            page_list = page_list.child(
-                div()
-                    .id(selector)
-                    .debug_selector(move || selector.to_owned())
-                    .pt_1()
-                    .px_2()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .cursor_pointer()
-                    .text_color(cx.theme().muted_foreground)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            match group {
-                                crate::settings_state::SettingsPageGroup::Global => {
-                                    view.global_group_collapsed = !view.global_group_collapsed;
-                                }
-                                crate::settings_state::SettingsPageGroup::Agent => {
-                                    view.agent_group_collapsed = !view.agent_group_collapsed;
-                                }
-                            }
-                            // 折叠是瞬态视图状态，不写盘。
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .debug_selector(move || state_selector.clone())
-                            .child(format!(
-                                "{} {}",
-                                if collapsed { "▸" } else { "▾" },
-                                language.text(title)
-                            )),
-                    ),
-            );
+            page_list = page_list.child(nav_group_header(
+                cx, group, title, collapsed, selector, language,
+            ));
             if !collapsed {
                 for page in pages {
-                    page_list = page_list.child(page_row(page));
+                    let focus = nav_focus
+                        .iter()
+                        .find(|(candidate, _)| *candidate == page)
+                        .map(|(_, focus)| focus.clone())
+                        .expect("设置页焦点句柄必须已建立");
+                    page_list =
+                        page_list.child(nav_page_row(cx, page, page == selected, &focus, language));
                 }
             }
         }
@@ -1427,67 +1466,28 @@ impl Render for SettingsView {
                             div().text_xs().text_color(color).child(line.text)
                         }))
                         .when(retry_read, |element| {
-                            element.child(
-                                div()
-                                    .debug_selector(|| "settings-retry-load".to_owned())
-                                    .text_xs()
-                                    .text_color(cx.theme().accent)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|view, _, _, cx| {
-                                            if let Some(root) = view.root.upgrade() {
-                                                root.update(cx, |root, cx| {
-                                                    root.retry_settings_load(cx)
-                                                });
-                                            }
-                                        }),
-                                    )
-                                    .child(language.text(crate::i18n::Message::PagedRetry)),
-                            )
+                            element.child(status_retry_action(
+                                cx,
+                                "settings-retry-load",
+                                language.text(crate::i18n::Message::PagedRetry),
+                                |root, cx| root.retry_settings_load(cx),
+                            ))
                         })
                         .when(retry_save, |element| {
-                            element.child(
-                                div()
-                                    .debug_selector(|| "settings-retry-save".to_owned())
-                                    .text_xs()
-                                    .text_color(cx.theme().accent)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|view, _, _, cx| {
-                                            if let Some(root) = view.root.upgrade() {
-                                                root.update(cx, |root, cx| {
-                                                    root.retry_settings_save(cx)
-                                                });
-                                            }
-                                        }),
-                                    )
-                                    .child(language.text(crate::i18n::Message::PagedRetry)),
-                            )
+                            element.child(status_retry_action(
+                                cx,
+                                "settings-retry-save",
+                                language.text(crate::i18n::Message::PagedRetry),
+                                |root, cx| root.retry_settings_save(cx),
+                            ))
                         })
                         .when(reset_file, |element| {
-                            element.child(
-                                div()
-                                    .debug_selector(|| "settings-reset-file".to_owned())
-                                    .text_xs()
-                                    .text_color(cx.theme().accent)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|view, _, _, cx| {
-                                            if let Some(root) = view.root.upgrade() {
-                                                root.update(cx, |root, cx| {
-                                                    root.reset_settings_file(cx)
-                                                });
-                                            }
-                                        }),
-                                    )
-                                    .child(
-                                        language
-                                            .text(crate::i18n::Message::SettingsStatusResetFile),
-                                    ),
-                            )
+                            element.child(status_retry_action(
+                                cx,
+                                "settings-reset-file",
+                                language.text(crate::i18n::Message::SettingsStatusResetFile),
+                                |root, cx| root.reset_settings_file(cx),
+                            ))
                         }),
                 )
             })
@@ -1517,96 +1517,27 @@ impl Render for SettingsView {
                             )
                             .child(page_list)
                             .child(div().flex_grow(1.0))
-                            .child(
-                                settings_action(
-                                    "settings-import",
-                                    &import_focus,
-                                    cx,
-                                    |view: &mut SettingsView,
-                                     window: &mut Window,
-                                     cx: &mut Context<'_, SettingsView>| {
-                                        let root = view.root.clone();
-                                        let _ = root.update(cx, |root, cx| {
-                                            root.start_import_settings(window, cx);
-                                        });
-                                    },
-                                )
-                                .focus_visible(|_| {
-                                    super::sidebar::side_button_focus_style(cx.theme().accent)
-                                })
-                                .mx_2()
-                                .mb_1()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(
-                                    cx.global::<crate::app_shell::config::Settings>()
-                                        .language
-                                        .text(crate::i18n::Message::SettingsImport),
-                                ),
-                            )
-                            .child(
-                                settings_action(
-                                    "settings-export",
-                                    &export_focus,
-                                    cx,
-                                    |view: &mut SettingsView,
-                                     window: &mut Window,
-                                     cx: &mut Context<'_, SettingsView>| {
-                                        let root = view.root.clone();
-                                        let _ = root.update(cx, |root, cx| {
-                                            root.start_export_settings(window, cx);
-                                        });
-                                    },
-                                )
-                                .focus_visible(|_| {
-                                    super::sidebar::side_button_focus_style(cx.theme().accent)
-                                })
-                                .mx_2()
-                                .mb_1()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(
-                                    cx.global::<crate::app_shell::config::Settings>()
-                                        .language
-                                        .text(crate::i18n::Message::SettingsExport),
-                                ),
-                            )
-                            .child(
-                                settings_action(
-                                    "settings-restore-all",
-                                    &restore_focus,
-                                    cx,
-                                    |view: &mut SettingsView,
-                                     _window: &mut Window,
-                                     cx: &mut Context<'_, SettingsView>| {
-                                        let root = view.root.clone();
-                                        let _ = root.update(cx, |root, cx| {
-                                            root.restore_all_settings_defaults(cx);
-                                        });
-                                    },
-                                )
-                                .focus_visible(|_| {
-                                    super::sidebar::side_button_focus_style(cx.theme().accent)
-                                })
-                                .mx_2()
-                                .mb_1()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(
-                                    cx.global::<crate::app_shell::config::Settings>()
-                                        .language
-                                        .text(crate::i18n::Message::SettingsRestoreAll),
-                                ),
-                            ),
+                            .child(sidebar_footer_action(
+                                cx,
+                                "settings-import",
+                                &import_focus,
+                                language.text(crate::i18n::Message::SettingsImport),
+                                |root, window, cx| root.start_import_settings(window, cx),
+                            ))
+                            .child(sidebar_footer_action(
+                                cx,
+                                "settings-export",
+                                &export_focus,
+                                language.text(crate::i18n::Message::SettingsExport),
+                                |root, window, cx| root.start_export_settings(window, cx),
+                            ))
+                            .child(sidebar_footer_action(
+                                cx,
+                                "settings-restore-all",
+                                &restore_focus,
+                                language.text(crate::i18n::Message::SettingsRestoreAll),
+                                |root, _window, cx| root.restore_all_settings_defaults(cx),
+                            )),
                     )
                     .child(
                         div()

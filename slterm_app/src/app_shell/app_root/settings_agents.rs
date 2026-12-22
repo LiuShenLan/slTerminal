@@ -19,6 +19,7 @@ use crate::ai_agents::AgentKind;
 
 use super::AppRoot;
 use super::settings_overlay::SettingsView;
+use super::settings_overlay::widgets;
 use super::task_service::{CancellationToken, TaskId};
 use crate::ai_hook::integrations::{AgentIntegration, ApplyOutcome, HookInspection, agents};
 use crate::ai_hook::{HOOK_JOURNAL_DIR, HookCommitState, HookJournalPort};
@@ -69,6 +70,26 @@ fn agent_state_message(integration: Option<&AgentIntegration>) -> Message {
     Message::SettingsAgentsNotInstalled
 }
 
+/// 行内根动作：经弱句柄转发 AppRoot 调用并统一 accent/前景颜色。
+fn root_action_trigger(
+    cx: &Context<'_, SettingsView>,
+    id: impl Into<SharedString>,
+    label: &'static str,
+    color: gpui::Hsla,
+    root: gpui::WeakEntity<AppRoot>,
+    action: impl Fn(&mut AppRoot, &mut Context<'_, AppRoot>) + 'static,
+) -> AnyElement {
+    widgets::action_trigger(cx, id, label, move |_view, _window, cx| {
+        let Some(root_handle) = root.upgrade() else {
+            return;
+        };
+        root_handle.update(cx, |root, cx| action(root, cx));
+    })
+    .text_xs()
+    .text_color(color)
+    .into_any_element()
+}
+
 /// AgentHooks 状态区：每 agent 一行状态与授权开关，另加刷新入口。
 fn render_agent_hook_controls(
     view: &SettingsView,
@@ -108,16 +129,16 @@ fn render_agent_hook_controls(
         let percent = format!("{percent:.0}");
         let used = usage.used_tokens.to_string();
         let total = usage.total_tokens.to_string();
-        div()
-            .pb_2()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .debug_selector(|| "settings-agent-usage".to_owned())
-            .child(language.format(
+        widgets::muted_xs(
+            cx,
+            language.format(
                 Message::SettingsAgentsContextUsage,
                 &[("percent", &percent), ("used", &used), ("total", &total)],
-            ))
-            .into_any_element()
+            ),
+        )
+        .pb_2()
+        .debug_selector(|| "settings-agent-usage".to_owned())
+        .into_any_element()
     });
     let confirmation_blocks = confirmations
         .into_iter()
@@ -130,13 +151,10 @@ fn render_agent_hook_controls(
                 .iter()
                 .enumerate()
                 .map(|(index, command)| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().foreground)
+                    widgets::colored_xs(cx.theme().foreground, SharedString::from(command.clone()))
                         .debug_selector(move || {
                             format!("settings-agent-hook-confirm-command-{slug}-{index}")
                         })
-                        .child(SharedString::from(command.clone()))
                 })
                 .collect::<Vec<_>>();
             let hook = confirmation.hook;
@@ -151,76 +169,35 @@ fn render_agent_hook_controls(
                 .border_color(cx.theme().danger)
                 .debug_selector(move || format!("settings-agent-hook-confirmation-{slug}"))
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().danger)
-                        .child(language.text(Message::SettingsAgentsHookConfirmTitle)),
+                    widgets::sm_text(language.text(Message::SettingsAgentsHookConfirmTitle))
+                        .text_color(cx.theme().danger),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(Message::SettingsAgentsHookConfirmHint)),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(hook.label()),
-                )
+                .child(widgets::muted_xs(
+                    cx,
+                    language.text(Message::SettingsAgentsHookConfirmHint),
+                ))
+                .child(widgets::muted_xs(cx, hook.label()))
                 .children(commands)
                 .child(
                     div()
                         .flex()
                         .gap_3()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "settings-agent-hook-confirm-retry-{slug}"
-                                )))
-                                .debug_selector(move || {
-                                    format!("settings-agent-hook-confirm-retry-{slug}")
-                                })
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().accent)
-                                .child(language.text(Message::SettingsAgentsConfirmStatusline))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |_view, _, _, cx| {
-                                        let Some(root_handle) = retry_root.upgrade() else {
-                                            return;
-                                        };
-                                        root_handle.update(cx, |root, cx| {
-                                            root.confirm_agent_hook_apply(hook, cx);
-                                        });
-                                    }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "settings-agent-hook-confirm-cancel-{slug}"
-                                )))
-                                .debug_selector(move || {
-                                    format!("settings-agent-hook-confirm-cancel-{slug}")
-                                })
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().foreground)
-                                .child(language.text(Message::SettingsAgentsHookConfirmCancel))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |_view, _, _, cx| {
-                                        let Some(root_handle) = cancel_root.upgrade() else {
-                                            return;
-                                        };
-                                        root_handle.update(cx, |root, cx| {
-                                            root.cancel_agent_hook_confirmation(hook, cx);
-                                        });
-                                    }),
-                                ),
-                        ),
+                        .child(root_action_trigger(
+                            cx,
+                            format!("settings-agent-hook-confirm-retry-{slug}"),
+                            language.text(Message::SettingsAgentsConfirmStatusline),
+                            cx.theme().accent,
+                            retry_root,
+                            move |root, cx| root.confirm_agent_hook_apply(hook, cx),
+                        ))
+                        .child(root_action_trigger(
+                            cx,
+                            format!("settings-agent-hook-confirm-cancel-{slug}"),
+                            language.text(Message::SettingsAgentsHookConfirmCancel),
+                            cx.theme().foreground,
+                            cancel_root,
+                            move |root, cx| root.cancel_agent_hook_confirmation(hook, cx),
+                        )),
                 )
                 .into_any_element()
         })
@@ -246,41 +223,20 @@ fn render_agent_hook_controls(
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child(language.text(Message::SettingsAgentsCleanupPending)),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(hook.label()),
-                        ),
+                        .child(widgets::warning_xs(
+                            cx,
+                            language.text(Message::SettingsAgentsCleanupPending),
+                        ))
+                        .child(widgets::muted_xs(cx, hook.label())),
                 )
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "settings-agent-hook-cleanup-retry-{slug}"
-                        )))
-                        .debug_selector(move || format!("settings-agent-hook-cleanup-retry-{slug}"))
-                        .text_xs()
-                        .cursor_pointer()
-                        .text_color(cx.theme().accent)
-                        .child(language.text(Message::SettingsAgentsCleanupRetry))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |_view, _, _, cx| {
-                                let Some(root_handle) = retry_root.upgrade() else {
-                                    return;
-                                };
-                                root_handle.update(cx, |root, cx| {
-                                    root.retry_agent_hook_cleanup(hook, cx);
-                                });
-                            }),
-                        ),
-                )
+                .child(root_action_trigger(
+                    cx,
+                    format!("settings-agent-hook-cleanup-retry-{slug}"),
+                    language.text(Message::SettingsAgentsCleanupRetry),
+                    cx.theme().accent,
+                    retry_root,
+                    move |root, cx| root.retry_agent_hook_cleanup(hook, cx),
+                ))
                 .into_any_element()
         })
         .collect::<Vec<_>>();
@@ -315,27 +271,21 @@ fn render_agent_hook_controls(
                         .flex_col()
                         .gap_1()
                         .child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().foreground)
-                                .child(name),
+                            widgets::sm_text(name).text_color(cx.theme().foreground),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .debug_selector(move || format!("settings-agent-{slug}-state"))
-                                .child(state),
+                            widgets::muted_xs(cx, state)
+                                .debug_selector(move || format!("settings-agent-{slug}-state")),
                         )
                         .when(is_applying, |element| {
                             element.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .debug_selector(move || {
-                                        format!("settings-agent-hook-applying-{slug}")
-                                    })
-                                    .child(language.text(Message::SettingsAgentsHookApplying)),
+                                widgets::muted_xs(
+                                    cx,
+                                    language.text(Message::SettingsAgentsHookApplying),
+                                )
+                                .debug_selector(move || {
+                                    format!("settings-agent-hook-applying-{slug}")
+                                }),
                             )
                         })
                         .when_some(failure, |element, failure| {
@@ -347,7 +297,8 @@ fn render_agent_hook_controls(
                                     .debug_selector(move || {
                                         format!("settings-agent-hook-failure-{slug}")
                                     })
-                                    .child(div().text_xs().text_color(cx.theme().danger).child(
+                                    .child(widgets::danger_xs(
+                                        cx,
                                         language.format(
                                             Message::SettingsAgentsHookFailureLine,
                                             &[
@@ -359,51 +310,20 @@ fn render_agent_hook_controls(
                                             ],
                                         ),
                                     ))
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!(
-                                                "settings-agent-hook-retry-{slug}"
-                                            )))
-                                            .debug_selector(move || {
-                                                format!("settings-agent-hook-retry-{slug}")
-                                            })
-                                            .text_xs()
-                                            .cursor_pointer()
-                                            .text_color(cx.theme().accent)
-                                            .child(language.text(Message::SettingsAgentsHookRetry))
-                                            .on_mouse_down(
-                                                MouseButton::Left,
-                                                cx.listener(move |_view, _, _, cx| {
-                                                    let Some(root_handle) = retry_root.upgrade()
-                                                    else {
-                                                        return;
-                                                    };
-                                                    root_handle.update(cx, |root, cx| {
-                                                        root.retry_agent_hook_apply(agent, cx);
-                                                    });
-                                                }),
-                                            ),
-                                    ),
+                                    .child(root_action_trigger(
+                                        cx,
+                                        format!("settings-agent-hook-retry-{slug}"),
+                                        language.text(Message::SettingsAgentsHookRetry),
+                                        cx.theme().accent,
+                                        retry_root,
+                                        move |root, cx| root.retry_agent_hook_apply(agent, cx),
+                                    )),
                             )
                         }),
                 )
-                .child(
+                .child(widgets::switch_track(
                     div()
                         .id(SharedString::from(format!("settings-agent-{slug}-toggle")))
-                        .w(ui::px(36.0))
-                        .h(ui::px(20.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if is_enabled {
-                            cx.theme().accent
-                        } else {
-                            cx.theme().border
-                        })
-                        .bg(if is_enabled {
-                            cx.theme().accent.opacity(0.35)
-                        } else {
-                            cx.theme().transparent
-                        })
                         .when(is_applying, |element| element.opacity(0.4))
                         .when(!is_applying, |element| element.cursor_pointer())
                         .debug_selector(move || format!("settings-agent-{slug}-toggle"))
@@ -419,20 +339,10 @@ fn render_agent_hook_controls(
                                     });
                                 }),
                             )
-                        })
-                        .child(
-                            div()
-                                .size(ui::px(14.0))
-                                .m(ui::px(3.0))
-                                .rounded_full()
-                                .when(is_enabled, |dot| dot.ml(ui::px(19.0)))
-                                .bg(if is_enabled {
-                                    cx.theme().accent
-                                } else {
-                                    cx.theme().muted_foreground
-                                }),
-                        ),
-                )
+                        }),
+                    cx,
+                    is_enabled,
+                ))
                 .into_any_element()
         })
         .collect::<Vec<_>>();
@@ -444,84 +354,71 @@ fn render_agent_hook_controls(
         .flex_col()
         .gap_1()
         .child(
-            div()
-                .id("settings-open-agent-roots")
-                .mb_2()
-                .px_2()
-                .h(ui::px(22.0))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_xs()
-                .cursor_pointer()
-                .debug_selector(|| "settings-open-agent-roots".to_owned())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |_view, _, window, cx| {
-                        let Some(root_handle) = roots_root.upgrade() else {
-                            return;
-                        };
-                        root_handle.update(cx, |root, cx| {
-                            if let Err(error) = root.open_agent_roots_dialog(window, cx) {
-                                log::warn!("Agent 根对话框打开失败: {error:?}");
-                            }
-                        });
-                    }),
-                )
-                .child(language.text(Message::SettingsAgentRootsOpen)),
+            widgets::action_trigger(
+                cx,
+                "settings-open-agent-roots",
+                language.text(Message::SettingsAgentRootsOpen),
+                move |_view, window, cx| {
+                    let Some(root_handle) = roots_root.upgrade() else {
+                        return;
+                    };
+                    root_handle.update(cx, |root, cx| {
+                        if let Err(error) = root.open_agent_roots_dialog(window, cx) {
+                            log::warn!("Agent 根对话框打开失败: {error:?}");
+                        }
+                    });
+                },
+            )
+            .mb_2()
+            .px_2()
+            .h(ui::px(22.0))
+            .flex()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .into_any_element(),
         )
-        .child(
-            div()
-                .pb_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsAgentsDescription)),
-        )
+        .child(widgets::muted_xs(cx, language.text(Message::SettingsAgentsDescription)).pb_2())
         .children(usage_block)
         .when(failed, |element| {
             element.child(
-                div()
+                widgets::danger_xs(cx, language.text(Message::SettingsAgentsApplyFailed))
                     .pb_2()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .debug_selector(|| "settings-agents-error".to_owned())
-                    .child(language.text(Message::SettingsAgentsApplyFailed)),
+                    .debug_selector(|| "settings-agents-error".to_owned()),
             )
         })
         .children(confirmation_blocks)
         .children(cleanup_blocks)
         .child(
-            div()
-                .id("settings-agents-refresh")
-                .mb_2()
-                .px_2()
-                .h(ui::px(22.0))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_xs()
-                .cursor_pointer()
-                .debug_selector(|| "settings-agents-refresh".to_owned())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |_view, _, _, cx| {
-                        let Some(root_handle) = refresh_root.upgrade() else {
-                            return;
-                        };
-                        root_handle.update(cx, |root, cx| {
-                            root.request_agent_hooks_inspect(cx);
-                        });
-                    }),
-                )
-                .child(if inspecting {
+            widgets::action_trigger(
+                cx,
+                "settings-agents-refresh",
+                if inspecting {
                     language.text(Message::SettingsAgentsChecking)
                 } else {
                     language.text(Message::SettingsAgentsRefreshState)
-                }),
+                },
+                move |_view, _window, cx| {
+                    let Some(root_handle) = refresh_root.upgrade() else {
+                        return;
+                    };
+                    root_handle.update(cx, |root, cx| {
+                        root.request_agent_hooks_inspect(cx);
+                    });
+                },
+            )
+            .mb_2()
+            .px_2()
+            .h(ui::px(22.0))
+            .flex()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .into_any_element(),
         )
         .children(rows)
         .into_any_element()

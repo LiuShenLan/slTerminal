@@ -12,6 +12,7 @@ use gpui::{
 use gpui_component::ActiveTheme as _;
 
 use super::settings_overlay::SettingsView;
+use super::settings_overlay::widgets;
 use crate::i18n::Message;
 
 /// 仓库根许可全文；随可执行文件编译期嵌入。
@@ -73,26 +74,13 @@ pub(super) fn render_about_page(
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .child(crate::brand::NAME),
                 )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(version),
-                ),
+                .child(widgets::muted_xs(cx, version)),
         )
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsAboutLicenseType)),
-        )
-        .child(
-            div()
-                .pt_2()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsAboutLicenseText)),
-        )
+        .child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsAboutLicenseType),
+        ))
+        .child(widgets::muted_xs(cx, language.text(Message::SettingsAboutLicenseText)).pt_2())
         .child(
             div()
                 .debug_selector(|| "settings-about-license".to_owned())

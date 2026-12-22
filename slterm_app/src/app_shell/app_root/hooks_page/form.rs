@@ -19,6 +19,7 @@ use slterm_hooks::{HookEvent, HookHandlerType};
 
 use super::super::AppRoot;
 use super::super::settings_overlay::SettingsView;
+use super::super::settings_overlay::widgets;
 use crate::ai_hook::draft_host::HooksDraftKey;
 use crate::ai_hook::editor::HooksEditError;
 use crate::ai_hook::editor::{
@@ -223,11 +224,30 @@ fn handler_object_mut(
         .ok_or_else(|| "handler missing".to_owned())
 }
 
-/// 表单样式按钮；点击行为由调用方附加。
-fn action_button(id: String, label: SharedString, color: Hsla) -> gpui::Stateful<gpui::Div> {
-    let selector = id.clone();
+fn field_label<T: 'static>(cx: &Context<'_, T>, label: &'static str) -> gpui::Div {
+    widgets::muted_xs(cx, label).w(ui::px(180.0))
+}
+
+fn field_input(input: &Entity<InputState>, selector: String) -> gpui::Div {
     div()
-        .id(SharedString::from(id))
+        .w(ui::px(300.0))
+        .debug_selector(move || selector.clone())
+        .child(Input::new(input))
+}
+
+fn field_error<T: 'static>(cx: &Context<'_, T>, selector: String, error: String) -> gpui::Div {
+    widgets::danger_xs(cx, error).debug_selector(move || selector.clone())
+}
+
+/// 表单样式按钮：统一尺寸、边框与点击身份。
+fn form_action_button(
+    cx: &Context<'_, SettingsView>,
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    color: Hsla,
+    action: impl Fn(&mut SettingsView, &mut Window, &mut Context<'_, SettingsView>) + 'static,
+) -> AnyElement {
+    widgets::action_trigger(cx, id, label, action)
         .px_2()
         .h(ui::px(20.0))
         .flex()
@@ -236,9 +256,7 @@ fn action_button(id: String, label: SharedString, color: Hsla) -> gpui::Stateful
         .border_1()
         .border_color(color)
         .text_xs()
-        .cursor_pointer()
-        .debug_selector(move || selector)
-        .child(label)
+        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -323,16 +341,14 @@ pub(super) fn render_hooks_form(
         .into_iter()
         .map(|event| {
             let name = event.as_str().to_owned();
-            let selector = format!("settings-hooks-add-event-{name}");
             let event_for_click = name.clone();
-            action_button(selector, SharedString::from(name), cx.theme().border)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, _, cx| {
-                        view.add_form_event(event_for_click.clone(), cx)
-                    }),
-                )
-                .into_any_element()
+            form_action_button(
+                cx,
+                format!("settings-hooks-add-event-{name}"),
+                SharedString::from(name),
+                cx.theme().border,
+                move |view, _window, cx| view.add_form_event(event_for_click.clone(), cx),
+            )
         })
         .collect::<Vec<_>>();
     children.push(
@@ -430,21 +446,13 @@ fn render_event_node(
                     if collapsed { "▸" } else { "▾" }
                 ))),
         )
-        .child(
-            action_button(
-                remove_selector,
-                language
-                    .text(Message::SettingsAgentsHooksRemoveEvent)
-                    .into(),
-                cx.theme().danger,
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, _, _, cx| {
-                    view.remove_form_event(event_for_remove.clone(), cx)
-                }),
-            ),
-        );
+        .child(form_action_button(
+            cx,
+            remove_selector,
+            language.text(Message::SettingsAgentsHooksRemoveEvent),
+            cx.theme().danger,
+            move |view, _window, cx| view.remove_form_event(event_for_remove.clone(), cx),
+        ));
     let mut node = div()
         .flex()
         .flex_col()
@@ -473,17 +481,13 @@ fn render_event_node(
             ));
         }
         let event_for_group = event_owned.clone();
-        node = node.child(
-            action_button(
-                format!("settings-hooks-add-group-{event}"),
-                language.text(Message::SettingsAgentsFormAddGroup).into(),
-                cx.theme().border,
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, _, _, cx| view.add_form_group(event_for_group.clone(), cx)),
-            ),
-        );
+        node = node.child(form_action_button(
+            cx,
+            format!("settings-hooks-add-group-{event}"),
+            language.text(Message::SettingsAgentsFormAddGroup),
+            cx.theme().border,
+            move |view, _window, cx| view.add_form_group(event_for_group.clone(), cx),
+        ));
     }
     node.into_any_element()
 }
@@ -587,20 +591,17 @@ fn render_group_node(
         .into_iter()
         .map(|kind| {
             let event = event.to_owned();
-            let selector = format!(
-                "settings-hooks-add-handler-{event}-{group_index}-{}",
-                kind.as_str()
-            );
-            action_button(
-                selector,
-                language.text(handler_type_message(kind)).into(),
+            form_action_button(
+                cx,
+                format!(
+                    "settings-hooks-add-handler-{event}-{group_index}-{}",
+                    kind.as_str()
+                ),
+                language.text(handler_type_message(kind)),
                 cx.theme().border,
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, _, _, cx| {
+                move |view, _window, cx| {
                     view.begin_pending_handler(event.clone(), group_index, kind, cx)
-                }),
+                },
             )
         })
         .collect::<Vec<_>>();
@@ -636,20 +637,13 @@ fn render_group_node(
     }
 
     let event_for_remove = event.to_owned();
-    children.push(
-        action_button(
-            format!("settings-hooks-remove-group-{event}-{group_index}"),
-            language.text(Message::SettingsAgentsFormRemoveGroup).into(),
-            cx.theme().danger,
-        )
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, _, cx| {
-                view.remove_form_group(event_for_remove.clone(), group_index, cx)
-            }),
-        )
-        .into_any_element(),
-    );
+    children.push(form_action_button(
+        cx,
+        format!("settings-hooks-remove-group-{event}-{group_index}"),
+        language.text(Message::SettingsAgentsFormRemoveGroup),
+        cx.theme().danger,
+        move |view, _window, cx| view.remove_form_group(event_for_remove.clone(), group_index, cx),
+    ));
 
     div()
         .flex()
@@ -714,26 +708,20 @@ fn render_handler_node(
                     .text_color(cx.theme().foreground)
                     .child(language.text(handler_type_message(kind))),
             )
-            .child(
-                action_button(
-                    format!("settings-hooks-remove-handler-{event}-{group_index}-{handler_index}"),
-                    language
-                        .text(Message::SettingsAgentsFormRemoveHandler)
-                        .into(),
-                    cx.theme().danger,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, _, cx| {
-                        view.remove_form_handler(
-                            event_for_remove.clone(),
-                            group_index,
-                            handler_index,
-                            cx,
-                        )
-                    }),
-                ),
-            )
+            .child(form_action_button(
+                cx,
+                format!("settings-hooks-remove-handler-{event}-{group_index}-{handler_index}"),
+                language.text(Message::SettingsAgentsFormRemoveHandler),
+                cx.theme().danger,
+                move |view, _window, cx| {
+                    view.remove_form_handler(
+                        event_for_remove.clone(),
+                        group_index,
+                        handler_index,
+                        cx,
+                    )
+                },
+            ))
             .into_any_element(),
     ];
     let path = format!("{event}[{group_index}].hooks[{handler_index}]");
@@ -800,13 +788,7 @@ fn render_handler_field(
             let selector = selector.clone();
             move || selector.clone()
         })
-        .child(
-            div()
-                .text_xs()
-                .w(ui::px(180.0))
-                .text_color(cx.theme().muted_foreground)
-                .child(SharedString::from(label)),
-        );
+        .child(field_label(cx, label));
     let mut error: Option<String> = None;
     if field.kind() == crate::ai_hook::editor::FieldKind::Flag {
         let value = match load_flag(handler, field, language, path) {
@@ -819,20 +801,6 @@ fn render_handler_field(
         let event_for_toggle = event.to_owned();
         let toggle = div()
             .id(SharedString::from(selector.clone()))
-            .w(ui::px(36.0))
-            .h(ui::px(20.0))
-            .rounded_full()
-            .border_1()
-            .border_color(if value {
-                cx.theme().accent
-            } else {
-                cx.theme().border
-            })
-            .bg(if value {
-                cx.theme().accent.opacity(0.35)
-            } else {
-                cx.theme().transparent
-            })
             .cursor_pointer()
             .debug_selector({
                 let selector = selector.clone();
@@ -850,20 +818,8 @@ fn render_handler_field(
                         cx,
                     )
                 }),
-            )
-            .child(
-                div()
-                    .size(ui::px(14.0))
-                    .m(ui::px(3.0))
-                    .rounded_full()
-                    .when(value, |dot| dot.ml(ui::px(19.0)))
-                    .bg(if value {
-                        cx.theme().accent
-                    } else {
-                        cx.theme().muted_foreground
-                    }),
             );
-        row = row.child(toggle);
+        row = row.child(widgets::switch_track(toggle, cx, value));
     } else {
         let (initial, load_error) = match load_field_text(handler, field, language, path) {
             Ok(text) => (text, None),
@@ -874,27 +830,10 @@ fn render_handler_field(
             error = Some(detail.to_owned());
         }
         let input = ensure_input(view, input_key, &initial, sync, None, language, window, cx);
-        row = row.child(
-            div()
-                .w(ui::px(300.0))
-                .debug_selector({
-                    let selector = format!("{selector}-input");
-                    move || selector.clone()
-                })
-                .child(Input::new(&input)),
-        );
+        row = row.child(field_input(&input, format!("{selector}-input")));
     }
     if let Some(error) = error {
-        row = row.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .debug_selector({
-                    let selector = format!("{selector}-error");
-                    move || selector.clone()
-                })
-                .child(SharedString::from(error)),
-        );
+        row = row.child(field_error(cx, format!("{selector}-error"), error));
     }
     row.into_any_element()
 }
@@ -911,13 +850,13 @@ fn render_pending_handler(
         return div().into_any_element();
     };
     let mut children: Vec<AnyElement> = vec![
-        div()
-            .text_xs()
-            .text_color(cx.theme().foreground)
-            .child(language.text(Message::SettingsAgentsHooksPendingTitle))
-            .child(SharedString::from(" · "))
-            .child(language.text(handler_type_message(pending.kind)))
-            .into_any_element(),
+        widgets::colored_xs(
+            cx.theme().foreground,
+            language.text(Message::SettingsAgentsHooksPendingTitle),
+        )
+        .child(SharedString::from(" · "))
+        .child(language.text(handler_type_message(pending.kind)))
+        .into_any_element(),
     ];
     for field in pending.kind.fields() {
         let label = language.text(field_message(*field));
@@ -930,56 +869,21 @@ fn render_pending_handler(
                 .unwrap_or(false);
             let field = *field;
             let selector = format!("settings-hooks-pending-toggle-{}", field.key());
+            let toggle = div()
+                .id(SharedString::from(selector.clone()))
+                .cursor_pointer()
+                .debug_selector(move || selector.clone())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |view, _, _, cx| view.toggle_pending_flag(field, cx)),
+                );
             children.push(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .w(ui::px(180.0))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(SharedString::from(label)),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(selector.clone()))
-                            .w(ui::px(36.0))
-                            .h(ui::px(20.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(if value {
-                                cx.theme().accent
-                            } else {
-                                cx.theme().border
-                            })
-                            .bg(if value {
-                                cx.theme().accent.opacity(0.35)
-                            } else {
-                                cx.theme().transparent
-                            })
-                            .cursor_pointer()
-                            .debug_selector(move || selector.clone())
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |view, _, _, cx| {
-                                    view.toggle_pending_flag(field, cx)
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .size(ui::px(14.0))
-                                    .m(ui::px(3.0))
-                                    .rounded_full()
-                                    .when(value, |dot| dot.ml(ui::px(19.0)))
-                                    .bg(if value {
-                                        cx.theme().accent
-                                    } else {
-                                        cx.theme().muted_foreground
-                                    }),
-                            ),
-                    )
+                    .child(field_label(cx, label))
+                    .child(widgets::switch_track(toggle, cx, value))
                     .into_any_element(),
             );
             continue;
@@ -999,45 +903,24 @@ fn render_pending_handler(
             .flex()
             .items_start()
             .gap_2()
-            .child(
-                div()
-                    .text_xs()
-                    .w(ui::px(180.0))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(SharedString::from(label)),
-            )
-            .child(
-                div()
-                    .w(ui::px(300.0))
-                    .debug_selector({
-                        let selector =
-                            format!("settings-hooks-pending-field-{}-input", field.key());
-                        move || selector.clone()
-                    })
-                    .child(Input::new(&input)),
-            );
+            .child(field_label(cx, label))
+            .child(field_input(
+                &input,
+                format!("settings-hooks-pending-field-{}-input", field.key()),
+            ));
         if let Some(error) = error {
-            row = row.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .debug_selector({
-                        let selector =
-                            format!("settings-hooks-pending-field-{}-error", field.key());
-                        move || selector.clone()
-                    })
-                    .child(SharedString::from(error)),
-            );
+            row = row.child(field_error(
+                cx,
+                format!("settings-hooks-pending-field-{}-error", field.key()),
+                error,
+            ));
         }
         children.push(row.into_any_element());
     }
     if let Some(error) = view.hooks_form_mut().pending_error.clone() {
         children.push(
-            div()
-                .text_xs()
-                .text_color(cx.theme().danger)
+            widgets::danger_xs(cx, SharedString::from(error))
                 .debug_selector(|| "settings-hooks-pending-error".to_owned())
-                .child(SharedString::from(error))
                 .into_any_element(),
         );
     }
@@ -1045,30 +928,20 @@ fn render_pending_handler(
         div()
             .flex()
             .gap_2()
-            .child(
-                action_button(
-                    "settings-hooks-pending-add".to_owned(),
-                    language.text(Message::SettingsAgentsHooksPendingAdd).into(),
-                    cx.theme().accent,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, _, cx| view.commit_pending_handler(cx)),
-                ),
-            )
-            .child(
-                action_button(
-                    "settings-hooks-pending-cancel".to_owned(),
-                    language
-                        .text(Message::SettingsAgentsHooksPendingCancel)
-                        .into(),
-                    cx.theme().border,
-                )
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|view, _, _, cx| view.cancel_pending_handler(cx)),
-                ),
-            )
+            .child(form_action_button(
+                cx,
+                "settings-hooks-pending-add",
+                language.text(Message::SettingsAgentsHooksPendingAdd),
+                cx.theme().accent,
+                |view, _window, cx| view.commit_pending_handler(cx),
+            ))
+            .child(form_action_button(
+                cx,
+                "settings-hooks-pending-cancel",
+                language.text(Message::SettingsAgentsHooksPendingCancel),
+                cx.theme().border,
+                |view, _window, cx| view.cancel_pending_handler(cx),
+            ))
             .into_any_element(),
     );
     div()
@@ -1196,91 +1069,81 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn form_mutate(
+        &mut self,
+        mutate: impl FnOnce(&mut Value) -> Result<(), String>,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Result<(), String>> {
+        let key = self.hooks_form_key()?;
+        let root = self.root.upgrade()?;
+        Some(root.update(cx, |root, cx| {
+            root.mutate_hooks_draft_model(key, mutate, cx)
+        }))
+    }
+
+    fn reset_form_after_structural_edit(&mut self) {
+        let form = self.hooks_form_mut();
+        form.clear_pending();
+        form.reset_inputs();
+    }
+
     pub(super) fn add_form_event(&mut self, event: String, cx: &mut Context<'_, Self>) {
-        let Some(key) = self.hooks_form_key() else {
+        let result = self.form_mutate(
+            |model| {
+                let Some(events) = model.as_object_mut() else {
+                    return Err("hooks root is not an object".to_owned());
+                };
+                events
+                    .entry(event)
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                Ok(())
+            },
+            cx,
+        );
+        let Some(result) = result else {
             return;
         };
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        let result = root.update(cx, |root, cx| {
-            root.mutate_hooks_draft_model(
-                key,
-                |model| {
-                    let Some(events) = model.as_object_mut() else {
-                        return Err("hooks root is not an object".to_owned());
-                    };
-                    events
-                        .entry(event.clone())
-                        .or_insert_with(|| Value::Array(Vec::new()));
-                    Ok(())
-                },
-                cx,
-            )
-        });
         match result {
-            Ok(()) => {
-                let form = self.hooks_form_mut();
-                form.clear_pending();
-                form.reset_inputs();
-            }
-            Err(error) => {
-                self.hooks_form_mut().pending_error = Some(error);
-            }
+            Ok(()) => self.reset_form_after_structural_edit(),
+            Err(error) => self.hooks_form_mut().pending_error = Some(error),
         }
         cx.notify();
     }
 
     pub(super) fn add_form_group(&mut self, event: String, cx: &mut Context<'_, Self>) {
-        let Some(key) = self.hooks_form_key() else {
+        let result = self.form_mutate(
+            |model| {
+                let groups = event_groups_mut(model, &event)?;
+                groups.push(serde_json::json!({"hooks": []}));
+                Ok(())
+            },
+            cx,
+        );
+        let Some(result) = result else {
             return;
         };
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        let result = root.update(cx, |root, cx| {
-            root.mutate_hooks_draft_model(
-                key,
-                |model| {
-                    let groups = event_groups_mut(model, &event)?;
-                    groups.push(serde_json::json!({"hooks": []}));
-                    Ok(())
-                },
-                cx,
-            )
-        });
         if result.is_ok() {
-            let form = self.hooks_form_mut();
-            form.clear_pending();
-            form.reset_inputs();
+            self.reset_form_after_structural_edit();
         }
         cx.notify();
     }
 
     pub(super) fn remove_form_event(&mut self, event: String, cx: &mut Context<'_, Self>) {
-        let Some(key) = self.hooks_form_key() else {
+        let result = self.form_mutate(
+            |model| {
+                let Some(events) = model.as_object_mut() else {
+                    return Err("hooks root is not an object".to_owned());
+                };
+                events.remove(&event);
+                Ok(())
+            },
+            cx,
+        );
+        let Some(result) = result else {
             return;
         };
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        let result = root.update(cx, |root, cx| {
-            root.mutate_hooks_draft_model(
-                key,
-                |model| {
-                    let Some(events) = model.as_object_mut() else {
-                        return Err("hooks root is not an object".to_owned());
-                    };
-                    events.remove(&event);
-                    Ok(())
-                },
-                cx,
-            )
-        });
         if result.is_ok() {
-            let form = self.hooks_form_mut();
-            form.clear_pending();
-            form.reset_inputs();
+            self.reset_form_after_structural_edit();
         }
         cx.notify();
     }
@@ -1291,29 +1154,21 @@ impl SettingsView {
         group: usize,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(key) = self.hooks_form_key() else {
+        let result = self.form_mutate(
+            |model| {
+                let groups = event_groups_mut(model, &event)?;
+                if group < groups.len() {
+                    groups.remove(group);
+                }
+                Ok(())
+            },
+            cx,
+        );
+        let Some(result) = result else {
             return;
         };
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        let result = root.update(cx, |root, cx| {
-            root.mutate_hooks_draft_model(
-                key,
-                |model| {
-                    let groups = event_groups_mut(model, &event)?;
-                    if group < groups.len() {
-                        groups.remove(group);
-                    }
-                    Ok(())
-                },
-                cx,
-            )
-        });
         if result.is_ok() {
-            let form = self.hooks_form_mut();
-            form.clear_pending();
-            form.reset_inputs();
+            self.reset_form_after_structural_edit();
         }
         cx.notify();
     }
@@ -1325,33 +1180,24 @@ impl SettingsView {
         handler: usize,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(key) = self.hooks_form_key() else {
+        let result = self.form_mutate(
+            |model| {
+                let groups = event_groups_mut(model, &event)?;
+                let group_object = group_object_mut(groups, group)?;
+                if let Some(handlers) = group_object.get_mut("hooks").and_then(Value::as_array_mut)
+                    && handler < handlers.len()
+                {
+                    handlers.remove(handler);
+                }
+                Ok(())
+            },
+            cx,
+        );
+        let Some(result) = result else {
             return;
         };
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        let result = root.update(cx, |root, cx| {
-            root.mutate_hooks_draft_model(
-                key,
-                |model| {
-                    let groups = event_groups_mut(model, &event)?;
-                    let group_object = group_object_mut(groups, group)?;
-                    if let Some(handlers) =
-                        group_object.get_mut("hooks").and_then(Value::as_array_mut)
-                        && handler < handlers.len()
-                    {
-                        handlers.remove(handler);
-                    }
-                    Ok(())
-                },
-                cx,
-            )
-        });
         if result.is_ok() {
-            let form = self.hooks_form_mut();
-            form.clear_pending();
-            form.reset_inputs();
+            self.reset_form_after_structural_edit();
         }
         cx.notify();
     }
@@ -1365,15 +1211,8 @@ impl SettingsView {
         value: bool,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(key) = self.hooks_form_key() else {
-            return;
-        };
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        let result = root.update(cx, |root, cx| {
-            root.mutate_hooks_draft_model(
-                key,
+        if self
+            .form_mutate(
                 |model| {
                     let groups = event_groups_mut(model, &event)?;
                     let group_object = group_object_mut(groups, group)?;
@@ -1383,8 +1222,10 @@ impl SettingsView {
                 },
                 cx,
             )
-        });
-        let _ = result;
+            .is_none()
+        {
+            return;
+        }
         cx.notify();
     }
 
@@ -1441,33 +1282,24 @@ impl SettingsView {
             cx.notify();
             return;
         }
-        let Some(key) = self.hooks_form_key() else {
+        let result = self.form_mutate(
+            |model| {
+                let groups = event_groups_mut(model, &pending.event)?;
+                let group_object = group_object_mut(groups, pending.group)?;
+                let Some(handlers) = group_object.get_mut("hooks").and_then(Value::as_array_mut)
+                else {
+                    return Err("matcher group lacks hooks".to_owned());
+                };
+                handlers.push(Value::Object(pending.handler.clone()));
+                Ok(())
+            },
+            cx,
+        );
+        let Some(result) = result else {
             return;
         };
-        let Some(root) = self.root.upgrade() else {
-            return;
-        };
-        let result = root.update(cx, |root, cx| {
-            root.mutate_hooks_draft_model(
-                key,
-                |model| {
-                    let groups = event_groups_mut(model, &pending.event)?;
-                    let group_object = group_object_mut(groups, pending.group)?;
-                    let Some(handlers) =
-                        group_object.get_mut("hooks").and_then(Value::as_array_mut)
-                    else {
-                        return Err("matcher group lacks hooks".to_owned());
-                    };
-                    handlers.push(Value::Object(pending.handler.clone()));
-                    Ok(())
-                },
-                cx,
-            )
-        });
         if result.is_ok() {
-            let form = self.hooks_form_mut();
-            form.clear_pending();
-            form.reset_inputs();
+            self.reset_form_after_structural_edit();
         }
         cx.notify();
     }

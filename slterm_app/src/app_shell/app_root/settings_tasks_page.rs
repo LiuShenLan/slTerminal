@@ -16,6 +16,7 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 
 use super::settings_overlay::SettingsView;
+use super::settings_overlay::widgets;
 
 impl SettingsView {
     /// 后台任务页：任务清单来自注册表，启停立即提交，周期显示当前运行值。
@@ -84,12 +85,7 @@ impl SettingsView {
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(schedule),
-                                    )
+                                    .child(widgets::muted_xs(cx, schedule))
                                     .when(editable, |row| {
                                         row.child(
                                             div()
@@ -115,45 +111,35 @@ impl SettingsView {
                                         )
                                     })
                                     .when(self.task_interval_errors.contains(task_id), |row| {
-                                        row.child(
-                                            div().text_xs().text_color(cx.theme().danger).child(
-                                                format!(
-                                                    "{}–{}",
-                                                    def.interval_min, def.interval_max
-                                                ),
-                                            ),
-                                        )
+                                        row.child(widgets::danger_xs(
+                                            cx,
+                                            format!("{}–{}", def.interval_min, def.interval_max),
+                                        ))
                                     }),
                             )
                             .children(plan_summary.map(|summary| {
-                                div()
-                                    .debug_selector(|| {
-                                        "settings-task-summary-planBalance".to_owned()
-                                    })
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(summary)
+                                widgets::muted_xs(cx, summary).debug_selector(|| {
+                                    "settings-task-summary-planBalance".to_owned()
+                                })
                             })),
                     )
                     .when(task_id == crate::background_tasks::PLAN_BALANCE, |row| {
                         row.child(
-                            div()
-                                .id("settings-task-view-planBalance")
-                                .debug_selector(|| "settings-task-view-planBalance".to_owned())
-                                .px_2()
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().accent)
-                                .child(language.text(crate::i18n::Message::SettingsPlanBalanceView))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|view, _, _, cx| {
-                                        view.select_page(
-                                            crate::settings_state::SettingsPageId::PlanBalance,
-                                            cx,
-                                        );
-                                    }),
-                                ),
+                            widgets::action_trigger(
+                                cx,
+                                "settings-task-view-planBalance",
+                                language.text(crate::i18n::Message::SettingsPlanBalanceView),
+                                |view, _window, cx| {
+                                    view.select_page(
+                                        crate::settings_state::SettingsPageId::PlanBalance,
+                                        cx,
+                                    );
+                                },
+                            )
+                            .px_2()
+                            .text_xs()
+                            .text_color(cx.theme().accent)
+                            .into_any_element(),
                         )
                     })
                     .child(

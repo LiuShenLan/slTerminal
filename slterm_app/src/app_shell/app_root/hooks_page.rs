@@ -19,6 +19,7 @@ use slterm_workspace::ProjectId;
 
 use super::AppRoot;
 use super::settings_overlay::SettingsView;
+use super::settings_overlay::widgets;
 use super::task_service::{CancellationToken, TaskId};
 use crate::ai_hook::draft::DraftParseError;
 use crate::ai_hook::draft_host::{HooksDraft, HooksDraftKey, HooksDraftLayer, HooksDraftOwner};
@@ -210,31 +211,13 @@ impl HooksEditorState {
     }
 
     fn keys_for_owner(&self, owner: HooksDraftOwner) -> BTreeSet<HooksDraftKey> {
-        let mut keys = BTreeSet::new();
-        keys.extend(self.documents.keys().copied());
-        keys.extend(self.loading.iter().copied());
-        keys.extend(self.errors.keys().copied());
-        keys.extend(self.external_modified.iter().copied());
-        keys.extend(self.external_checks.iter().copied());
-        keys.extend(self.saving.iter().copied());
-        if let Some(key) = self.saved_hint {
-            keys.insert(key);
-        }
+        let mut keys = self.all_keys();
         keys.retain(|key| key.owner == owner);
         keys
     }
 
     fn keys_for_project(&self, project: ProjectId) -> BTreeSet<HooksDraftKey> {
-        let mut keys = BTreeSet::new();
-        keys.extend(self.documents.keys().copied());
-        keys.extend(self.loading.iter().copied());
-        keys.extend(self.errors.keys().copied());
-        keys.extend(self.external_modified.iter().copied());
-        keys.extend(self.external_checks.iter().copied());
-        keys.extend(self.saving.iter().copied());
-        if let Some(key) = self.saved_hint {
-            keys.insert(key);
-        }
+        let mut keys = self.all_keys();
         keys.retain(|key| key.layer.project() == Some(project));
         keys
     }
@@ -290,6 +273,41 @@ pub(super) enum HooksConfirm {
     Discard,
 }
 
+/// Hooks 页文字按钮：统一边框、高度与禁用态透明度。
+fn hooks_action_button(
+    cx: &Context<'_, SettingsView>,
+    id: &'static str,
+    label: &'static str,
+    border_color: gpui::Hsla,
+    enabled: bool,
+    action: impl Fn(&mut SettingsView, &mut Window, &mut Context<'_, SettingsView>) + 'static,
+) -> AnyElement {
+    let element = div()
+        .id(id)
+        .debug_selector(move || id.to_owned())
+        .px_2()
+        .h(ui::px(24.0))
+        .flex()
+        .items_center()
+        .rounded_md()
+        .border_1()
+        .border_color(border_color)
+        .text_xs()
+        .when(!enabled, |element| element.opacity(0.4))
+        .child(label);
+    if enabled {
+        element
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, window, cx| action(view, window, cx)),
+            )
+            .into_any_element()
+    } else {
+        element.into_any_element()
+    }
+}
+
 /// Hooks 确认动作按钮：只渲染文本按钮并复用统一按钮语义。
 fn hooks_confirm_button(
     cx: &mut Context<'_, SettingsView>,
@@ -299,30 +317,22 @@ fn hooks_confirm_button(
     color: gpui::Hsla,
     action: impl Fn(&mut SettingsView, &mut AppRoot, &mut Context<'_, AppRoot>) + 'static,
 ) -> AnyElement {
-    div()
-        .id(selector)
-        .debug_selector(move || selector.to_owned())
-        .px_2()
-        .h(ui::px(22.0))
-        .flex()
-        .items_center()
-        .rounded_md()
-        .border_1()
-        .border_color(color)
-        .text_xs()
-        .text_color(color)
-        .cursor_pointer()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, _, cx| {
-                let Some(root) = root.upgrade() else {
-                    return;
-                };
-                root.update(cx, |root, cx| action(view, root, cx));
-            }),
-        )
-        .child(label)
-        .into_any_element()
+    widgets::action_trigger(cx, selector, label, move |view, _window, cx| {
+        let Some(root) = root.upgrade() else {
+            return;
+        };
+        root.update(cx, |root, cx| action(view, root, cx));
+    })
+    .px_2()
+    .h(ui::px(22.0))
+    .flex()
+    .items_center()
+    .rounded_md()
+    .border_1()
+    .border_color(color)
+    .text_xs()
+    .text_color(color)
+    .into_any_element()
 }
 
 pub(super) fn render_hooks_page(
@@ -410,36 +420,15 @@ pub(super) fn render_hooks_page(
         .map(|layer| {
             let selected = layer == selected_layer;
             let enabled = layer == HooksDraftLayer::User || project_layers_available;
-            let slug = layer_slug(layer);
-            div()
-                .id(SharedString::from(format!("settings-hooks-layer-{slug}")))
-                .px_2()
-                .h(ui::px(22.0))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .text_xs()
-                .border_color(if selected {
-                    cx.theme().accent
-                } else {
-                    cx.theme().border
-                })
-                .text_color(if !enabled {
-                    cx.theme().muted_foreground.opacity(0.4)
-                } else if selected {
-                    cx.theme().foreground
-                } else {
-                    cx.theme().muted_foreground
-                })
-                .debug_selector(move || format!("settings-hooks-layer-{slug}"))
-                .when(enabled, |element| {
-                    element.cursor_pointer().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| view.set_hooks_layer(layer, cx)),
-                    )
-                })
-                .child(language.text(layer_label(layer)))
+            widgets::pill_button(
+                cx,
+                format!("settings-hooks-layer-{}", layer_slug(layer)),
+                language.text(layer_label(layer)),
+                selected,
+                enabled,
+                widgets::PillDisabled::DimText,
+                move |view, _, cx| view.set_hooks_layer(layer, cx),
+            )
         })
         .collect::<Vec<_>>();
 
@@ -448,36 +437,15 @@ pub(super) fn render_hooks_page(
         .map(|candidate| {
             let selected = candidate == mode;
             let enabled = candidate != HooksEditMode::Form || form_available;
-            let slug = candidate.slug();
-            div()
-                .id(SharedString::from(format!("settings-hooks-mode-{slug}")))
-                .px_2()
-                .h(ui::px(22.0))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .text_xs()
-                .border_color(if selected {
-                    cx.theme().accent
-                } else {
-                    cx.theme().border
-                })
-                .text_color(if !enabled {
-                    cx.theme().muted_foreground.opacity(0.4)
-                } else if selected {
-                    cx.theme().foreground
-                } else {
-                    cx.theme().muted_foreground
-                })
-                .debug_selector(move || format!("settings-hooks-mode-{slug}"))
-                .when(enabled, |element| {
-                    element.cursor_pointer().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| view.set_hooks_mode(candidate, cx)),
-                    )
-                })
-                .child(language.text(candidate.message()))
+            widgets::pill_button(
+                cx,
+                format!("settings-hooks-mode-{}", candidate.slug()),
+                language.text(candidate.message()),
+                selected,
+                enabled,
+                widgets::PillDisabled::DimText,
+                move |view, _, cx| view.set_hooks_mode(candidate, cx),
+            )
         })
         .collect::<Vec<_>>();
 
@@ -497,11 +465,8 @@ pub(super) fn render_hooks_page(
         .into_iter()
         .enumerate()
         .map(|(index, text)| {
-            div()
-                .text_xs()
-                .text_color(cx.theme().danger)
+            widgets::danger_xs(cx, SharedString::from(text))
                 .debug_selector(move || format!("settings-hooks-diagnostic-{index}"))
-                .child(SharedString::from(text))
                 .into_any_element()
         })
         .collect::<Vec<_>>();
@@ -526,11 +491,8 @@ pub(super) fn render_hooks_page(
         form::render_hooks_form(view, model.as_ref(), key, generation, language, window, cx)
     });
     let loading_reason = (draft_text.is_none() && error.is_none()).then(|| {
-        div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
+        widgets::muted_xs(cx, language.text(Message::SettingsAgentsHooksLoading))
             .debug_selector(|| "settings-hooks-loading".to_owned())
-            .child(language.text(Message::SettingsAgentsHooksLoading))
             .into_any_element()
     });
 
@@ -545,12 +507,10 @@ pub(super) fn render_hooks_page(
         .flex()
         .flex_col()
         .gap_2()
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsAgentsEditorDescription)),
-        )
+        .child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsAgentsEditorDescription),
+        ))
         .child(
             div()
                 .flex()
@@ -567,62 +527,50 @@ pub(super) fn render_hooks_page(
         )
         .when(selected_layer == HooksDraftLayer::User, |element| {
             element.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .debug_selector(|| "settings-hooks-user-warning".to_owned())
-                    .child(language.text(Message::SettingsAgentsHooksUserWarning)),
+                widgets::danger_xs(cx, language.text(Message::SettingsAgentsHooksUserWarning))
+                    .debug_selector(|| "settings-hooks-user-warning".to_owned()),
             )
         })
         .when(!form_available && mode == HooksEditMode::Json, |element| {
             element.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .debug_selector(|| "settings-hooks-form-disabled".to_owned())
-                    .child(language.text(Message::SettingsAgentsHooksFormDisabled)),
+                widgets::muted_xs(cx, language.text(Message::SettingsAgentsHooksFormDisabled))
+                    .debug_selector(|| "settings-hooks-form-disabled".to_owned()),
             )
         })
         .when(saved_just_now, |element| {
             element.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .debug_selector(|| "settings-hooks-saved-hint".to_owned())
-                    .child(language.text(Message::SettingsAgentsHooksSavedRestart)),
+                widgets::muted_xs(cx, language.text(Message::SettingsAgentsHooksSavedRestart))
+                    .debug_selector(|| "settings-hooks-saved-hint".to_owned()),
             )
         })
         .when(
             view.hooks_project().is_some() && !project_layers_available,
             |element| {
                 element.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().danger)
-                        .debug_selector(|| "settings-hooks-root-unavailable".to_owned())
-                        .child(language.text(Message::SettingsAgentsHooksRootUnavailable)),
+                    widgets::danger_xs(
+                        cx,
+                        language.text(Message::SettingsAgentsHooksRootUnavailable),
+                    )
+                    .debug_selector(|| "settings-hooks-root-unavailable".to_owned()),
                 )
             },
         )
         .when(owned > 0, |element| {
             element.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .debug_selector(|| "settings-hooks-owned".to_owned())
-                    .child(language.format(
+                widgets::muted_xs(
+                    cx,
+                    language.format(
                         Message::SettingsAgentsEditorOwned,
                         &[("count", &owned.to_string())],
-                    )),
+                    ),
+                )
+                .debug_selector(|| "settings-hooks-owned".to_owned()),
             )
         })
         .when_some(error, |element, error| {
             element.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .debug_selector(|| "settings-hooks-error".to_owned())
-                    .child(hooks_error_text(language, &error)),
+                widgets::danger_xs(cx, hooks_error_text(language, &error))
+                    .debug_selector(|| "settings-hooks-error".to_owned()),
             )
         })
         .children(loading_reason)
@@ -636,34 +584,30 @@ pub(super) fn render_hooks_page(
                     .gap_1()
                     .debug_selector(|| "settings-hooks-diagnostics".to_owned())
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().danger)
-                            .debug_selector(|| "settings-hooks-diagnostic".to_owned())
-                            .child(SharedString::from(first)),
+                        widgets::danger_xs(cx, SharedString::from(first))
+                            .debug_selector(|| "settings-hooks-diagnostic".to_owned()),
                     )
                     .when(diagnostics_count > 1, |element| {
+                        let label = if diagnostics_expanded {
+                            language
+                                .text(Message::SettingsAgentsHooksDiagnosticsHide)
+                                .to_owned()
+                        } else {
+                            language.format(
+                                Message::SettingsAgentsHooksDiagnosticsShowAll,
+                                &[("count", &diagnostics_count.to_string())],
+                            )
+                        };
                         element.child(
-                            div()
-                                .id("settings-hooks-diagnostics-toggle")
-                                .text_xs()
-                                .cursor_pointer()
-                                .text_color(cx.theme().accent)
-                                .debug_selector(|| "settings-hooks-diagnostics-toggle".to_owned())
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|view, _, _, cx| view.toggle_hooks_diagnostics(cx)),
-                                )
-                                .child(if diagnostics_expanded {
-                                    language
-                                        .text(Message::SettingsAgentsHooksDiagnosticsHide)
-                                        .to_owned()
-                                } else {
-                                    language.format(
-                                        Message::SettingsAgentsHooksDiagnosticsShowAll,
-                                        &[("count", &diagnostics_count.to_string())],
-                                    )
-                                }),
+                            widgets::action_trigger(
+                                cx,
+                                "settings-hooks-diagnostics-toggle",
+                                label,
+                                |view, _window, cx| view.toggle_hooks_diagnostics(cx),
+                            )
+                            .text_xs()
+                            .text_color(cx.theme().accent)
+                            .into_any_element(),
                         )
                     })
                     .when(diagnostics_expanded, |element| {
@@ -692,115 +636,71 @@ pub(super) fn render_hooks_page(
             } else {
                 None
             };
-            let mut actions = div().flex().gap_2().child(
-                div()
-                    .id("settings-hooks-save")
-                    .px_2()
-                    .h(ui::px(24.0))
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if save_enabled {
-                        cx.theme().accent
+            let mut actions = div().flex().gap_2().child(hooks_action_button(
+                cx,
+                "settings-hooks-save",
+                language.text(Message::SettingsAgentsHooksSave),
+                if save_enabled {
+                    cx.theme().accent
+                } else {
+                    cx.theme().border
+                },
+                save_enabled,
+                move |_view, _window, cx| {
+                    let (Some(root), Some(key)) = (save_root.upgrade(), save_key) else {
+                        return;
+                    };
+                    root.update(cx, |root, cx| root.save_hooks_draft_for(key, cx));
+                },
+            ));
+            actions = actions.child(hooks_action_button(
+                cx,
+                "settings-hooks-discard",
+                language.text(Message::SettingsAgentsHooksDiscard),
+                if discard_enabled {
+                    cx.theme().border
+                } else {
+                    cx.theme().border.opacity(0.5)
+                },
+                discard_enabled,
+                move |view, _window, cx| {
+                    if let Some(key) = discard_key {
+                        view.hooks_confirm = Some((key, HooksConfirm::Discard));
+                        cx.notify();
+                    }
+                },
+            ));
+            actions = actions.child(hooks_action_button(
+                cx,
+                "settings-hooks-reload",
+                language.text(Message::SettingsAgentsHooksReload),
+                cx.theme().border,
+                true,
+                move |view, _window, cx| {
+                    let (Some(root), Some(key)) = (reload_root.upgrade(), reload_key) else {
+                        return;
+                    };
+                    if view.hooks_confirm.is_some() {
+                        return;
+                    }
+                    let dirty = root
+                        .read(cx)
+                        .hook_drafts
+                        .get(key)
+                        .is_some_and(|draft| draft.dirty());
+                    if dirty {
+                        view.hooks_confirm = Some((key, HooksConfirm::Reload));
+                        cx.notify();
                     } else {
-                        cx.theme().border
-                    })
-                    .text_xs()
-                    .when(save_enabled, |element| element.cursor_pointer())
-                    .when(!save_enabled, |element| element.opacity(0.4))
-                    .debug_selector(|| "settings-hooks-save".to_owned())
-                    .when(save_enabled, |element| {
-                        element.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |_view, _, _, cx| {
-                                let (Some(root), Some(key)) = (save_root.upgrade(), save_key)
-                                else {
-                                    return;
-                                };
-                                root.update(cx, |root, cx| root.save_hooks_draft_for(key, cx));
-                            }),
-                        )
-                    })
-                    .child(language.text(Message::SettingsAgentsHooksSave)),
-            );
-            actions = actions.child(
-                div()
-                    .id("settings-hooks-discard")
-                    .px_2()
-                    .h(ui::px(24.0))
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(if discard_enabled {
-                        cx.theme().border
-                    } else {
-                        cx.theme().border.opacity(0.5)
-                    })
-                    .text_xs()
-                    .when(discard_enabled, |element| element.cursor_pointer())
-                    .when(!discard_enabled, |element| element.opacity(0.4))
-                    .debug_selector(|| "settings-hooks-discard".to_owned())
-                    .when(discard_enabled, |element| {
-                        element.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, _, cx| {
-                                if let Some(key) = discard_key {
-                                    view.hooks_confirm = Some((key, HooksConfirm::Discard));
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                    })
-                    .child(language.text(Message::SettingsAgentsHooksDiscard)),
-            );
-            actions = actions.child(
-                div()
-                    .id("settings-hooks-reload")
-                    .px_2()
-                    .h(ui::px(24.0))
-                    .flex()
-                    .items_center()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .text_xs()
-                    .cursor_pointer()
-                    .debug_selector(|| "settings-hooks-reload".to_owned())
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |view, _, _, cx| {
-                            let (Some(root), Some(key)) = (reload_root.upgrade(), reload_key)
-                            else {
-                                return;
-                            };
-                            if view.hooks_confirm.is_some() {
-                                return;
-                            }
-                            let dirty = root
-                                .read(cx)
-                                .hook_drafts
-                                .get(key)
-                                .is_some_and(|draft| draft.dirty());
-                            if dirty {
-                                view.hooks_confirm = Some((key, HooksConfirm::Reload));
-                                cx.notify();
-                            } else {
-                                root.update(cx, |root, cx| root.reload_hooks_draft_for(key, cx));
-                            }
-                        }),
-                    )
-                    .child(language.text(Message::SettingsAgentsHooksReload)),
-            );
+                        root.update(cx, |root, cx| root.reload_hooks_draft_for(key, cx));
+                    }
+                },
+            ));
             let mut block = div().flex().flex_col().gap_1().child(actions);
             if let Some(reason) = reason {
                 block = block.child(
-                    div()
-                        .debug_selector(|| "settings-hooks-save-blocked".to_owned())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(reason)),
+                    widgets::muted_xs(cx, language.text(reason))
+                        .debug_selector(|| "settings-hooks-save-blocked".to_owned()),
                 );
             }
             if let Some((_, confirm)) = view.hooks_confirm {
@@ -823,12 +723,7 @@ pub(super) fn render_hooks_page(
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().warning)
-                                .child(language.text(prompt)),
-                        )
+                        .child(widgets::warning_xs(cx, language.text(prompt)))
                         .child(
                             div()
                                 .flex()
@@ -1010,23 +905,35 @@ impl AppRoot {
     }
 
     fn hooks_layer_path(&self, layer: HooksDraftLayer) -> Result<PathBuf, HooksPageError> {
-        match layer {
-            HooksDraftLayer::User => Ok(self.hooks_claude_dir()?.join("settings.json")),
-            HooksDraftLayer::Project(project) => {
-                let project = self
-                    .snapshot
-                    .registry()
-                    .project(project)
-                    .ok_or(HooksPageError::ProjectMissing)?;
-                Ok(project.root().as_path().join(".claude/settings.json"))
-            }
-            HooksDraftLayer::Local(project) => {
-                let project = self
-                    .snapshot
-                    .registry()
-                    .project(project)
-                    .ok_or(HooksPageError::ProjectMissing)?;
-                Ok(project.root().as_path().join(".claude/settings.local.json"))
+        let relative = match layer {
+            HooksDraftLayer::User => "settings.json",
+            HooksDraftLayer::Project(_) => ".claude/settings.json",
+            HooksDraftLayer::Local(_) => ".claude/settings.local.json",
+        };
+        Ok(self.hooks_layer_root(layer)?.join(relative))
+    }
+
+    /// 读取或保存前的实际根校验失败映射：User 缺配置目录，其余层缺项目根。
+    fn hooks_root_guard_error(user_layer: bool) -> HooksPageError {
+        if user_layer {
+            HooksPageError::Edit(HooksEditError::ConfigDirMissing)
+        } else {
+            HooksPageError::RootUnavailable
+        }
+    }
+
+    /// 取当前层的真实根；失败时记录到层错误并返回 None。
+    fn hooks_guard_root(
+        &mut self,
+        key: HooksDraftKey,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<PathBuf> {
+        match self.hooks_layer_root(key.layer) {
+            Ok(root) => Some(root),
+            Err(message) => {
+                self.hooks_editor.errors.insert(key, message);
+                cx.notify();
+                None
             }
         }
     }
@@ -1193,13 +1100,8 @@ impl AppRoot {
                 return;
             }
         };
-        let guard_root = match self.hooks_layer_root(key.layer) {
-            Ok(root) => root,
-            Err(message) => {
-                self.hooks_editor.errors.insert(key, message);
-                cx.notify();
-                return;
-            }
+        let Some(guard_root) = self.hooks_guard_root(key, cx) else {
+            return;
         };
         let user_layer = key.layer == HooksDraftLayer::User;
         self.hooks_editor.loading.insert(key);
@@ -1211,11 +1113,7 @@ impl AppRoot {
                 .spawn(async move {
                     // 目录真实存在才允许读写：缺失根下不得重建配置。
                     if !guard_root.is_dir() {
-                        return Err(if user_layer {
-                            HooksPageError::Edit(HooksEditError::ConfigDirMissing)
-                        } else {
-                            HooksPageError::RootUnavailable
-                        });
+                        return Err(Self::hooks_root_guard_error(user_layer));
                     }
                     HooksDocument::load_at(&path, &guard_root).map_err(HooksPageError::Edit)
                 })
@@ -1313,15 +1211,10 @@ impl AppRoot {
             cx.notify();
             return;
         };
-        let guard_root = match self.hooks_layer_root(key.layer) {
-            Ok(root) => root,
-            Err(message) => {
-                self.hooks_editor.errors.insert(key, message);
-                cx.notify();
-                return;
-            }
-        };
         let submitted = draft.text().to_owned();
+        let Some(guard_root) = self.hooks_guard_root(key, cx) else {
+            return;
+        };
         self.hooks_editor.saving.insert(key);
         let epoch = self.hooks_editor.begin_task(key, HOOK_TASK_SAVE);
         let user_layer = key.layer == HooksDraftLayer::User;
@@ -1336,11 +1229,7 @@ impl AppRoot {
                     async move {
                         // 保存前复核目录仍然存在：根被删除后不得重建配置。
                         if !guard_root.is_dir() {
-                            return Err(if user_layer {
-                                HooksPageError::Edit(HooksEditError::ConfigDirMissing)
-                            } else {
-                                HooksPageError::RootUnavailable
-                            });
+                            return Err(Self::hooks_root_guard_error(user_layer));
                         }
                         document
                             .save_editable(&text, &guard_root)

@@ -187,301 +187,81 @@ const NOTIFICATION_DURATIONS: &[ChoiceOption] = &[
     option("long", Message::SettingsOptionsDurationLong),
 ];
 
-const fn field(
-    key: &'static str,
-    page: SettingsPageId,
-    section: Message,
-    label: Message,
-    description: Option<Message>,
-    control: SettingsControl,
-) -> SettingsFieldUi {
-    SettingsFieldUi {
-        key,
-        page,
-        section,
-        label,
-        description,
-        control,
-    }
+macro_rules! field {
+    ($key:literal, $page:ident, $section:ident, $label:ident, $description:expr, $control:expr $(,)?) => {
+        SettingsFieldUi {
+            key: $key,
+            page: SettingsPageId::$page,
+            section: Message::$section,
+            label: Message::$label,
+            description: $description,
+            control: $control,
+        }
+    };
 }
 
-use SettingsControl::{Choice, Color, Stepper, Text, Toggle};
+const FONT_SIZE_STEPPER: SettingsControl = SettingsControl::Stepper {
+    min: slterm_settings::EDITOR_FONT_SIZE_MIN,
+    max: slterm_settings::EDITOR_FONT_SIZE_MAX,
+    step: slterm_settings::EDITOR_FONT_SIZE_STEP,
+};
+const UI_SCALE_STEPPER: SettingsControl = SettingsControl::Stepper {
+    min: slterm_settings::UI_SCALE_MIN,
+    max: slterm_settings::UI_SCALE_MAX,
+    step: slterm_settings::UI_SCALE_STEP,
+};
+const SCROLL_SPEED_STEPPER: SettingsControl = SettingsControl::Stepper {
+    min: 0.25,
+    max: 4.0,
+    step: 0.25,
+};
+const DIFF_REFRESH_STEPPER: SettingsControl = SettingsControl::Stepper {
+    min: 100.0,
+    max: 2_000.0,
+    step: 100.0,
+};
+
+use SettingsControl::{Choice, Color, Text, Toggle};
 
 /// 全部页面字段；顺序即渲染顺序，同页相邻同 section 形成一个分组。
+#[rustfmt::skip]
 pub(super) static FIELDS: &[SettingsFieldUi] = &[
-    // ---- Appearance：显示 / 字体 / 卡片几何 ----
-    field(
-        "theme",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceTheme,
-        Some(Message::SettingsAppearanceThemeDescription),
-        Choice(THEMES),
-    ),
-    field(
-        "background",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceBackgroundColor,
-        None,
-        Color,
-    ),
-    field(
-        "theme_foreground",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceThemeForeground,
-        None,
-        Color,
-    ),
-    field(
-        "font_family",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceFonts,
-        Message::SettingsAppearanceFontFamily,
-        Some(Message::SettingsAppearanceFontFamilyDescription),
-        Text,
-    ),
-    field(
-        "font_size",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceFonts,
-        Message::SettingsAppearanceFontSize,
-        Some(Message::SettingsAppearanceFontSizeDescription),
-        Stepper {
-            min: slterm_settings::EDITOR_FONT_SIZE_MIN,
-            max: slterm_settings::EDITOR_FONT_SIZE_MAX,
-            step: slterm_settings::EDITOR_FONT_SIZE_STEP,
-        },
-    ),
-    field(
-        "editor_font_size",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceFonts,
-        Message::SettingsAppearanceEditorFontSize,
-        Some(Message::SettingsAppearanceEditorFontSizeDescription),
-        Stepper {
-            min: slterm_settings::EDITOR_FONT_SIZE_MIN,
-            max: slterm_settings::EDITOR_FONT_SIZE_MAX,
-            step: slterm_settings::EDITOR_FONT_SIZE_STEP,
-        },
-    ),
-    field(
-        "ui_scale",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceDisplay,
-        Message::SettingsAppearanceUiScale,
-        Some(Message::SettingsAppearanceUiScaleDescription),
-        Stepper {
-            min: slterm_settings::UI_SCALE_MIN,
-            max: slterm_settings::UI_SCALE_MAX,
-            step: slterm_settings::UI_SCALE_STEP,
-        },
-    ),
-    field(
-        "ligatures",
-        SettingsPageId::Appearance,
-        Message::SettingsAppearanceFonts,
-        Message::SettingsAppearanceLigatures,
-        Some(Message::SettingsAppearanceLigaturesDescription),
-        Choice(LIGATURE_MODES),
-    ),
-    // ---- Scrolling ----
-    field(
-        "scrollback_lines",
-        SettingsPageId::Terminal,
-        Message::SettingsSidebarScrolling,
-        Message::SettingsAppearanceScrollback,
-        Some(Message::SettingsAppearanceScrollbackDescription),
-        Choice(SCROLLBACK_LINES),
-    ),
-    field(
-        "scroll_speed",
-        SettingsPageId::Terminal,
-        Message::SettingsSidebarScrolling,
-        Message::SettingsAppearanceScrollSpeed,
-        Some(Message::SettingsAppearanceScrollSpeedDescription),
-        Stepper {
-            min: 0.25,
-            max: 4.0,
-            step: 0.25,
-        },
-    ),
-    // ---- Interaction：输入 / 光标 / 标签 ----
-    field(
-        "copy_on_select",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionMouse,
-        Message::SettingsInteractionCopyOnSelect,
-        None,
-        Toggle,
-    ),
-    field(
-        "multiline_paste_confirm",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionMouse,
-        Message::SettingsInteractionPasteConfirm,
-        Some(Message::SettingsInteractionPasteConfirmDescription),
-        Toggle,
-    ),
-    field(
-        "document_autosave",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionMouse,
-        Message::SettingsInteractionDocumentAutosave,
-        None,
-        Toggle,
-    ),
-    field(
-        "diff_refresh_interval_ms",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionMouse,
-        Message::SettingsInteractionDiffRefresh,
-        Some(Message::SettingsInteractionDiffRefreshDescription),
-        Stepper {
-            min: 100.0,
-            max: 2_000.0,
-            step: 100.0,
-        },
-    ),
-    field(
-        "osc52_unfocused",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionMouse,
-        Message::SettingsInteractionOsc52Unfocused,
-        None,
-        Toggle,
-    ),
-    field(
-        "cursor_blink",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionCursor,
-        Message::SettingsInteractionCursorBlink,
-        None,
-        Toggle,
-    ),
-    field(
-        "bell",
-        SettingsPageId::Terminal,
-        Message::SettingsInteractionTabs,
-        Message::SettingsProfilesBell,
-        None,
-        Choice(BELL_MODES),
-    ),
-    // ---- Session ----
-    field(
-        "shell",
-        SettingsPageId::Terminal,
-        Message::SettingsAdvancedSession,
-        Message::SettingsAdvancedShell,
-        None,
-        Text,
-    ),
-    field(
-        "startup_directory",
-        SettingsPageId::Terminal,
-        Message::SettingsAdvancedSession,
-        Message::SettingsProfilesStartupDirectory,
-        Some(Message::SettingsProfilesStartupDirectoryDescription),
-        Text,
-    ),
-    field(
-        "resume_ai",
-        SettingsPageId::Terminal,
-        Message::SettingsAdvancedSession,
-        Message::SettingsAdvancedResumeAi,
-        None,
-        Toggle,
-    ),
-    field(
-        "silent_start",
-        SettingsPageId::Terminal,
-        Message::SettingsProfilesStartup,
-        Message::SettingsAdvancedSilentStart,
-        Some(Message::SettingsAdvancedSilentStartTrayHint),
-        Toggle,
-    ),
-    field(
-        "launch_at_login",
-        SettingsPageId::Terminal,
-        Message::SettingsProfilesStartup,
-        Message::SettingsAdvancedLaunchAtLogin,
-        None,
-        Toggle,
-    ),
-    // ---- System ----
-    field(
-        "language",
-        SettingsPageId::Application,
-        Message::SettingsLocalizationGroup,
-        Message::SettingsLocalizationLanguage,
-        Some(Message::SettingsLocalizationDescription),
-        Choice(LANGUAGES),
-    ),
-    field(
-        "terminal_proxy",
-        SettingsPageId::Application,
-        Message::SettingsAdvancedEnvironment,
-        Message::SettingsAdvancedProxy,
-        Some(Message::SettingsAdvancedProxyDescription),
-        Toggle,
-    ),
-    field(
-        "refresh_environment",
-        SettingsPageId::Application,
-        Message::SettingsAdvancedEnvironment,
-        Message::SettingsProfilesRefreshEnvironment,
-        Some(Message::SettingsProfilesRefreshEnvironmentDescription),
-        Toggle,
-    ),
-    field(
-        "tray",
-        SettingsPageId::Application,
-        Message::SettingsAdvancedUpdates,
-        Message::SettingsAdvancedTray,
-        None,
-        Toggle,
-    ),
-    field(
-        "auto_check_updates",
-        SettingsPageId::Application,
-        Message::SettingsAdvancedUpdates,
-        Message::SettingsAdvancedCheckUpdates,
-        None,
-        Toggle,
-    ),
-    field(
-        "auto_download_updates",
-        SettingsPageId::Application,
-        Message::SettingsAdvancedUpdates,
-        Message::SettingsAdvancedDownloadUpdates,
-        Some(Message::SettingsAdvancedDownloadUpdatesDescription),
-        Toggle,
-    ),
-    field(
-        "desktop_notifications",
-        SettingsPageId::Application,
-        Message::SettingsAdvancedUpdates,
-        Message::SettingsProfilesDesktopNotifications,
-        Some(Message::SettingsProfilesDesktopNotificationsDescription),
-        Toggle,
-    ),
-    field(
-        "taskbar_flash",
-        SettingsPageId::Application,
-        Message::SettingsAdvancedUpdates,
-        Message::SettingsProfilesTaskbarFlash,
-        Some(Message::SettingsProfilesTaskbarFlashDescription),
-        Toggle,
-    ),
-    field(
-        "notification_duration",
-        SettingsPageId::Application,
-        Message::SettingsAdvancedUpdates,
-        Message::SettingsProfilesNotificationDuration,
-        Some(Message::SettingsProfilesNotificationDurationDescription),
-        Choice(NOTIFICATION_DURATIONS),
-    ),
+    // Appearance：显示 / 字体 / 卡片几何
+    field!("theme", Appearance, SettingsAppearanceDisplay, SettingsAppearanceTheme, Some(Message::SettingsAppearanceThemeDescription), Choice(THEMES)),
+    field!("background", Appearance, SettingsAppearanceDisplay, SettingsAppearanceBackgroundColor, None, Color),
+    field!("theme_foreground", Appearance, SettingsAppearanceDisplay, SettingsAppearanceThemeForeground, None, Color),
+    field!("font_family", Appearance, SettingsAppearanceFonts, SettingsAppearanceFontFamily, Some(Message::SettingsAppearanceFontFamilyDescription), Text),
+    field!("font_size", Appearance, SettingsAppearanceFonts, SettingsAppearanceFontSize, Some(Message::SettingsAppearanceFontSizeDescription), FONT_SIZE_STEPPER),
+    field!("editor_font_size", Appearance, SettingsAppearanceFonts, SettingsAppearanceEditorFontSize, Some(Message::SettingsAppearanceEditorFontSizeDescription), FONT_SIZE_STEPPER),
+    field!("ui_scale", Appearance, SettingsAppearanceDisplay, SettingsAppearanceUiScale, Some(Message::SettingsAppearanceUiScaleDescription), UI_SCALE_STEPPER),
+    field!("ligatures", Appearance, SettingsAppearanceFonts, SettingsAppearanceLigatures, Some(Message::SettingsAppearanceLigaturesDescription), Choice(LIGATURE_MODES)),
+    // Scrolling
+    field!("scrollback_lines", Terminal, SettingsSidebarScrolling, SettingsAppearanceScrollback, Some(Message::SettingsAppearanceScrollbackDescription), Choice(SCROLLBACK_LINES)),
+    field!("scroll_speed", Terminal, SettingsSidebarScrolling, SettingsAppearanceScrollSpeed, Some(Message::SettingsAppearanceScrollSpeedDescription), SCROLL_SPEED_STEPPER),
+    // Interaction：输入 / 光标 / 标签
+    field!("copy_on_select", Terminal, SettingsInteractionMouse, SettingsInteractionCopyOnSelect, None, Toggle),
+    field!("multiline_paste_confirm", Terminal, SettingsInteractionMouse, SettingsInteractionPasteConfirm, Some(Message::SettingsInteractionPasteConfirmDescription), Toggle),
+    field!("document_autosave", Terminal, SettingsInteractionMouse, SettingsInteractionDocumentAutosave, None, Toggle),
+    field!("diff_refresh_interval_ms", Terminal, SettingsInteractionMouse, SettingsInteractionDiffRefresh, Some(Message::SettingsInteractionDiffRefreshDescription), DIFF_REFRESH_STEPPER),
+    field!("osc52_unfocused", Terminal, SettingsInteractionMouse, SettingsInteractionOsc52Unfocused, None, Toggle),
+    field!("cursor_blink", Terminal, SettingsInteractionCursor, SettingsInteractionCursorBlink, None, Toggle),
+    field!("bell", Terminal, SettingsInteractionTabs, SettingsProfilesBell, None, Choice(BELL_MODES)),
+    // Session
+    field!("shell", Terminal, SettingsAdvancedSession, SettingsAdvancedShell, None, Text),
+    field!("startup_directory", Terminal, SettingsAdvancedSession, SettingsProfilesStartupDirectory, Some(Message::SettingsProfilesStartupDirectoryDescription), Text),
+    field!("resume_ai", Terminal, SettingsAdvancedSession, SettingsAdvancedResumeAi, None, Toggle),
+    field!("silent_start", Terminal, SettingsProfilesStartup, SettingsAdvancedSilentStart, Some(Message::SettingsAdvancedSilentStartTrayHint), Toggle),
+    field!("launch_at_login", Terminal, SettingsProfilesStartup, SettingsAdvancedLaunchAtLogin, None, Toggle),
+    // System
+    field!("language", Application, SettingsLocalizationGroup, SettingsLocalizationLanguage, Some(Message::SettingsLocalizationDescription), Choice(LANGUAGES)),
+    field!("terminal_proxy", Application, SettingsAdvancedEnvironment, SettingsAdvancedProxy, Some(Message::SettingsAdvancedProxyDescription), Toggle),
+    field!("refresh_environment", Application, SettingsAdvancedEnvironment, SettingsProfilesRefreshEnvironment, Some(Message::SettingsProfilesRefreshEnvironmentDescription), Toggle),
+    field!("tray", Application, SettingsAdvancedUpdates, SettingsAdvancedTray, None, Toggle),
+    field!("auto_check_updates", Application, SettingsAdvancedUpdates, SettingsAdvancedCheckUpdates, None, Toggle),
+    field!("auto_download_updates", Application, SettingsAdvancedUpdates, SettingsAdvancedDownloadUpdates, Some(Message::SettingsAdvancedDownloadUpdatesDescription), Toggle),
+    field!("desktop_notifications", Application, SettingsAdvancedUpdates, SettingsProfilesDesktopNotifications, Some(Message::SettingsProfilesDesktopNotificationsDescription), Toggle),
+    field!("taskbar_flash", Application, SettingsAdvancedUpdates, SettingsProfilesTaskbarFlash, Some(Message::SettingsProfilesTaskbarFlashDescription), Toggle),
+    field!("notification_duration", Application, SettingsAdvancedUpdates, SettingsProfilesNotificationDuration, Some(Message::SettingsProfilesNotificationDurationDescription), Choice(NOTIFICATION_DURATIONS)),
 ];
 
 /// 页面字段迭代器；顺序即静态表顺序。

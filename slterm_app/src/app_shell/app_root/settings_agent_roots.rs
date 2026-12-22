@@ -17,6 +17,7 @@ use slterm_settings::AgentRoot;
 use super::AppRoot;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
+use super::settings_overlay::widgets;
 use super::task_service::TaskId;
 use crate::i18n::Message;
 
@@ -879,18 +880,13 @@ impl AppRoot {
         let files_block = self.agent_files_config_block_reason();
         let files_ready = files_block.is_none();
         let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let mut body = div().flex().flex_col().gap_3().child(
-            div()
-                .text_sm()
-                .child(language.text(Message::SettingsAgentRootsTitle)),
-        );
+        let mut body = widgets::dialog_body().child(widgets::sm_text(
+            language.text(Message::SettingsAgentRootsTitle),
+        ));
         if self.agent_roots_error.is_some() {
             body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .debug_selector(|| "agent-roots-load-error".to_owned())
-                    .child(language.text(Message::SettingsAgentRootsLoadFailed)),
+                widgets::danger_xs(cx, language.text(Message::SettingsAgentRootsLoadFailed))
+                    .debug_selector(|| "agent-roots-load-error".to_owned()),
             );
         }
         if !self.unresolved_agent_roots.is_empty() {
@@ -898,13 +894,11 @@ impl AppRoot {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .debug_selector(|| "agent-roots-unresolved".to_owned());
-            unresolved = unresolved.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(language.text(Message::SettingsAgentRootsUnresolved)),
-            );
+                .debug_selector(|| "agent-roots-unresolved".to_owned())
+                .child(widgets::danger_xs(
+                    cx,
+                    language.text(Message::SettingsAgentRootsUnresolved),
+                ));
             for (index, root) in self.unresolved_agent_roots.iter().enumerate() {
                 let label = root
                     .display_name()
@@ -913,11 +907,8 @@ impl AppRoot {
                     .or_else(|| root.id().map(|id| id.to_string()))
                     .unwrap_or_default();
                 unresolved = unresolved.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .debug_selector(move || format!("agent-roots-unresolved-{index}"))
-                        .child(label),
+                    widgets::muted_xs(cx, label)
+                        .debug_selector(move || format!("agent-roots-unresolved-{index}")),
                 );
             }
             body = body.child(unresolved);
@@ -930,12 +921,10 @@ impl AppRoot {
             .cloned()
             .collect::<Vec<_>>();
         if !builtin_rows.is_empty() {
-            let mut section = div().flex().flex_col().gap_1().child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::SettingsAgentRootsBuiltin)),
-            );
+            let mut section = div().flex().flex_col().gap_1().child(widgets::muted_xs(
+                cx,
+                language.text(Message::SettingsAgentRootsBuiltin),
+            ));
             // 内置根可嵌套：祖先根的写能力覆盖嵌套子树，需在对话框明确提示。
             let builtin_nested = builtin_rows.iter().any(|outer| {
                 builtin_rows.iter().any(|inner| {
@@ -945,11 +934,11 @@ impl AppRoot {
             });
             if builtin_nested {
                 section = section.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .debug_selector(|| "agent-roots-builtin-nested-hint".to_owned())
-                        .child(language.text(Message::SettingsAgentRootsBuiltinNestedHint)),
+                    widgets::muted_xs(
+                        cx,
+                        language.text(Message::SettingsAgentRootsBuiltinNestedHint),
+                    )
+                    .debug_selector(|| "agent-roots-builtin-nested-hint".to_owned()),
                 );
             }
             for (index, view) in builtin_rows.iter().enumerate() {
@@ -967,21 +956,12 @@ impl AppRoot {
                         .flex_col()
                         .gap_1()
                         .py_1()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .debug_selector(move || format!("agent-root-builtin-row-{index}"))
-                                .child(div().text_sm().child(view.display_name.clone()))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(path),
-                                ),
-                        )
+                        .child(agent_root_header_row(
+                            cx,
+                            format!("agent-root-builtin-row-{index}"),
+                            view.display_name.clone(),
+                            path,
+                        ))
                         .child(agent_root_toggle(
                             cx,
                             format!("agent-root-builtin-write-{index}"),
@@ -997,12 +977,10 @@ impl AppRoot {
             body = body.child(section);
         }
         if self.custom_agent_roots.is_empty() && self.unresolved_agent_roots.is_empty() {
-            body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::SettingsAgentRootsEmpty)),
-            );
+            body = body.child(widgets::muted_xs(
+                cx,
+                language.text(Message::SettingsAgentRootsEmpty),
+            ));
         }
         let mut rows = div().flex().flex_col().gap_2();
         for (index, root) in self.custom_agent_roots.iter().enumerate() {
@@ -1013,21 +991,12 @@ impl AppRoot {
                 .flex_col()
                 .gap_1()
                 .py_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .debug_selector(move || format!("agent-root-row-{index}"))
-                        .child(div().text_sm().child(root.display_name().to_owned()))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(root.path().to_owned()),
-                        ),
-                )
+                .child(agent_root_header_row(
+                    cx,
+                    format!("agent-root-row-{index}"),
+                    root.display_name().to_owned(),
+                    root.path().to_owned(),
+                ))
                 .child(
                     div()
                         .flex()
@@ -1152,52 +1121,42 @@ impl AppRoot {
                     .border_1()
                     .border_color(cx.theme().danger.opacity(0.6))
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().danger)
-                            .child(language.text(Message::SettingsAgentRootsDeleteConfirmTitle)),
+                        widgets::sm_text(
+                            language.text(Message::SettingsAgentRootsDeleteConfirmTitle),
+                        )
+                        .text_color(cx.theme().danger),
+                    )
+                    .child(widgets::muted_xs(
+                        cx,
+                        language.text(Message::SettingsAgentRootsDeleteConfirmBody),
+                    ))
+                    .child(
+                        widgets::plain_xs(language.format(
+                            Message::SettingsAgentRootsDeleteConfirmName,
+                            &[("name", confirm.display_name.as_str())],
+                        ))
+                        .debug_selector(|| "agent-root-delete-detail-name".to_owned()),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(language.text(Message::SettingsAgentRootsDeleteConfirmBody)),
+                        widgets::plain_xs(language.format(
+                            Message::SettingsAgentRootsDeleteConfirmPath,
+                            &[("path", confirm.path.as_str())],
+                        ))
+                        .debug_selector(|| "agent-root-delete-detail-path".to_owned()),
                     )
                     .child(
-                        div()
-                            .debug_selector(|| "agent-root-delete-detail-name".to_owned())
-                            .text_xs()
-                            .child(language.format(
-                                Message::SettingsAgentRootsDeleteConfirmName,
-                                &[("name", confirm.display_name.as_str())],
-                            )),
+                        widgets::plain_xs(language.format(
+                            Message::SettingsAgentRootsDeleteConfirmCapabilities,
+                            &[("list", capabilities.as_str())],
+                        ))
+                        .debug_selector(|| "agent-root-delete-detail-capabilities".to_owned()),
                     )
                     .child(
-                        div()
-                            .debug_selector(|| "agent-root-delete-detail-path".to_owned())
-                            .text_xs()
-                            .child(language.format(
-                                Message::SettingsAgentRootsDeleteConfirmPath,
-                                &[("path", confirm.path.as_str())],
-                            )),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "agent-root-delete-detail-capabilities".to_owned())
-                            .text_xs()
-                            .child(language.format(
-                                Message::SettingsAgentRootsDeleteConfirmCapabilities,
-                                &[("list", capabilities.as_str())],
-                            )),
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "agent-root-delete-detail-runtime".to_owned())
-                            .text_xs()
-                            .child(language.format(
-                                Message::SettingsAgentRootsDeleteConfirmRuntime,
-                                &[("list", runtime.as_str())],
-                            )),
+                        widgets::plain_xs(language.format(
+                            Message::SettingsAgentRootsDeleteConfirmRuntime,
+                            &[("list", runtime.as_str())],
+                        ))
+                        .debug_selector(|| "agent-root-delete-detail-runtime".to_owned()),
                     )
                     .child(
                         div()
@@ -1230,53 +1189,23 @@ impl AppRoot {
             let names = self.agent_files_config.runtime_names(root_id).to_vec();
             let mut chips = div().flex().flex_wrap().gap_1();
             for (index, name) in names.iter().enumerate() {
-                let name = name.clone();
-                chips = chips.child(
-                    div()
-                        .id(gpui::ElementId::Name(
-                            format!("agent-root-runtime-chip-{index}").into(),
-                        ))
-                        .debug_selector(move || format!("agent-root-runtime-chip-{index}"))
-                        .px_2()
-                        .h(ui::px(20.0))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .text_xs()
-                        .text_color(cx.theme().foreground)
-                        .child(name.clone())
-                        .child(
-                            div()
-                                .id(gpui::ElementId::Name(
-                                    format!("agent-root-runtime-remove-{index}").into(),
-                                ))
-                                .debug_selector(move || {
-                                    format!("agent-root-runtime-remove-{index}")
-                                })
-                                .when(files_ready && !locked, |element| {
-                                    element.cursor_pointer().on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |root, _, _, cx| {
-                                            cx.stop_propagation();
-                                            root.remove_agent_root_runtime_name(name.clone(), cx);
-                                        }),
-                                    )
-                                })
-                                .text_color(cx.theme().muted_foreground)
-                                .child("×"),
-                        ),
-                );
+                let action_name = name.clone();
+                chips = chips.child(widgets::removable_chip(
+                    cx,
+                    format!("agent-root-runtime-chip-{index}"),
+                    format!("agent-root-runtime-remove-{index}"),
+                    name.clone(),
+                    files_ready && !locked,
+                    move |root, _window, cx| {
+                        root.remove_agent_root_runtime_name(action_name.clone(), cx);
+                    },
+                ));
             }
             if names.is_empty() {
-                chips = chips.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(Message::SettingsAgentFilesEmpty)),
-                );
+                chips = chips.child(widgets::muted_xs(
+                    cx,
+                    language.text(Message::SettingsAgentFilesEmpty),
+                ));
             }
             body = body.child(
                 div()
@@ -1292,46 +1221,26 @@ impl AppRoot {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(language.text(Message::SettingsAgentFilesRuntimeHint)),
-                            )
-                            .child(
-                                div()
-                                    .id("agent-root-runtime-reset")
-                                    .debug_selector(|| "agent-root-runtime-reset".to_owned())
-                                    .px_1()
-                                    .text_xs()
-                                    .when(files_ready && !locked, |element| {
-                                        element.cursor_pointer().on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|root, _, _, cx| {
-                                                root.reset_agent_root_runtime(cx);
-                                            }),
-                                        )
-                                    })
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(language.text(Message::SettingsAgentFilesResetRuntime)),
-                            )
-                            .child(
-                                div()
-                                    .id("agent-root-runtime-close")
-                                    .debug_selector(|| "agent-root-runtime-close".to_owned())
-                                    .px_1()
-                                    .text_xs()
-                                    .when(!locked, |element| {
-                                        element.cursor_pointer().on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|root, _, _, cx| {
-                                                root.close_agent_root_runtime(cx);
-                                            }),
-                                        )
-                                    })
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(language.text(Message::SettingsAgentRootsRenameCancel)),
-                            ),
+                            .child(widgets::muted_xs(
+                                cx,
+                                language.text(Message::SettingsAgentFilesRuntimeHint),
+                            ))
+                            .child(agent_root_action(
+                                cx,
+                                "agent-root-runtime-reset".to_owned(),
+                                language.text(Message::SettingsAgentFilesResetRuntime),
+                                cx.theme().muted_foreground,
+                                !(files_ready && !locked),
+                                |root, _window, cx| root.reset_agent_root_runtime(cx),
+                            ))
+                            .child(agent_root_action(
+                                cx,
+                                "agent-root-runtime-close".to_owned(),
+                                language.text(Message::SettingsAgentRootsRenameCancel),
+                                cx.theme().muted_foreground,
+                                locked,
+                                |root, _window, cx| root.close_agent_root_runtime(cx),
+                            )),
                     )
                     .child(
                         div()
@@ -1355,11 +1264,8 @@ impl AppRoot {
                     )
                     .when_some(files_block, |element, reason| {
                         element.child(
-                            div()
-                                .debug_selector(|| "agent-root-runtime-blocked".to_owned())
-                                .text_xs()
-                                .text_color(cx.theme().danger)
-                                .child(language.text(reason)),
+                            widgets::danger_xs(cx, language.text(reason))
+                                .debug_selector(|| "agent-root-runtime-blocked".to_owned()),
                         )
                     })
                     .child(chips),
@@ -1373,11 +1279,7 @@ impl AppRoot {
                     .gap_2()
                     .child(Input::new(&dialog.rename))
                     .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .justify_end()
-                            .gap_3()
+                        widgets::dialog_actions()
                             .child(agent_root_action(
                                 cx,
                                 "agent-root-rename-cancel".to_owned(),
@@ -1399,21 +1301,15 @@ impl AppRoot {
         }
         if let Some(message) = dialog.error {
             body = body.child(
-                div()
-                    .debug_selector(|| "agent-roots-error".to_owned())
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(language.text(message)),
+                widgets::danger_xs(cx, language.text(message))
+                    .debug_selector(|| "agent-roots-error".to_owned()),
             );
         }
-        let mut actions = div().flex().flex_row().justify_end().items_center().gap_3();
+        let mut actions = widgets::dialog_actions();
         if dialog.busy || !self.agent_roots_loaded {
             actions = actions.child(
-                div()
-                    .debug_selector(|| "agent-roots-busy".to_owned())
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::SettingsAgentRootsBusy)),
+                widgets::muted_xs(cx, language.text(Message::SettingsAgentRootsBusy))
+                    .debug_selector(|| "agent-roots-busy".to_owned()),
             );
         } else {
             actions = actions.child(agent_root_action(
@@ -1438,28 +1334,38 @@ impl AppRoot {
             },
         ));
         body = body.child(actions);
-        let dialog_element = div()
-            .debug_selector(|| "agent-roots-dialog".to_owned())
-            .track_focus(&dialog.focus_handle)
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.close_agent_roots_dialog(window, cx)
-                {
+        Some(widgets::app_dialog(
+            cx,
+            90.0,
+            "agent-roots-dialog",
+            620.0,
+            &dialog.focus_handle,
+            |root, window, cx| {
+                if let Err(error) = root.close_agent_roots_dialog(window, cx) {
                     log::warn!("Agent 根对话框关闭失败: {error:?}");
                 }
-            }))
-            .w(ui::px(620.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(body);
-        Some(super::render::modal_backdrop_top(cx, 90.0, dialog_element))
+            },
+            body,
+        ))
     }
+}
+
+/// 根行标题：名称与路径在自定义根与内置根列表中同构。
+fn agent_root_header_row<T: 'static>(
+    cx: &Context<'_, T>,
+    selector: String,
+    name: String,
+    path: String,
+) -> gpui::Div {
+    let debug = selector.clone();
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .debug_selector(move || debug.clone())
+        .child(widgets::sm_text(name))
+        .child(widgets::muted_xs(cx, path))
 }
 
 fn agent_root_toggle(
@@ -1511,30 +1417,24 @@ fn agent_root_action(
     disabled: bool,
     action: impl Fn(&mut AppRoot, &mut Window, &mut Context<'_, AppRoot>) + 'static,
 ) -> AnyElement {
-    let element = div()
-        .id(gpui::ElementId::Name(id.clone().into()))
-        .debug_selector(move || id)
+    if disabled {
+        div()
+            .id(gpui::ElementId::Name(id.clone().into()))
+            .debug_selector(move || id)
+            .px_1()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(label)
+            .into_any_element()
+    } else {
+        widgets::action_trigger(cx, id, label, move |root, window, cx| {
+            cx.stop_propagation();
+            action(root, window, cx);
+        })
         .px_1()
         .text_xs()
-        .text_color(if disabled {
-            cx.theme().muted_foreground
-        } else {
-            color
-        })
-        .child(label);
-    if disabled {
-        element.into_any_element()
-    } else {
-        element
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |root, _, window, cx| {
-                    cx.stop_propagation();
-                    action(root, window, cx);
-                }),
-            )
-            .into_any_element()
+        .text_color(color)
+        .into_any_element()
     }
 }
 

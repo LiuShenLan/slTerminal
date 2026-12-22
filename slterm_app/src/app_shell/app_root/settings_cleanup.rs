@@ -5,8 +5,8 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_document::DocumentId;
@@ -23,6 +23,23 @@ use crate::i18n::Message;
 
 /// 清理候选预览上限：完整结果仍写审计。
 const PREVIEW_LIMIT: usize = 12;
+
+/// 将所有者给出的（路径，大小）条目转为有根约束的清理候选。
+fn collect_cleanup_candidates(
+    candidates: &mut Vec<CleanupCandidate>,
+    category: CleanupCategory,
+    source: &'static str,
+    root: std::path::PathBuf,
+    entries: Vec<(std::path::PathBuf, u64)>,
+) {
+    for (path, _) in entries {
+        if let Some(candidate) =
+            CleanupCandidate::from_owned_file(category, source, root.clone(), path, None)
+        {
+            candidates.push(candidate);
+        }
+    }
+}
 
 pub(super) struct CleanupDialog {
     generation: u64,
@@ -142,55 +159,39 @@ impl AppRoot {
                 let app_paths = crate::platform::dirs::app_paths();
                 let local_root = app_paths.local_root().to_path_buf();
                 let mut candidates = Vec::new();
-                for (path, _) in crate::logging::cleanup_candidates() {
-                    if let Some(candidate) = CleanupCandidate::from_owned_file(
-                        CleanupCategory::AuditLogs,
-                        "logging",
-                        local_root.clone(),
-                        path,
-                        None,
-                    ) {
-                        candidates.push(candidate);
-                    }
-                }
-                for (path, _) in crate::update_download::cleanup_candidates() {
-                    if let Some(candidate) = CleanupCandidate::from_owned_file(
-                        CleanupCategory::FinishedUpdateDownloads,
-                        "update_download",
-                        local_root.join("updates"),
-                        path,
-                        None,
-                    ) {
-                        candidates.push(candidate);
-                    }
-                }
-                for (path, _) in crate::cleanup::recovery_archive_candidates(app_paths) {
-                    if let Some(candidate) = CleanupCandidate::from_owned_file(
-                        CleanupCategory::RecoveryArchives,
-                        "recovery_archive",
-                        local_root.join("recovery-abandon"),
-                        path,
-                        None,
-                    ) {
-                        candidates.push(candidate);
-                    }
-                }
+                collect_cleanup_candidates(
+                    &mut candidates,
+                    CleanupCategory::AuditLogs,
+                    "logging",
+                    local_root.clone(),
+                    crate::logging::cleanup_candidates(),
+                );
+                collect_cleanup_candidates(
+                    &mut candidates,
+                    CleanupCategory::FinishedUpdateDownloads,
+                    "update_download",
+                    local_root.join("updates"),
+                    crate::update_download::cleanup_candidates(),
+                );
+                collect_cleanup_candidates(
+                    &mut candidates,
+                    CleanupCategory::RecoveryArchives,
+                    "recovery_archive",
+                    local_root.join("recovery-abandon"),
+                    crate::cleanup::recovery_archive_candidates(app_paths),
+                );
                 let store =
                     crate::persistence::document_snapshot::store::DocumentSnapshotStore::new(
                         app_paths,
                     );
                 let snapshot_root = store.root().to_path_buf();
-                for (path, _) in store.stale_candidates(&referenced, std::time::SystemTime::now()) {
-                    if let Some(candidate) = CleanupCandidate::from_owned_file(
-                        CleanupCategory::StaleCrashSites,
-                        "document_snapshot",
-                        snapshot_root.clone(),
-                        path,
-                        None,
-                    ) {
-                        candidates.push(candidate);
-                    }
-                }
+                collect_cleanup_candidates(
+                    &mut candidates,
+                    CleanupCategory::StaleCrashSites,
+                    "document_snapshot",
+                    snapshot_root,
+                    store.stale_candidates(&referenced, std::time::SystemTime::now()),
+                );
                 Ok::<_, String>(candidates)
             });
             cx.spawn(async move |this, cx| {
@@ -307,11 +308,9 @@ impl AppRoot {
     pub(super) fn render_cleanup_dialog(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let dialog = self.cleanup_dialog.as_ref()?;
         let language = cx.global::<crate::app_shell::config::Settings>().language;
-        let mut body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(div().text_sm().child(language.text(Message::CleanupTitle)));
+        use super::settings_overlay::widgets;
+        let mut body =
+            widgets::dialog_body().child(widgets::sm_text(language.text(Message::CleanupTitle)));
         for (category, label, checked) in [
             (
                 CleanupCategory::FinishedUpdateDownloads,
@@ -362,23 +361,18 @@ impl AppRoot {
                             })
                             .child(if checked { "✓" } else { "–" }),
                     )
-                    .child(div().text_sm().child(language.text(label))),
+                    .child(widgets::sm_text(language.text(label))),
             );
         }
         if !dialog.loaded {
-            body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::CleanupLoading)),
-            );
+            body = body.child(widgets::muted_xs(
+                cx,
+                language.text(Message::CleanupLoading),
+            ));
         } else if dialog.candidates.is_empty() {
             body = body.child(
-                div()
-                    .debug_selector(|| "cleanup-empty".to_owned())
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::CleanupEmpty)),
+                widgets::muted_xs(cx, language.text(Message::CleanupEmpty))
+                    .debug_selector(|| "cleanup-empty".to_owned()),
             );
         } else {
             let mut list = div()
@@ -398,97 +392,70 @@ impl AppRoot {
         }
         if let Some((removed, skipped, failed)) = dialog.result {
             body = body.child(
-                div()
-                    .debug_selector(|| "cleanup-result".to_owned())
-                    .text_xs()
-                    .text_color(cx.theme().accent)
-                    .child(language.format(
+                widgets::accent_xs(
+                    cx,
+                    language.format(
                         Message::CleanupExecuted,
                         &[
                             ("removed", &removed.to_string()),
                             ("skipped", &skipped.to_string()),
                             ("failed", &failed.to_string()),
                         ],
-                    )),
+                    ),
+                )
+                .debug_selector(|| "cleanup-result".to_owned()),
             );
         }
         if let Some(error) = dialog.error {
-            body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(language.text(error)),
-            );
+            body = body.child(widgets::danger_xs(cx, language.text(error)));
         }
-        let mut actions = div()
-            .flex()
-            .flex_row()
-            .justify_end()
-            .items_center()
-            .gap_3()
-            .child(
-                div()
-                    .id("cleanup-cancel")
-                    .debug_selector(|| "cleanup-cancel".to_owned())
-                    .cursor_pointer()
-                    .px_2()
-                    .text_xs()
-                    .child(language.text(Message::EditorCancel))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|root, _, window, cx| {
-                            if let Err(error) = root.close_cleanup_dialog(window, cx) {
-                                log::warn!("清理对话框取消失败: {error:?}");
-                            }
-                        }),
-                    ),
-            );
+        let mut actions = widgets::dialog_actions().child(
+            widgets::action_trigger(
+                cx,
+                "cleanup-cancel",
+                language.text(Message::EditorCancel),
+                |root, window, cx| {
+                    if let Err(error) = root.close_cleanup_dialog(window, cx) {
+                        log::warn!("清理对话框取消失败: {error:?}");
+                    }
+                },
+            )
+            .px_2()
+            .text_xs()
+            .into_any_element(),
+        );
         if dialog.busy {
-            actions = actions.child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::CleanupRunning)),
-            );
+            actions = actions.child(widgets::muted_xs(
+                cx,
+                language.text(Message::CleanupRunning),
+            ));
         } else {
             actions = actions.child(
-                div()
-                    .id("cleanup-execute")
-                    .debug_selector(|| "cleanup-execute".to_owned())
-                    .cursor_pointer()
-                    .px_2()
-                    .text_xs()
-                    .text_color(cx.theme().accent)
-                    .child(language.text(Message::CleanupExecute))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|root, _, window, cx| {
-                            root.start_cleanup(window, cx);
-                        }),
-                    ),
+                widgets::action_trigger(
+                    cx,
+                    "cleanup-execute",
+                    language.text(Message::CleanupExecute),
+                    |root, window, cx| root.start_cleanup(window, cx),
+                )
+                .px_2()
+                .text_xs()
+                .text_color(cx.theme().accent)
+                .into_any_element(),
             );
         }
         body = body.child(actions);
-        let dialog_element = div()
-            .debug_selector(|| "cleanup-dialog".to_owned())
-            .track_focus(&dialog.focus_handle)
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.close_cleanup_dialog(window, cx)
-                {
+        Some(widgets::app_dialog(
+            cx,
+            90.0,
+            "cleanup-dialog",
+            480.0,
+            &dialog.focus_handle,
+            |root, window, cx| {
+                if let Err(error) = root.close_cleanup_dialog(window, cx) {
                     log::warn!("清理对话框关闭失败: {error:?}");
                 }
-            }))
-            .w(ui::px(480.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(body);
-        Some(super::render::modal_backdrop_top(cx, 90.0, dialog_element))
+            },
+            body,
+        ))
     }
 }

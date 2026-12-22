@@ -15,6 +15,7 @@ use crate::i18n::Message;
 
 use super::settings_agents::agent_files_error_message;
 use super::settings_overlay::SettingsView;
+use super::settings_overlay::widgets;
 
 /// 新增/移除名称条目的目标列表。
 #[derive(Clone, Copy)]
@@ -55,6 +56,28 @@ impl AgentNameEntrySpec {
     }
 }
 
+fn name_editor_section(
+    hint: impl IntoElement,
+    input: Option<AnyElement>,
+    add: impl IntoElement,
+    chips: impl IntoElement,
+) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(hint)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(input)
+                .child(add),
+        )
+        .child(chips)
+}
+
 pub(super) fn render_agent_basic_config(
     view: &mut SettingsView,
     window: &mut Window,
@@ -86,75 +109,27 @@ pub(super) fn render_agent_basic_config(
 
     let cli_pills = AgentKind::ALL.into_iter().map(|kind| {
         let slug = kind.slug();
-        let is_selected = slug == selected;
-        div()
-            .id(gpui::ElementId::Name(
-                format!("settings-agent-cli-{slug}").into(),
-            ))
-            .debug_selector(move || format!("settings-agent-cli-{slug}"))
-            .px_2()
-            .h(ui::px(22.0))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .text_xs()
-            .border_color(if is_selected {
-                cx.theme().accent
-            } else {
-                cx.theme().border
-            })
-            .text_color(if is_selected {
-                cx.theme().foreground
-            } else {
-                cx.theme().muted_foreground
-            })
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, _, window, cx| {
-                    view.select_agent_cli(slug, window, cx);
-                }),
-            )
-            .child(kind.display_name())
+        widgets::pill_button(
+            cx,
+            format!("settings-agent-cli-{slug}"),
+            kind.display_name(),
+            slug == selected,
+            true,
+            widgets::PillDisabled::DimText,
+            move |view, window, cx| view.select_agent_cli(slug, window, cx),
+        )
     });
 
     let mode_pill = |mode: AgentDisplayMode, label: Message, id: &'static str| {
-        let is_selected = cli_config.display_mode == mode;
-        let element = div()
-            .id(gpui::ElementId::Name(
-                format!("settings-agent-display-{id}").into(),
-            ))
-            .debug_selector(move || format!("settings-agent-display-{id}"))
-            .px_2()
-            .h(ui::px(22.0))
-            .flex()
-            .items_center()
-            .rounded_md()
-            .border_1()
-            .text_xs()
-            .border_color(if is_selected {
-                cx.theme().accent
-            } else {
-                cx.theme().border
-            })
-            .text_color(if is_selected {
-                cx.theme().foreground
-            } else {
-                cx.theme().muted_foreground
-            })
-            .when(!ready, |element| element.opacity(0.5))
-            .child(language.text(label));
-        if ready {
-            element.cursor_pointer().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |view, _, _, cx| {
-                    view.agent_set_display_mode(mode, cx);
-                }),
-            )
-        } else {
-            element
-        }
+        widgets::pill_button(
+            cx,
+            format!("settings-agent-display-{id}"),
+            language.text(label),
+            cli_config.display_mode == mode,
+            ready,
+            widgets::PillDisabled::DimWhole,
+            move |view, _window, cx| view.agent_set_display_mode(mode, cx),
+        )
     };
 
     let runtime_toggle = {
@@ -195,120 +170,78 @@ pub(super) fn render_agent_basic_config(
         .as_ref()
         .map(|input| Input::new(input).into_any_element());
 
-    let name_chip = |name: &str,
-                     id: String,
-                     action: fn(
-        &mut SettingsView,
-        String,
-        &mut Window,
-        &mut Context<'_, SettingsView>,
-    )| {
-        let label = name.to_owned();
-        let root_action = action;
-        let outer_id = id.clone();
-        let inner_id = id.clone();
-        div()
-            .id(gpui::ElementId::Name(outer_id.clone().into()))
-            .debug_selector(move || outer_id.clone())
-            .px_2()
-            .h(ui::px(20.0))
-            .flex()
-            .items_center()
-            .gap_1()
-            .rounded_md()
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_xs()
-            .text_color(cx.theme().foreground)
-            .child(name.to_owned())
-            .child(
-                div()
-                    .id(gpui::ElementId::Name(format!("{inner_id}-remove").into()))
-                    .debug_selector(move || format!("{inner_id}-remove"))
-                    .text_color(cx.theme().muted_foreground)
-                    .when(ready, |element| {
-                        element.cursor_pointer().on_mouse_down(MouseButton::Left, {
-                            let label = label.clone();
-                            cx.listener(move |view, _, window, cx| {
-                                cx.stop_propagation();
-                                root_action(view, label.clone(), window, cx);
-                            })
-                        })
-                    })
-                    .child("×"),
-            )
-    };
-
     let mut name_chips = div().flex().flex_wrap().gap_1();
     for (index, name) in cli_config.custom_names.iter().enumerate() {
-        name_chips = name_chips.child(name_chip(
-            name,
+        let action_name = name.clone();
+        name_chips = name_chips.child(widgets::removable_chip(
+            cx,
             format!("settings-agent-custom-chip-{index}"),
-            SettingsView::agent_remove_custom_name,
+            format!("settings-agent-custom-chip-{index}-remove"),
+            name.clone(),
+            ready,
+            move |view, window, cx| view.agent_remove_custom_name(action_name.clone(), window, cx),
         ));
     }
     if cli_config.custom_names.is_empty() {
-        name_chips = name_chips.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsAgentFilesEmpty)),
-        );
+        name_chips = name_chips.child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsAgentFilesEmpty),
+        ));
     }
     let mut alias_chips = div().flex().flex_wrap().gap_1();
     for (index, alias) in cli_config.aliases.iter().enumerate() {
-        alias_chips = alias_chips.child(name_chip(
-            alias,
+        let action_alias = alias.clone();
+        alias_chips = alias_chips.child(widgets::removable_chip(
+            cx,
             format!("settings-agent-alias-chip-{index}"),
-            SettingsView::agent_remove_alias,
+            format!("settings-agent-alias-chip-{index}-remove"),
+            alias.clone(),
+            ready,
+            move |view, window, cx| view.agent_remove_alias(action_alias.clone(), window, cx),
         ));
     }
     if cli_config.aliases.is_empty() {
-        alias_chips = alias_chips.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsAgentFilesEmpty)),
-        );
+        alias_chips = alias_chips.child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsAgentFilesEmpty),
+        ));
     }
     let mut runtime_chips = div().flex().flex_wrap().gap_1();
     for (index, name) in runtime_names.iter().enumerate() {
-        runtime_chips = runtime_chips.child(name_chip(
-            name,
+        let action_name = name.clone();
+        runtime_chips = runtime_chips.child(widgets::removable_chip(
+            cx,
             format!("settings-agent-runtime-chip-{index}"),
-            SettingsView::agent_remove_runtime_name,
+            format!("settings-agent-runtime-chip-{index}-remove"),
+            name.clone(),
+            ready,
+            move |view, window, cx| view.agent_remove_runtime_name(action_name.clone(), window, cx),
         ));
     }
     if runtime_names.is_empty() {
-        runtime_chips = runtime_chips.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsAgentFilesEmpty)),
-        );
+        runtime_chips = runtime_chips.child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsAgentFilesEmpty),
+        ));
     }
 
     let add_button =
         |id: &'static str,
          label: Message,
          action: fn(&mut SettingsView, &mut Window, &mut Context<'_, SettingsView>)| {
-            let element = div()
-                .id(gpui::ElementId::Name(id.into()))
-                .debug_selector(move || id.to_owned())
-                .px_2()
-                .h(ui::px(22.0))
-                .flex()
-                .items_center()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_xs()
-                .text_color(if ready {
+            let element = widgets::framed_trigger(
+                id,
+                language.text(label),
+                cx.theme().border,
+                if ready {
                     cx.theme().accent
                 } else {
                     cx.theme().muted_foreground
-                })
-                .child(language.text(label));
+                },
+            )
+            .px_2()
+            .h(ui::px(22.0))
+            .text_xs();
             if ready {
                 element.cursor_pointer().on_mouse_down(
                     MouseButton::Left,
@@ -320,44 +253,92 @@ pub(super) fn render_agent_basic_config(
         };
 
     let error_block = view.agent_basic_error.map(|message| {
-        div()
+        widgets::danger_xs(cx, language.text(message))
             .debug_selector(|| "settings-agent-basic-error".to_owned())
-            .text_xs()
-            .text_color(cx.theme().danger)
-            .child(language.text(message))
     });
     let persisted_error = error.map(|error| {
-        div()
+        widgets::danger_xs(cx, language.text(agent_files_error_message(error)))
             .debug_selector(|| "settings-agent-files-error".to_owned())
-            .text_xs()
-            .text_color(cx.theme().danger)
-            .child(language.text(agent_files_error_message(error)))
     });
     let load_failed = error == Some(super::settings_agents::AgentFilesConfigError::Read);
     let saving_block = block_reason.map(|reason| {
-        let block = div()
-            .debug_selector(|| "settings-agent-files-saving".to_owned())
-            .text_xs()
-            .text_color(cx.theme().danger)
-            .child(language.text(reason));
+        let block = widgets::danger_xs(cx, language.text(reason))
+            .debug_selector(|| "settings-agent-files-saving".to_owned());
         if load_failed {
             block.child(
-                div()
-                    .id("settings-agent-files-retry")
-                    .debug_selector(|| "settings-agent-files-retry".to_owned())
-                    .text_xs()
-                    .cursor_pointer()
-                    .text_color(cx.theme().accent)
-                    .child(language.text(Message::SettingsAgentFilesRetry))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|view, _, _, cx| view.agent_retry_files_load(cx)),
-                    ),
+                widgets::action_trigger(
+                    cx,
+                    "settings-agent-files-retry",
+                    language.text(Message::SettingsAgentFilesRetry),
+                    |view, _window, cx| view.agent_retry_files_load(cx),
+                )
+                .text_xs()
+                .text_color(cx.theme().accent)
+                .into_any_element(),
             )
         } else {
             block
         }
     });
+
+    let custom_section = name_editor_section(
+        widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsAgentFilesCustomNamesHint),
+        ),
+        custom_input,
+        add_button(
+            "settings-agent-custom-add",
+            Message::SettingsAgentFilesAdd,
+            SettingsView::agent_add_custom_name,
+        ),
+        name_chips,
+    );
+    let alias_section = name_editor_section(
+        widgets::muted_xs(cx, language.text(Message::SettingsAgentFilesAliasesHint)),
+        alias_input,
+        add_button(
+            "settings-agent-alias-add",
+            Message::SettingsAgentFilesAdd,
+            SettingsView::agent_add_alias,
+        ),
+        alias_chips,
+    );
+    let reset_label = language.text(Message::SettingsAgentFilesResetRuntime);
+    let runtime_reset = if ready {
+        widgets::action_trigger(
+            cx,
+            "settings-agent-runtime-reset",
+            reset_label,
+            |view, _window, cx| view.agent_reset_builtin_runtime(cx),
+        )
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .into_any_element()
+    } else {
+        widgets::muted_xs(cx, reset_label)
+            .id("settings-agent-runtime-reset")
+            .debug_selector(|| "settings-agent-runtime-reset".to_owned())
+            .into_any_element()
+    };
+    let runtime_section = name_editor_section(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(widgets::muted_xs(
+                cx,
+                language.text(Message::SettingsAgentFilesRuntimeHint),
+            ))
+            .child(runtime_reset),
+        runtime_input,
+        add_button(
+            "settings-agent-runtime-add",
+            Message::SettingsAgentFilesAdd,
+            SettingsView::agent_add_runtime_name,
+        ),
+        runtime_chips,
+    );
 
     div()
         .flex()
@@ -367,10 +348,8 @@ pub(super) fn render_agent_basic_config(
         .border_t_1()
         .border_color(cx.theme().border)
         .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().foreground)
-                .child(language.text(Message::SettingsAgentFilesTitle)),
+            widgets::sm_text(language.text(Message::SettingsAgentFilesTitle))
+                .text_color(cx.theme().foreground),
         )
         .child(
             div()
@@ -385,12 +364,10 @@ pub(super) fn render_agent_basic_config(
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(Message::SettingsAgentFilesDisplayMode)),
-                )
+                .child(widgets::muted_xs(
+                    cx,
+                    language.text(Message::SettingsAgentFilesDisplayMode),
+                ))
                 .child(mode_pill(
                     AgentDisplayMode::All,
                     Message::SettingsAgentFilesModeAll,
@@ -403,103 +380,9 @@ pub(super) fn render_agent_basic_config(
                 ))
                 .child(runtime_toggle),
         )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(Message::SettingsAgentFilesCustomNamesHint)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .children(custom_input)
-                        .child(add_button(
-                            "settings-agent-custom-add",
-                            Message::SettingsAgentFilesAdd,
-                            SettingsView::agent_add_custom_name,
-                        )),
-                )
-                .child(name_chips),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(language.text(Message::SettingsAgentFilesAliasesHint)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .children(alias_input)
-                        .child(add_button(
-                            "settings-agent-alias-add",
-                            Message::SettingsAgentFilesAdd,
-                            SettingsView::agent_add_alias,
-                        )),
-                )
-                .child(alias_chips),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(language.text(Message::SettingsAgentFilesRuntimeHint)),
-                        )
-                        .child(
-                            div()
-                                .id("settings-agent-runtime-reset")
-                                .debug_selector(|| "settings-agent-runtime-reset".to_owned())
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .when(ready, |element| {
-                                    element.cursor_pointer().on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|view, _, _, cx| {
-                                            view.agent_reset_builtin_runtime(cx);
-                                        }),
-                                    )
-                                })
-                                .child(language.text(Message::SettingsAgentFilesResetRuntime)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .children(runtime_input)
-                        .child(add_button(
-                            "settings-agent-runtime-add",
-                            Message::SettingsAgentFilesAdd,
-                            SettingsView::agent_add_runtime_name,
-                        )),
-                )
-                .child(runtime_chips),
-        )
+        .child(custom_section)
+        .child(alias_section)
+        .child(runtime_section)
         .children(error_block)
         .children(persisted_error)
         .children(saving_block)

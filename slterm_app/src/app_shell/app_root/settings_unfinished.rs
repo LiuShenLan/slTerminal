@@ -3,7 +3,6 @@
 //! 本区只读运行期事实并复用既有重试／写通道；不进入静态字段表，
 //! 因此页级「恢复默认」不会清理这些事实。
 
-use crate::app_shell::ui_scale as ui;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -15,6 +14,7 @@ use slterm_workspace::SideViewId;
 use super::AppRoot;
 use super::close_failure::{CloseFailureLabel, CloseFailureTarget, close_failure_label_text};
 use super::settings_overlay::SettingsView;
+use super::settings_overlay::widgets;
 use crate::i18n::Message;
 
 pub(super) fn render_unfinished_panel(
@@ -48,25 +48,19 @@ pub(super) fn render_unfinished_panel(
         .flex_col()
         .gap_2()
         .pt_4()
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsUnfinishedTitle)),
-        );
+        .child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsUnfinishedTitle),
+        ));
     if !pending_hooks.is_empty() {
-        panel = panel.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsUnfinishedHookUninstallTitle)),
-        );
-        panel = panel.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsUnfinishedHookUninstallBody)),
-        );
+        panel = panel.child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsUnfinishedHookUninstallTitle),
+        ));
+        panel = panel.child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsUnfinishedHookUninstallBody),
+        ));
         for (index, hook) in pending_hooks.into_iter().enumerate() {
             panel = panel.child(
                 div()
@@ -93,24 +87,24 @@ pub(super) fn render_unfinished_panel(
         }
     }
     if !rows.is_empty() {
-        panel = panel.child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(language.text(Message::SettingsUnfinishedBody)),
-        );
+        panel = panel.child(widgets::muted_xs(
+            cx,
+            language.text(Message::SettingsUnfinishedBody),
+        ));
         for (index, row) in rows.into_iter().enumerate() {
             let members = row
                 .members
                 .into_iter()
                 .map(|member| {
-                    div().pl_2().text_color(cx.theme().muted_foreground).child(
+                    widgets::colored_xs(
+                        cx.theme().muted_foreground,
                         member.unwrap_or_else(|| {
                             language
                                 .text(Message::NotifyCloseFailureUntitled)
                                 .to_owned()
                         }),
                     )
+                    .pl_2()
                 })
                 .collect::<Vec<_>>();
             let state = if row.running {
@@ -132,25 +126,21 @@ pub(super) fn render_unfinished_panel(
                     .text_xs()
                     .child(row_label(&row.label, language))
                     .children(members)
-                    .child(div().text_color(cx.theme().muted_foreground).child(state))
+                    .child(widgets::colored_xs(cx.theme().muted_foreground, state))
                     .child(retry),
             );
         }
     }
     if !damaged.is_empty() {
         panel = panel
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::SettingsUnfinishedDamagedTitle)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::SettingsUnfinishedDamagedBody)),
-            );
+            .child(widgets::muted_xs(
+                cx,
+                language.text(Message::SettingsUnfinishedDamagedTitle),
+            ))
+            .child(widgets::muted_xs(
+                cx,
+                language.text(Message::SettingsUnfinishedDamagedBody),
+            ));
         for id in damaged {
             panel = panel.child(damaged_row(
                 root.clone(),
@@ -161,11 +151,7 @@ pub(super) fn render_unfinished_panel(
             ));
         }
     }
-    Some(
-        panel
-            .child(div().h(ui::px(1.0)).w_full().bg(cx.theme().border))
-            .into_any_element(),
-    )
+    Some(panel.child(widgets::hairline(cx)).into_any_element())
 }
 
 fn hook_uninstall_retry_button(
@@ -177,43 +163,40 @@ fn hook_uninstall_retry_button(
 ) -> AnyElement {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let root = root.clone();
-    div()
-        .id(gpui::ElementId::Name(
-            format!("settings-unfinished-hook-retry-{index}").into(),
-        ))
-        .debug_selector(move || format!("settings-unfinished-hook-retry-{index}"))
-        .self_end()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(cx.theme().border)
-        .text_sm()
-        .when(applying, |button| button.opacity(0.45))
-        .when(!applying, |button| {
-            button
-                .cursor_pointer()
-                .hover(|button| button.bg(cx.theme().list_hover))
-        })
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, _window, cx| {
-                view.unfinished_reset_confirm = None;
-                let Some(root) = root.upgrade() else {
-                    return;
-                };
-                if applying {
-                    root.update(cx, |_, cx| {
-                        super::events::notify_file_operation_busy(cx);
-                    });
-                    return;
-                }
-                root.update(cx, |root, cx| root.retry_agent_hook_uninstall(hook, cx));
-                cx.notify();
-            }),
-        )
-        .child(language.text(Message::SettingsUnfinishedRetry))
-        .into_any_element()
+    widgets::framed_trigger(
+        format!("settings-unfinished-hook-retry-{index}"),
+        language.text(Message::SettingsUnfinishedRetry),
+        cx.theme().border,
+        cx.theme().foreground,
+    )
+    .self_end()
+    .px_2()
+    .py_1()
+    .text_sm()
+    .when(applying, |button| button.opacity(0.45))
+    .when(!applying, |button| {
+        button
+            .cursor_pointer()
+            .hover(|button| button.bg(cx.theme().list_hover))
+    })
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |view, _, _window, cx| {
+            view.unfinished_reset_confirm = None;
+            let Some(root) = root.upgrade() else {
+                return;
+            };
+            if applying {
+                root.update(cx, |_, cx| {
+                    super::events::notify_file_operation_busy(cx);
+                });
+                return;
+            }
+            root.update(cx, |root, cx| root.retry_agent_hook_uninstall(hook, cx));
+            cx.notify();
+        }),
+    )
+    .into_any_element()
 }
 
 fn row_label(label: &CloseFailureLabel, language: crate::i18n::UiLanguage) -> String {
@@ -229,39 +212,36 @@ fn retry_button(
 ) -> AnyElement {
     let language = cx.global::<crate::app_shell::config::Settings>().language;
     let root = root.clone();
-    div()
-        .id(gpui::ElementId::Name(
-            format!("settings-unfinished-retry-{index}").into(),
-        ))
-        .debug_selector(move || format!("settings-unfinished-retry-{index}"))
-        .self_end()
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(cx.theme().border)
-        .text_sm()
-        .when(running, |button| button.opacity(0.45))
-        .when(!running, |button| {
-            button
-                .cursor_pointer()
-                .hover(|button| button.bg(cx.theme().list_hover))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |view, _, window, cx| {
-                        view.unfinished_reset_confirm = None;
-                        let Some(root) = root.upgrade() else {
-                            return;
-                        };
-                        root.update(cx, |root, cx| {
-                            root.retry_close_failure_target(target, window, cx)
-                        });
-                        cx.notify();
-                    }),
-                )
-        })
-        .child(language.text(Message::SettingsUnfinishedRetry))
-        .into_any_element()
+    widgets::framed_trigger(
+        format!("settings-unfinished-retry-{index}"),
+        language.text(Message::SettingsUnfinishedRetry),
+        cx.theme().border,
+        cx.theme().foreground,
+    )
+    .self_end()
+    .px_2()
+    .py_1()
+    .text_sm()
+    .when(running, |button| button.opacity(0.45))
+    .when(!running, |button| {
+        button
+            .cursor_pointer()
+            .hover(|button| button.bg(cx.theme().list_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |view, _, window, cx| {
+                    view.unfinished_reset_confirm = None;
+                    let Some(root) = root.upgrade() else {
+                        return;
+                    };
+                    root.update(cx, |root, cx| {
+                        root.retry_close_failure_target(target, window, cx)
+                    });
+                    cx.notify();
+                }),
+            )
+    })
+    .into_any_element()
 }
 
 fn damaged_row(
@@ -287,34 +267,31 @@ fn damaged_row(
             ))
             .child(cancel_button(id, language, cx));
     } else {
-        actions = actions.child({
-            div()
-                .id(gpui::ElementId::Name(
-                    format!("settings-unfinished-reset-{}", id.id_str()).into(),
-                ))
-                .debug_selector(move || format!("settings-unfinished-reset-{}", id.id_str()))
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .text_sm()
-                .when(in_flight, |button| button.opacity(0.45))
-                .when(!in_flight, |button| {
-                    button
-                        .cursor_pointer()
-                        .hover(|button| button.bg(cx.theme().list_hover))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |view, _, _, cx| {
-                                view.unfinished_reset_confirm = Some(id);
-                                cx.notify();
-                            }),
-                        )
-                })
-                .child(language.text(Message::SettingsUnfinishedReset))
-                .into_any_element()
-        });
+        actions = actions.child(
+            widgets::framed_trigger(
+                format!("settings-unfinished-reset-{}", id.id_str()),
+                language.text(Message::SettingsUnfinishedReset),
+                cx.theme().border,
+                cx.theme().foreground,
+            )
+            .px_2()
+            .py_1()
+            .text_sm()
+            .when(in_flight, |button| button.opacity(0.45))
+            .when(!in_flight, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|button| button.bg(cx.theme().list_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, _, cx| {
+                            view.unfinished_reset_confirm = Some(id);
+                            cx.notify();
+                        }),
+                    )
+            })
+            .into_any_element(),
+        );
     }
     div()
         .id(gpui::ElementId::Name(
@@ -342,37 +319,34 @@ fn confirm_button(
     cx: &Context<'_, SettingsView>,
     label: Message,
 ) -> AnyElement {
-    div()
-        .id(gpui::ElementId::Name(
-            format!("settings-unfinished-reset-confirm-{}", id.id_str()).into(),
-        ))
-        .debug_selector(move || format!("settings-unfinished-reset-confirm-{}", id.id_str()))
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(cx.theme().border)
-        .cursor_pointer()
-        .hover(|button| button.bg(cx.theme().list_hover))
-        .text_sm()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |view, _, _, cx| {
-                if view.unfinished_reset_confirm != Some(id) {
-                    return;
-                }
-                view.unfinished_reset_confirm = None;
-                if let Some(root) = root.upgrade()
-                    && let Err(error) =
-                        root.update(cx, |root, cx| root.begin_side_view_state_reset(id, cx))
-                {
-                    log::warn!("损坏侧栏状态重置请求失败: {error}");
-                }
-                cx.notify();
-            }),
-        )
-        .child(language.text(label))
-        .into_any_element()
+    widgets::framed_trigger(
+        format!("settings-unfinished-reset-confirm-{}", id.id_str()),
+        language.text(label),
+        cx.theme().border,
+        cx.theme().foreground,
+    )
+    .px_2()
+    .py_1()
+    .text_sm()
+    .cursor_pointer()
+    .hover(|button| button.bg(cx.theme().list_hover))
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |view, _, _, cx| {
+            if view.unfinished_reset_confirm != Some(id) {
+                return;
+            }
+            view.unfinished_reset_confirm = None;
+            if let Some(root) = root.upgrade()
+                && let Err(error) =
+                    root.update(cx, |root, cx| root.begin_side_view_state_reset(id, cx))
+            {
+                log::warn!("损坏侧栏状态重置请求失败: {error}");
+            }
+            cx.notify();
+        }),
+    )
+    .into_any_element()
 }
 
 fn cancel_button(
@@ -380,28 +354,25 @@ fn cancel_button(
     language: crate::i18n::UiLanguage,
     cx: &Context<'_, SettingsView>,
 ) -> AnyElement {
-    div()
-        .id(gpui::ElementId::Name(
-            format!("settings-unfinished-reset-cancel-{}", id.id_str()).into(),
-        ))
-        .debug_selector(move || format!("settings-unfinished-reset-cancel-{}", id.id_str()))
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(cx.theme().border)
-        .cursor_pointer()
-        .hover(|button| button.bg(cx.theme().list_hover))
-        .text_sm()
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|view, _, _, cx| {
-                view.unfinished_reset_confirm = None;
-                cx.notify();
-            }),
-        )
-        .child(language.text(Message::SettingsUnfinishedResetCancel))
-        .into_any_element()
+    widgets::framed_trigger(
+        format!("settings-unfinished-reset-cancel-{}", id.id_str()),
+        language.text(Message::SettingsUnfinishedResetCancel),
+        cx.theme().border,
+        cx.theme().foreground,
+    )
+    .px_2()
+    .py_1()
+    .text_sm()
+    .cursor_pointer()
+    .hover(|button| button.bg(cx.theme().list_hover))
+    .on_mouse_down(
+        MouseButton::Left,
+        cx.listener(|view, _, _, cx| {
+            view.unfinished_reset_confirm = None;
+            cx.notify();
+        }),
+    )
+    .into_any_element()
 }
 
 impl AppRoot {

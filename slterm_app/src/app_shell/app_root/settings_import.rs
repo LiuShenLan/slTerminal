@@ -5,7 +5,7 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, MouseButton, ParentElement as _,
+    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _,
     StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
@@ -257,36 +257,11 @@ impl AppRoot {
         for (key, _) in &preview.updates {
             keys = keys.child(div().child(preview_field_label(language, key)));
         }
-        let dialog = div()
-            .debug_selector(|| "settings-import-preview".to_owned())
-            .track_focus(&preview.focus_handle)
-            .on_key_down(cx.listener(|root, event: &gpui::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && let Err(error) = root.cancel_settings_import(window, cx)
-                {
-                    log::warn!("导入预览取消失败: {error:?}");
-                }
-            }))
-            .w(ui::px(460.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .text_sm()
-                    .child(language.text(Message::SettingsImportPreviewTitle)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(detail),
-            )
+        let body = super::settings_overlay::widgets::dialog_body()
+            .child(super::settings_overlay::widgets::sm_text(
+                language.text(Message::SettingsImportPreviewTitle),
+            ))
+            .child(super::settings_overlay::widgets::muted_xs(cx, detail))
             .child(keys)
             .child(
                 div()
@@ -295,38 +270,46 @@ impl AppRoot {
                     .justify_end()
                     .gap_2()
                     .child(
-                        div()
-                            .id("settings-import-cancel")
-                            .debug_selector(|| "settings-import-cancel".to_owned())
-                            .cursor_pointer()
-                            .px_2()
-                            .child(language.text(Message::EditorCancel))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|root, _, window, cx| {
-                                    if let Err(error) = root.cancel_settings_import(window, cx) {
-                                        log::warn!("导入预览取消失败: {error:?}");
-                                    }
-                                }),
-                            ),
+                        super::settings_overlay::widgets::action_trigger(
+                            cx,
+                            "settings-import-cancel",
+                            language.text(Message::EditorCancel),
+                            |root, window, cx| {
+                                if let Err(error) = root.cancel_settings_import(window, cx) {
+                                    log::warn!("导入预览取消失败: {error:?}");
+                                }
+                            },
+                        )
+                        .px_2()
+                        .into_any_element(),
                     )
                     .child(
-                        div()
-                            .id("settings-import-confirm")
-                            .debug_selector(|| "settings-import-confirm".to_owned())
-                            .cursor_pointer()
-                            .px_2()
-                            .child(language.text(Message::SettingsImportConfirm))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|root, _, window, cx| {
-                                    if let Err(error) = root.confirm_settings_import(window, cx) {
-                                        log::warn!("导入设置确认失败: {error:?}");
-                                    }
-                                }),
-                            ),
+                        super::settings_overlay::widgets::action_trigger(
+                            cx,
+                            "settings-import-confirm",
+                            language.text(Message::SettingsImportConfirm),
+                            |root, window, cx| {
+                                if let Err(error) = root.confirm_settings_import(window, cx) {
+                                    log::warn!("导入设置确认失败: {error:?}");
+                                }
+                            },
+                        )
+                        .px_2()
+                        .into_any_element(),
                     ),
             );
-        Some(super::render::modal_backdrop_top(cx, 100.0, dialog))
+        Some(super::settings_overlay::widgets::app_dialog(
+            cx,
+            100.0,
+            "settings-import-preview",
+            460.0,
+            &preview.focus_handle,
+            |root, window, cx| {
+                if let Err(error) = root.cancel_settings_import(window, cx) {
+                    log::warn!("导入预览取消失败: {error:?}");
+                }
+            },
+            body,
+        ))
     }
 }

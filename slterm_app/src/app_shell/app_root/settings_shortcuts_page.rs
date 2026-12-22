@@ -2,14 +2,14 @@
 
 use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div,
+    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div,
 };
 use gpui_component::ActiveTheme as _;
 
 use super::command_registry::{CommandId, CommandRegistry, ShortcutGroup};
 use super::keybind_config::{KeybindRecording, KeybindRuntime, RecordingError, display_keystroke};
 use super::settings_overlay::SettingsView;
+use super::settings_overlay::widgets;
 use crate::i18n::Message;
 
 const fn group_slug(group: ShortcutGroup) -> &'static str {
@@ -62,6 +62,7 @@ impl SettingsView {
                 );
             for (index, item) in invalid.iter().enumerate() {
                 let (combo, action) = (item.combo.clone(), item.action.clone());
+                let line = format!("{} · {}", display_keystroke(&combo), action);
                 repair = repair.child(
                     div()
                         .id(("settings-shortcut-invalid", index))
@@ -72,39 +73,38 @@ impl SettingsView {
                         .justify_between()
                         .gap_2()
                         .text_xs()
-                        .child(format!("{} · {}", display_keystroke(&combo), action))
+                        .child(line)
                         .child(
-                            div()
-                                .px_1()
-                                .cursor_pointer()
-                                .text_color(theme.primary)
-                                .child(language.text(Message::SettingsInteractionKeybindReset))
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(move |view, _, _, cx| {
-                                        cx.stop_propagation();
-                                        view.remove_invalid_shortcut(&combo, &action, cx);
-                                    }),
-                                ),
+                            widgets::action_trigger(
+                                cx,
+                                format!("settings-shortcut-invalid-reset-{index}"),
+                                language.text(Message::SettingsInteractionKeybindReset),
+                                move |view, _window, cx| {
+                                    cx.stop_propagation();
+                                    view.remove_invalid_shortcut(&combo, &action, cx);
+                                },
+                            )
+                            .px_1()
+                            .text_xs()
+                            .text_color(theme.primary)
+                            .into_any_element(),
                         ),
                 );
             }
             repair = repair.child(
-                div()
-                    .id("settings-shortcut-repair-all")
-                    .debug_selector(|| "settings-shortcut-repair-all".to_owned())
-                    .w_full()
-                    .cursor_pointer()
-                    .text_xs()
-                    .text_color(theme.primary)
-                    .child(language.text(Message::SettingsShortcutsRepairInvalid))
-                    .on_mouse_down(
-                        gpui::MouseButton::Left,
-                        cx.listener(|view, _, _, cx| {
-                            cx.stop_propagation();
-                            view.repair_invalid_shortcuts(cx);
-                        }),
-                    ),
+                widgets::action_trigger(
+                    cx,
+                    "settings-shortcut-repair-all",
+                    language.text(Message::SettingsShortcutsRepairInvalid),
+                    |view, _window, cx| {
+                        cx.stop_propagation();
+                        view.repair_invalid_shortcuts(cx);
+                    },
+                )
+                .w_full()
+                .text_xs()
+                .text_color(theme.primary)
+                .into_any_element(),
             );
             rows = rows.child(repair);
         }
@@ -118,15 +118,11 @@ impl SettingsView {
                 .collect::<Vec<_>>()
                 .join(" · ");
             rows = rows.child(
-                div()
-                    .id("settings-shortcut-conflict")
-                    .debug_selector(|| "settings-shortcut-conflict".to_owned())
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child(
-                        language
-                            .format(Message::SettingsShortcutsConflict, &[("commands", &names)]),
-                    ),
+                widgets::colored_xs(
+                    theme.warning,
+                    language.format(Message::SettingsShortcutsConflict, &[("commands", &names)]),
+                )
+                .debug_selector(|| "settings-shortcut-conflict".to_owned()),
             );
         }
         if let Some(error) = runtime.recording_error {
@@ -142,12 +138,8 @@ impl SettingsView {
                 ),
             };
             rows = rows.child(
-                div()
-                    .id("settings-shortcut-recording-error")
-                    .debug_selector(|| "settings-shortcut-recording-error".to_owned())
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(message),
+                widgets::colored_xs(theme.danger, message)
+                    .debug_selector(|| "settings-shortcut-recording-error".to_owned()),
             );
         }
 
@@ -226,40 +218,36 @@ impl SettingsView {
                             }),
                     );
                 if customized {
-                    let reset_selector = format!("settings-shortcut-reset-{}", id.slug());
                     key_row = key_row.child(
-                        div()
-                            .id(SharedString::from(reset_selector.clone()))
-                            .debug_selector(move || reset_selector.clone())
-                            .px_1()
-                            .text_xs()
-                            .text_color(theme.primary)
-                            .child(language.text(Message::SettingsInteractionKeybindReset))
-                            .on_mouse_down(
-                                gpui::MouseButton::Left,
-                                cx.listener(move |view, _, _, cx| {
-                                    cx.stop_propagation();
-                                    view.reset_shortcut(id, cx);
-                                }),
-                            ),
-                    );
-                }
-                let add_selector = format!("settings-shortcut-add-{}", id.slug());
-                key_row = key_row.child(
-                    div()
-                        .id(SharedString::from(add_selector.clone()))
-                        .debug_selector(move || add_selector.clone())
+                        widgets::action_trigger(
+                            cx,
+                            format!("settings-shortcut-reset-{}", id.slug()),
+                            language.text(Message::SettingsInteractionKeybindReset),
+                            move |view, _window, cx| {
+                                cx.stop_propagation();
+                                view.reset_shortcut(id, cx);
+                            },
+                        )
                         .px_1()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("+")
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |view, _, _, cx| {
-                                cx.stop_propagation();
-                                view.start_shortcut_recording(id, true, cx);
-                            }),
-                        ),
+                        .text_color(theme.primary)
+                        .into_any_element(),
+                    );
+                }
+                key_row = key_row.child(
+                    widgets::action_trigger(
+                        cx,
+                        format!("settings-shortcut-add-{}", id.slug()),
+                        "+",
+                        move |view, _window, cx| {
+                            cx.stop_propagation();
+                            view.start_shortcut_recording(id, true, cx);
+                        },
+                    )
+                    .px_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .into_any_element(),
                 );
                 key_row = key_row.on_mouse_down(
                     gpui::MouseButton::Left,
