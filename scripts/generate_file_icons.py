@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = ROOT / "temp" / "vscode-icons"
 DEFAULT_ASSETS = ROOT / "assets" / "file-icons"
-DEFAULT_RUST = ROOT / "slterm_app" / "src" / "app_shell" / "file_icons_data.rs"
+DEFAULT_INDEX = ROOT / "assets" / "file-icons-index.json"
 ASSET_PREFIX = "icons/file-icons/"
 
 DEFAULT_FILE = "default_file.svg"
@@ -239,20 +239,6 @@ def _asset_path(filename: str) -> str:
     return ASSET_PREFIX + filename
 
 
-def _rust_string(value: str) -> str:
-    return json.dumps(value, ensure_ascii=False)
-
-
-def _rust_map_rows(rows: list[tuple[str, ...]], per_line: int = 4) -> str:
-    rendered = [
-        "    (" + ", ".join(_rust_string(item) for item in row) + ")," for row in rows
-    ]
-    return "\n".join(
-        " ".join(rendered[index : index + per_line])
-        for index in range(0, len(rendered), per_line)
-    )
-
-
 def select_asset_files(
     source: Path,
     file_names: dict[str, str],
@@ -272,7 +258,7 @@ def select_asset_files(
     return sorted(files)
 
 
-def render_rust_file(
+def render_index_json(
     file_names: dict[str, str],
     file_extensions: dict[str, str],
     folder_names: dict[str, str],
@@ -280,63 +266,32 @@ def render_rust_file(
     version: str,
     commit: str,
 ) -> str:
-    name_rows = [
-        (key, _asset_path(f"file_type_{icon}.svg"))
-        for key, icon in sorted(file_names.items())
-    ]
-    extension_rows = [
-        (key, _asset_path(f"file_type_{icon}.svg"))
-        for key, icon in sorted(file_extensions.items())
-    ]
-    folder_rows = [
-        (
-            key,
-            _asset_path(f"folder_type_{icon}.svg"),
-            _asset_path(f"folder_type_{icon}_opened.svg"),
-        )
-        for key, icon in sorted(folder_names.items())
-    ]
-    asset_rows = [
-        (_asset_path(name), f"../../../assets/file-icons/{name}")
-        for name in asset_files
-    ]
-    lines = [
-        "//! 自动生成：vscode-icons 文件/文件夹图标映射与资产表；请勿手改。",
-        f"//! 上游：vscode-icons {version}（commit {commit}，MIT）；生成脚本 scripts/generate_file_icons.py。",
-        "",
-        "#[rustfmt::skip]",
-        "pub(super) const FILE_NAMES: &[(&str, &str)] = &[",
-        _rust_map_rows(name_rows),
-        "];",
-        "",
-        "#[rustfmt::skip]",
-        "pub(super) const FILE_EXTENSIONS: &[(&str, &str)] = &[",
-        _rust_map_rows(extension_rows),
-        "];",
-        "",
-        "#[rustfmt::skip]",
-        "pub(super) const FOLDER_NAMES: &[(&str, &str, &str)] = &[",
-        _rust_map_rows(folder_rows),
-        "];",
-        "",
-        f'pub(super) const DEFAULT_FILE_ICON: &str = {_rust_string(_asset_path(DEFAULT_FILE))};',
-        f'pub(super) const DEFAULT_FOLDER_ICON: &str = {_rust_string(_asset_path(DEFAULT_FOLDER))};',
-        f'pub(super) const DEFAULT_FOLDER_OPENED_ICON: &str = {_rust_string(_asset_path(DEFAULT_FOLDER_OPENED))};',
-        "",
-        "#[rustfmt::skip]",
-        "pub(super) const FILE_ICON_ASSETS: &[(&str, &[u8])] = &[",
-    ]
-    rendered_assets = [
-        f"    ({_rust_string(path)}, include_bytes!({_rust_string(relative)})),"
-        for path, relative in asset_rows
-    ]
-    lines.extend(
-        " ".join(rendered_assets[index : index + 4])
-        for index in range(0, len(rendered_assets), 4)
-    )
-    lines.append("];")
-    lines.append("")
-    return "\n".join(lines)
+    data = {
+        "upstream": {"version": version, "commit": commit},
+        "defaults": {
+            "file": _asset_path(DEFAULT_FILE),
+            "folder": _asset_path(DEFAULT_FOLDER),
+            "folder_opened": _asset_path(DEFAULT_FOLDER_OPENED),
+        },
+        "files": [
+            [key, _asset_path(f"file_type_{icon}.svg")]
+            for key, icon in sorted(file_names.items())
+        ],
+        "extensions": [
+            [key, _asset_path(f"file_type_{icon}.svg")]
+            for key, icon in sorted(file_extensions.items())
+        ],
+        "folders": [
+            [
+                key,
+                _asset_path(f"folder_type_{icon}.svg"),
+                _asset_path(f"folder_type_{icon}_opened.svg"),
+            ]
+            for key, icon in sorted(folder_names.items())
+        ],
+        "assets": [[_asset_path(name), name] for name in asset_files],
+    }
+    return json.dumps(data, ensure_ascii=False, indent=1, separators=(",", ": ")) + "\n"
 
 
 def _source_metadata(source: Path) -> tuple[str, str]:
@@ -356,7 +311,7 @@ def _source_metadata(source: Path) -> tuple[str, str]:
     return version, commit
 
 
-def generate(source: Path, assets_dir: Path, rust_path: Path) -> None:
+def generate(source: Path, assets_dir: Path, index_path: Path) -> None:
     languages, files, folders = load_manifests(source)
     file_names, file_extensions = build_file_maps(languages, files)
     folder_names = build_folder_map(folders)
@@ -370,9 +325,9 @@ def generate(source: Path, assets_dir: Path, rust_path: Path) -> None:
             existing.unlink()
     for name in asset_files:
         shutil.copyfile(source / "icons" / name, assets_dir / name)
-    rust_path.parent.mkdir(parents=True, exist_ok=True)
-    rust_path.write_text(
-        render_rust_file(
+    index_path.parent.mkdir(parents=True, exist_ok=True)
+    index_path.write_text(
+        render_index_json(
             file_names, file_extensions, folder_names, asset_files, version, commit
         ),
         encoding="utf-8",
@@ -384,9 +339,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     parser.add_argument("--assets-dir", type=Path, default=DEFAULT_ASSETS)
-    parser.add_argument("--rust-out", type=Path, default=DEFAULT_RUST)
+    parser.add_argument("--index-out", type=Path, default=DEFAULT_INDEX)
     args = parser.parse_args()
-    generate(args.source, args.assets_dir, args.rust_out)
+    generate(args.source, args.assets_dir, args.index_out)
     return 0
 
 

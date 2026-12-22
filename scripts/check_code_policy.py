@@ -51,6 +51,7 @@ COLOR_DEFINITION_PREFIXES = (
 WRITE_RE = re.compile(r"\b(?:std::fs::)?fs::write\(|\bFile::create\(")
 WRITE_ALLOWLIST = {
     "slterm_app/build/i18n.rs": ("fs::write", "构建期生成 i18n 输出"),
+    "slterm_app/build/file_icons.rs": ("fs::write", "构建期生成图标表输出"),
     "slterm_app/src/persistence/startup/recovery.rs": (
         "fs::write",
         "零字节隔离哨兵，不存在半写内容",

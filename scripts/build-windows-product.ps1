@@ -49,6 +49,7 @@ $script:SourceRoots = @(
     (Join-Path $script:RepoRoot 'assets/icons'),
     (Join-Path $script:RepoRoot 'assets/cli-svg'),
     (Join-Path $script:RepoRoot 'assets/file-icons'),
+    (Join-Path $script:RepoRoot 'assets/file-icons-index.json'),
     (Join-Path $script:RepoRoot 'rust-toolchain.toml'),
     (Join-Path $script:RepoRoot 'Cargo.toml'),
     (Join-Path $script:RepoRoot 'Cargo.lock'),

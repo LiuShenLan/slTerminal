@@ -3,6 +3,8 @@
 use std::env;
 use std::path::Path;
 
+#[path = "build/file_icons.rs"]
+mod file_icons;
 #[path = "build/i18n.rs"]
 mod i18n;
 
@@ -10,6 +12,14 @@ fn main() {
     // 生成器自身也是输入:模块文件变更同样触发重跑。
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=build/i18n.rs");
+    println!("cargo:rerun-if-changed=build/file_icons.rs");
+    let manifest = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).to_path_buf();
+    let icon_index = manifest.join("../assets/file-icons-index.json");
+    println!("cargo:rerun-if-changed={}", icon_index.display());
+    file_icons::generate(
+        &icon_index,
+        &Path::new(&env::var("OUT_DIR").unwrap()).join("file_icons_data.rs"),
+    );
     println!("cargo:rerun-if-changed=build/i18n/catalog.rs");
     // 翻译目录是生成器的直接输入:漏掉本行会让新增键在增量构建里留下
     // 不存在的 Message 变体(必须 clean 才可见)。

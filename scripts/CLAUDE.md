@@ -15,7 +15,7 @@
 - **文档策略门禁**：新增/修改脚本不得在注释中引用过程编号、文档名或行号；提交前跑 `python scripts/check_doc_policy.py staged`。
 - **门禁白名单**：条目 = 路径 + 命中内容/次数 + 理由；脚本自测断言每条白名单当前仍命中，失配即 `allowlist-stale`；次数型白名单只减不增。原因：白名单自身会腐化，必须把失效条目变成红。边界：不使用目录级通配或带期限豁免；确需目录边界时写成显式平台路径常量并逐文件说明。
 - **聚合入口覆盖**：`check_all.py` 必须登记本目录全部 `check_*.py`；自测核对集合相等，新增门禁脚本未登记即失败。
-- **文件图标生成**：`assets/file-icons` 与 `file_icons_data.rs` 由 `generate_file_icons.py --source --assets-dir --rust-out` 从固定上游 commit 的 vscode-icons 生成；脚本合并 manifest 与 languages 的 knownFilenames／knownExtensions 规则并输出排序表，生成物带 `#[rustfmt::skip]` 以控行数。原因：手改映射或资产会与上游及打包许可漂移。边界：生成物禁止手改；升级上游须同步许可证、第三方声明与打包输入。
+- **文件图标生成**：`assets/file-icons` 与 `assets/file-icons-index.json` 由 `generate_file_icons.py --source --assets-dir --index-out` 从固定上游 commit 的 vscode-icons 生成；脚本合并 manifest 与 languages 的 knownFilenames／knownExtensions 规则并输出排序表，`slterm_app` 构建期再渲染为内嵌 Rust 表。原因：手改映射或资产会与上游及打包许可漂移。边界：生成物禁止手改；升级上游须同步许可证、第三方声明与打包输入。
 
 ## 验收与测试
 
