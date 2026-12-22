@@ -3,6 +3,7 @@
 use gpui::{Context, MouseDownEvent, px};
 
 use super::super::metrics::rope_is_grapheme_boundary;
+use super::super::pane;
 use super::super::source::TextSelection;
 use super::{DocumentTextView, brackets};
 
@@ -58,10 +59,12 @@ impl DocumentTextView {
         if event.position.x >= metrics.bounds.origin.x {
             return false;
         }
-        let visible_row = self.clamped_scroll_line().saturating_add(
-            ((event.position.y - metrics.bounds.origin.y).max(px(0.0)) / metrics.line_height)
-                .floor() as usize,
-        );
+        let visible_row = self
+            .clamped_scroll_line()
+            .saturating_add(pane::viewport_row_offset(
+                (event.position.y - metrics.bounds.origin.y).max(px(0.0)),
+                metrics.line_height,
+            ));
         let Some(raw) = self.raw_row_of_visible(visible_row) else {
             return true;
         };

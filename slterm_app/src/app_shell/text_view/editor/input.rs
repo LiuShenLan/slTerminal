@@ -161,21 +161,24 @@ impl EntityInputHandler for DocumentTextView {
             cell_width: crate::app_shell::ui_scale::px(8.0),
             line_height: crate::app_shell::ui_scale::px(20.0),
         });
+        let clamp_x = |x: Pixels| {
+            x.max(metrics.bounds.origin.x)
+                .min(metrics.bounds.origin.x + metrics.bounds.size.width)
+        };
+        let caret_at = |x: Pixels, visible_row: usize| Bounds {
+            origin: point(
+                x,
+                metrics.bounds.origin.y + metrics.line_height * visible_row as f32,
+            ),
+            size: size(crate::app_shell::ui_scale::px(1.0), metrics.line_height),
+        };
         if self.wrap {
             let position = self.wrap_position(byte)?;
             let hidden = self.hidden_rows();
             let visible = fold::visible_row(position.row, &hidden)?;
             let visible_row = visible.checked_sub(self.clamped_scroll_line())?;
-            let x = (metrics.bounds.origin.x + metrics.cell_width * position.column as f32)
-                .max(metrics.bounds.origin.x)
-                .min(metrics.bounds.origin.x + metrics.bounds.size.width);
-            return Some(Bounds {
-                origin: point(
-                    x,
-                    metrics.bounds.origin.y + metrics.line_height * visible_row as f32,
-                ),
-                size: size(crate::app_shell::ui_scale::px(1.0), metrics.line_height),
-            });
+            let x = clamp_x(metrics.bounds.origin.x + metrics.cell_width * position.column as f32);
+            return Some(caret_at(x, visible_row));
         }
         let visible = self.visual_row_of_raw(row)?;
         let visible_row = visible.checked_sub(self.scroll_line)?;
@@ -197,16 +200,7 @@ impl EntityInputHandler for DocumentTextView {
             metrics.bounds.origin.x
                 + metrics.cell_width * (column as f32 - self.scroll_column as f32)
         };
-        let x = x
-            .max(metrics.bounds.origin.x)
-            .min(metrics.bounds.origin.x + metrics.bounds.size.width);
-        Some(Bounds {
-            origin: point(
-                x,
-                metrics.bounds.origin.y + metrics.line_height * visible_row as f32,
-            ),
-            size: size(crate::app_shell::ui_scale::px(1.0), metrics.line_height),
-        })
+        Some(caret_at(clamp_x(x), visible_row))
     }
 
     fn character_index_for_point(

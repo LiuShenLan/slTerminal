@@ -14,7 +14,7 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, v_flex};
 use slterm_document::NORMAL_EDIT_LIMIT_BYTES;
 
-use super::super::metrics::rope_is_grapheme_boundary;
+use super::super::metrics::{rope_char_before, rope_is_grapheme_boundary};
 use super::DocumentTextView;
 
 const MAX_CANDIDATES: usize = 100;
@@ -36,25 +36,9 @@ fn identifier_start(character: char) -> bool {
 }
 
 /// 光标前的当前词前缀；非标识符字符或空前缀返回 None。
-/// 单步向前找一个 UTF-8 字符起点；只检查边界前的至多四个字节。
-fn previous_char_start(text: &ropey::Rope, byte: usize) -> Option<usize> {
-    for start in (byte.saturating_sub(4)..byte).rev() {
-        if !text.is_char_boundary(start) {
-            continue;
-        }
-        let Ok(character) = text.get_char(start) else {
-            continue;
-        };
-        if start + character.len_utf8() == byte {
-            return Some(start);
-        }
-    }
-    None
-}
-
 fn word_prefix(text: &ropey::Rope, cursor: usize) -> Option<Range<usize>> {
     let mut start = cursor;
-    while let Some(previous) = previous_char_start(text, start) {
+    while let Some(previous) = rope_char_before(text, start) {
         let character = text.get_char(previous).ok()?;
         if !is_identifier_char(character) {
             break;

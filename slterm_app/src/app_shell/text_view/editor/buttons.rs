@@ -15,7 +15,7 @@ impl DocumentTextView {
         }
         let id = format!("document-language-selector-{}", cx.entity().entity_id());
         let selector = id.clone();
-        let effective = self.language_override.unwrap_or(self.automatic_language);
+        let effective = self.current_language();
         Some(
             Button::new(id)
                 .debug_selector(move || selector.clone())
@@ -28,23 +28,33 @@ impl DocumentTextView {
         )
     }
 
-    pub(super) fn wrap_button(&self, cx: &mut Context<'_, Self>) -> AnyElement {
-        if self.wrap_locked {
-            return div().into_any_element();
-        }
-        let id = format!("document-wrap-toggle-{}", cx.entity().entity_id());
+    fn action_button(
+        &self,
+        kind: &str,
+        label: impl Into<gpui::SharedString>,
+        cx: &mut Context<'_, Self>,
+        on_click: impl Fn(&mut Self, &mut Context<'_, Self>) + 'static,
+    ) -> Button {
+        let id = format!("document-{kind}-{}", cx.entity().entity_id());
         let selector = id.clone();
-        let label = cx
-            .global::<crate::app_shell::config::Settings>()
-            .language
-            .text(crate::i18n::Message::EditorWrap)
-            .to_owned();
         Button::new(id)
             .debug_selector(move || selector.clone())
             .label(label)
             .ghost()
             .small()
-            .on_click(cx.listener(|view, _, _, cx| view.toggle_wrap(cx)))
+            .on_click(cx.listener(move |view, _, _, cx| on_click(view, cx)))
+    }
+
+    pub(super) fn wrap_button(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+        if self.wrap_locked {
+            return div().into_any_element();
+        }
+        let label = cx
+            .global::<crate::app_shell::config::Settings>()
+            .language
+            .text(crate::i18n::Message::EditorWrap)
+            .to_owned();
+        self.action_button("wrap-toggle", label, cx, |view, cx| view.toggle_wrap(cx))
             .into_any_element()
     }
 
@@ -52,30 +62,19 @@ impl DocumentTextView {
         if !self.allow_language_override || self.inherently_read_only {
             return None;
         }
-        let id = format!("document-line-ending-{}", cx.entity().entity_id());
-        let selector = id.clone();
         let label = match self.encoding.line_ending {
             slterm_document::LineEnding::Lf => "LF",
             slterm_document::LineEnding::Crlf => "CRLF",
         };
-        Some(
-            Button::new(id)
-                .debug_selector(move || selector.clone())
-                .label(label)
-                .ghost()
-                .small()
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(DocumentTextEvent::ToggleLineEnding);
-                })),
-        )
+        Some(self.action_button("line-ending", label, cx, |_, cx| {
+            cx.emit(DocumentTextEvent::ToggleLineEnding);
+        }))
     }
 
     pub(super) fn read_only_button(&self, cx: &mut Context<'_, Self>) -> Option<Button> {
         if !self.allow_language_override || self.inherently_read_only {
             return None;
         }
-        let id = format!("document-read-only-{}", cx.entity().entity_id());
-        let selector = id.clone();
         let message = if self.manual_read_only {
             crate::i18n::Message::EditorEditable
         } else {
@@ -86,61 +85,36 @@ impl DocumentTextView {
             .language
             .text(message)
             .to_owned();
-        Some(
-            Button::new(id)
-                .debug_selector(move || selector.clone())
-                .label(label)
-                .ghost()
-                .small()
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(DocumentTextEvent::ToggleManualReadOnly);
-                })),
-        )
+        Some(self.action_button("read-only", label, cx, |_, cx| {
+            cx.emit(DocumentTextEvent::ToggleManualReadOnly);
+        }))
     }
 
     pub(super) fn save_as_button(&self, cx: &mut Context<'_, Self>) -> Option<Button> {
         if !self.allow_language_override || self.read_only {
             return None;
         }
-        let id = format!("document-save-as-{}", cx.entity().entity_id());
-        let selector = id.clone();
         let label = cx
             .global::<crate::app_shell::config::Settings>()
             .language
             .text(crate::i18n::Message::EditorSaveAs)
             .to_owned();
-        Some(
-            Button::new(id)
-                .debug_selector(move || selector.clone())
-                .label(label)
-                .ghost()
-                .small()
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(DocumentTextEvent::SaveAs);
-                })),
-        )
+        Some(self.action_button("save-as", label, cx, |_, cx| {
+            cx.emit(DocumentTextEvent::SaveAs);
+        }))
     }
 
     pub(super) fn system_open_button(&self, cx: &mut Context<'_, Self>) -> Option<Button> {
         if self.automatic_language != LanguageId::Html {
             return None;
         }
-        let id = format!("document-system-open-{}", cx.entity().entity_id());
-        let selector = id.clone();
         let label = cx
             .global::<crate::app_shell::config::Settings>()
             .language
             .text(crate::i18n::Message::EditorOpenSystem)
             .to_owned();
-        Some(
-            Button::new(id)
-                .debug_selector(move || selector.clone())
-                .label(label)
-                .ghost()
-                .small()
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(DocumentTextEvent::OpenInSystem);
-                })),
-        )
+        Some(self.action_button("system-open", label, cx, |_, cx| {
+            cx.emit(DocumentTextEvent::OpenInSystem);
+        }))
     }
 }

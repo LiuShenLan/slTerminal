@@ -78,12 +78,7 @@ impl DocumentTextView {
     pub(super) fn move_page(&mut self, down: bool, select: bool, cx: &mut Context<'_, Self>) {
         let page = self
             .metrics()
-            .map(|metrics| {
-                (metrics.bounds.size.height / metrics.line_height)
-                    .floor()
-                    .max(1.0) as usize
-            })
-            .unwrap_or(20)
+            .map_or(20, |metrics| metrics.visible_rows())
             .max(1);
         for _ in 0..page {
             self.move_vertical(down, select, cx);

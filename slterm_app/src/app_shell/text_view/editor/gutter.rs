@@ -34,14 +34,7 @@ pub(super) fn line_text_runs(
     foreground: Hsla,
     colors: &gpui_component::ThemeColor,
 ) -> Vec<TextRun> {
-    let make_run = |len, color| TextRun {
-        len,
-        font: font.clone(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
+    let make_run = |len, color| super::super::pane::text_run(len, font, color);
     let mut runs = Vec::new();
     let mut cursor = 0;
     for (range, capture) in spans {

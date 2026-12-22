@@ -34,10 +34,39 @@ impl DocumentTextView {
         }
     }
 
+    fn status_entries(&self, language: crate::i18n::UiLanguage) -> [(&'static str, String); 3] {
+        let effective = self.current_language();
+        let entries = [
+            (
+                "language",
+                Message::EditorStatusLanguage,
+                effective.as_str(),
+            ),
+            (
+                "encoding",
+                Message::EditorStatusEncoding,
+                self.encoding_label(),
+            ),
+            (
+                "line-ending",
+                Message::EditorStatusLineEnding,
+                self.line_ending_label(),
+            ),
+        ];
+        entries.map(|(name, message, value)| (name, language.format(message, &[("value", value)])))
+    }
+
+    fn read_only_message(&self) -> Option<Message> {
+        self.read_only.then_some(if self.manual_read_only {
+            Message::EditorStatusReadOnlyManual
+        } else {
+            Message::EditorStatusReadOnlyInherent
+        })
+    }
+
     /// 状态条左侧信息；可编辑时没有只读原因条目。
     pub(super) fn status_bar(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let language = cx.global::<Settings>().language;
-        let effective = self.language_override.unwrap_or(self.automatic_language);
         let entity = cx.entity().entity_id();
         let mut row = h_flex()
             .id("editor-status-bar")
@@ -47,17 +76,7 @@ impl DocumentTextView {
             .min_w_0()
             .text_xs()
             .text_color(cx.theme().muted_foreground);
-        for (name, value) in [
-            ("language", effective.as_str().to_owned()),
-            ("encoding", self.encoding_label().to_owned()),
-            ("line-ending", self.line_ending_label().to_owned()),
-        ] {
-            let message = match name {
-                "language" => Message::EditorStatusLanguage,
-                "encoding" => Message::EditorStatusEncoding,
-                _ => Message::EditorStatusLineEnding,
-            };
-            let text = language.format(message, &[("value", &value)]);
+        for (name, text) in self.status_entries(language) {
             let selector = format!("editor-status-{name}-{entity}");
             row = row.child(
                 div()
@@ -66,12 +85,7 @@ impl DocumentTextView {
                     .child(text),
             );
         }
-        if self.read_only {
-            let message = if self.manual_read_only {
-                Message::EditorStatusReadOnlyManual
-            } else {
-                Message::EditorStatusReadOnlyInherent
-            };
+        if let Some(message) = self.read_only_message() {
             let selector = format!("editor-status-read-only-{entity}");
             row = row.child(
                 div()

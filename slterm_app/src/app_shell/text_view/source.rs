@@ -90,11 +90,6 @@ impl VisibleRow {
     }
 }
 
-pub(crate) trait TextSource {
-    fn line_count(&self) -> usize;
-    fn visible_lines(&mut self, lines: Range<usize>) -> Vec<VisibleRow>;
-}
-
 pub(crate) struct RopeTextSource<'a> {
     text: &'a Rope,
     display: DisplayMap,
@@ -191,19 +186,6 @@ impl<'a> RopeTextSource<'a> {
                     text,
                 }
             })
-            .collect()
-    }
-}
-
-impl TextSource for RopeTextSource<'_> {
-    fn line_count(&self) -> usize {
-        self.text.len_lines(LineType::LF)
-    }
-
-    fn visible_lines(&mut self, lines: Range<usize>) -> Vec<VisibleRow> {
-        RopeTextSource::visible_lines(self, lines)
-            .into_iter()
-            .map(VisibleRow::Text)
             .collect()
     }
 }
@@ -367,34 +349,6 @@ impl<'a> PagedTextSource<'a> {
         &self.missing_pages
     }
 
-    fn read_continuation(
-        &mut self,
-        index: usize,
-        byte_start: usize,
-        mut text: String,
-        mut page: usize,
-    ) -> Option<VisibleLine> {
-        loop {
-            let key = PageKey::new(self.document_id, self.source.source_generation(), page);
-            let Some(page_text) = self.cache.get(&key) else {
-                self.missing_pages.insert(page);
-                return None;
-            };
-            text.push_str(page_text.split('\n').next()?);
-            if self.lines.line_ends_in_page(page, 0)? || page + 1 == self.source.index().len() {
-                break;
-            }
-            page += 1;
-        }
-        Some(VisibleLine {
-            index,
-            byte_range: byte_start..byte_start + text.len(),
-            display_start: 0,
-            display_width: self.display.width(&text),
-            text,
-        })
-    }
-
     /// 字素游标需要历史时，从缓存页按全局坐标回投，不保留已跳过的整行正文。
     fn provide_context(
         &mut self,
@@ -416,15 +370,7 @@ impl<'a> PagedTextSource<'a> {
         loop {
             let local_end = absolute_end - page_offset;
             let local_start = line_start.saturating_sub(page_offset);
-            let key = PageKey::new(
-                self.document_id,
-                self.source.source_generation(),
-                context_page,
-            );
-            let Some(page_text) = self.cache.get(&key) else {
-                self.missing_pages.insert(context_page);
-                return None;
-            };
+            let page_text = self.cached_page(context_page)?;
             if local_start <= local_end
                 && local_end <= page_text.len()
                 && page_text.is_char_boundary(local_start)
@@ -444,14 +390,18 @@ impl<'a> PagedTextSource<'a> {
         }
     }
 
-    fn cached_chunk(&mut self, byte: usize) -> Option<(Arc<str>, usize)> {
-        let (page, offset) = self.lines.utf8_page(byte)?;
+    /// 只读缓存页；缺页登记为缺失供后台请求，不在此处读盘。
+    fn cached_page(&mut self, page: usize) -> Option<Arc<str>> {
         let key = PageKey::new(self.document_id, self.source.source_generation(), page);
-        let text = self.cache.get(&key).or_else(|| {
+        self.cache.get(&key).or_else(|| {
             self.missing_pages.insert(page);
             None
-        })?;
-        Some((text, offset))
+        })
+    }
+
+    fn cached_chunk(&mut self, byte: usize) -> Option<(Arc<str>, usize)> {
+        let (page, offset) = self.lines.utf8_page(byte)?;
+        Some((self.cached_page(page)?, offset))
     }
 
     /// 全局 UTF-8 位置按完整字素移动；跨页上下文只读缓存，不物化整行。
@@ -513,11 +463,7 @@ impl<'a> PagedTextSource<'a> {
         index: usize,
     ) -> Option<(PagedLineLocation, Arc<str>, Range<usize>, bool)> {
         let (page, local_start, page_offset) = self.lines.location(index)?;
-        let key = PageKey::new(self.document_id, self.source.source_generation(), page);
-        let page_text = self.cache.get(&key).or_else(|| {
-            self.missing_pages.insert(page);
-            None
-        })?;
+        let page_text = self.cached_page(page)?;
         let mut local_byte = 0;
         for (local, segment) in page_text.split('\n').enumerate().take(local_start + 1) {
             if local == local_start {
@@ -676,12 +622,7 @@ impl<'a> PagedTextSource<'a> {
                     }
                     chunk_start = end;
                     page += 1;
-                    let key = PageKey::new(self.document_id, self.source.source_generation(), page);
-                    let Some(next_page) = self.cache.get(&key) else {
-                        self.missing_pages.insert(page);
-                        return None;
-                    };
-                    page_text = next_page;
+                    page_text = self.cached_page(page)?;
                     let segment_len = page_text.find('\n').unwrap_or(page_text.len());
                     segment_range = 0..segment_len;
                     // 上游 RI 状态若直接续传，会在 PreContext 中重复计数；重建后先判接缝。
@@ -697,84 +638,16 @@ impl<'a> PagedTextSource<'a> {
     }
 }
 
-impl TextSource for PagedTextSource<'_> {
-    fn line_count(&self) -> usize {
+impl PagedTextSource<'_> {
+    pub(crate) fn line_count(&self) -> usize {
         self.lines.line_count()
     }
 
-    fn visible_lines(&mut self, lines: Range<usize>) -> Vec<VisibleRow> {
-        let start = lines.start.min(self.line_count());
-        let end = lines.end.min(self.line_count()).max(start);
-        let mut rows = Vec::with_capacity(end - start);
-        if self.lines.location(start).is_none() {
-            if start == 0 && end == 1 && self.source.index().is_empty() {
-                rows.push(VisibleRow::Text(VisibleLine {
-                    index: 0,
-                    byte_range: 0..0,
-                    text: String::new(),
-                    display_start: 0,
-                    display_width: 0,
-                }));
-            } else {
-                rows.extend((start..end).map(|index| VisibleRow::Loading { index }));
-            }
-            return rows;
-        }
-
-        let mut index = start;
-        while index < end {
-            let (page, local_start, page_offset) = self.lines.location(index).unwrap();
-            let mut row_end = index + 1;
-            while row_end < end
-                && self
-                    .lines
-                    .location(row_end)
-                    .is_some_and(|(next, _, _)| next == page)
-            {
-                row_end += 1;
-            }
-            let local_end = local_start + row_end - index;
-            let key = PageKey::new(self.document_id, self.source.source_generation(), page);
-            let Some(page_text) = self.cache.get(&key) else {
-                self.missing_pages.insert(page);
-                rows.extend((index..row_end).map(|index| VisibleRow::Loading { index }));
-                index = row_end;
-                continue;
-            };
-
-            // 每页只顺序扫描一次；续行在该借用结束后才读取后续页。
-            let mut pending = Vec::with_capacity(row_end - index);
-            let mut local_byte = 0;
-            for (local, segment) in page_text.split('\n').enumerate().take(local_end) {
-                if local >= local_start {
-                    let line_index = index + local - local_start;
-                    let byte_start = page_offset + local_byte;
-                    let ended = self.lines.line_ends_in_page(page, local).unwrap_or(false);
-                    pending.push((line_index, byte_start, segment.to_owned(), ended));
-                }
-                local_byte += segment.len() + 1;
-            }
-            for (line_index, byte_start, text, ended) in pending {
-                let line = if ended || page + 1 == self.source.index().len() {
-                    Some(VisibleLine {
-                        index: line_index,
-                        display_start: 0,
-                        display_width: self.display.width(&text),
-                        byte_range: byte_start..byte_start + text.len(),
-                        text,
-                    })
-                } else {
-                    self.read_continuation(line_index, byte_start, text, page + 1)
-                };
-                rows.push(line.map_or(VisibleRow::Loading { index: line_index }, VisibleRow::Text));
-            }
-            index = row_end;
-        }
-        rows
+    /// 全列窗口等价于不裁剪列：复用同一跨页字素与续页读取路径。
+    pub(crate) fn visible_lines(&mut self, lines: Range<usize>) -> Vec<VisibleRow> {
+        self.visible_line_windows(lines, 0..usize::MAX)
     }
-}
 
-impl PagedTextSource<'_> {
     /// 分页行只物化可视列；窗口在页接缝前满足后不读取续页，接缝处保留字素状态。
     pub(crate) fn visible_line_windows(
         &mut self,
@@ -862,7 +735,7 @@ mod tests {
         DocumentPageCache, PageIndex, PageKey, PagedLineIndex, PagedSource, SourceByteRange,
     };
 
-    use super::{PagedTextSource, RopeTextSource, TextSource};
+    use super::{PagedTextSource, RopeTextSource};
     use crate::app_shell::text_view::metrics::DisplayMap;
 
     thread_local! {

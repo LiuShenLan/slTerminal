@@ -5,6 +5,8 @@
 
 use ropey::Rope;
 
+use super::super::metrics::rope_char_before;
+
 const SCAN_CHAR_LIMIT: usize = 1_000_000;
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -42,31 +44,12 @@ fn char_at(text: &Rope, byte: usize) -> Option<(char, usize)> {
     Some((character, byte + character.len_utf8()))
 }
 
-/// 单步向前找一个 UTF-8 字符起点；只在边界附近至多检查四个字节。
-fn char_before(text: &Rope, byte: usize) -> Option<usize> {
-    if byte == 0 || byte > text.len() || !text.is_char_boundary(byte) {
-        return None;
-    }
-    for start in (byte.saturating_sub(4)..byte).rev() {
-        if !text.is_char_boundary(start) {
-            continue;
-        }
-        let Ok(character) = text.get_char(start) else {
-            continue;
-        };
-        if start + character.len_utf8() == byte {
-            return Some(start);
-        }
-    }
-    None
-}
-
 /// 光标前后各取一个字符作为候选；返回匹配括号对的字节位置。
 pub(super) fn matching_bracket(text: &Rope, cursor: usize) -> Option<(usize, usize)> {
     if cursor > text.len() || !text.is_char_boundary(cursor) {
         return None;
     }
-    for start in [char_before(text, cursor), Some(cursor)]
+    for start in [rope_char_before(text, cursor), Some(cursor)]
         .into_iter()
         .flatten()
     {
@@ -115,7 +98,7 @@ fn scan_backward(text: &Rope, from: usize) -> Option<usize> {
     let mut scanned = 0;
     while byte > 0 && scanned < SCAN_CHAR_LIMIT {
         record_scan();
-        let start = char_before(text, byte)?;
+        let start = rope_char_before(text, byte)?;
         let (character, _) = char_at(text, start)?;
         if expected_opening(character).is_some() {
             stack.push(character);

@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use gpui::{Bounds, Context, Hsla, Pixels, Window, fill, point, px, size};
 
+use super::super::pane;
 use super::super::wrap::CaretAffinity;
 use super::fold;
 use super::*;
@@ -15,27 +16,33 @@ pub(super) struct DiffRowPlaceholders {
     total: usize,
 }
 
-impl DiffRowPlaceholders {
-    pub(super) fn new(mut anchors: Vec<(usize, u32)>) -> Self {
-        anchors.retain(|(_, count)| *count > 0);
-        anchors.sort_by_key(|(anchor, _)| *anchor);
-        let mut merged: Vec<(usize, u32)> = Vec::new();
-        for (anchor, count) in anchors {
-            match merged.last_mut() {
-                Some((last, last_count)) if *last == anchor => {
-                    *last_count = last_count.saturating_add(count);
-                }
-                _ => merged.push((anchor, count)),
-            }
+/// 合并同锚点占位计数并按锚点排序；非零计数才进入投影。
+fn merge_anchor_counts(anchors: impl IntoIterator<Item = (usize, u32)>) -> Vec<(usize, u32)> {
+    let mut merged: Vec<(usize, u32)> = Vec::new();
+    for (anchor, count) in anchors {
+        if count == 0 {
+            continue;
         }
-        let total = merged
+        match merged.last_mut() {
+            Some((last, last_count)) if *last == anchor => {
+                *last_count = last_count.saturating_add(count);
+            }
+            _ => merged.push((anchor, count)),
+        }
+    }
+    merged
+}
+
+impl DiffRowPlaceholders {
+    pub(super) fn new(anchors: Vec<(usize, u32)>) -> Self {
+        let mut anchors = anchors;
+        anchors.sort_by_key(|(anchor, _)| *anchor);
+        let anchors = merge_anchor_counts(anchors);
+        let total = anchors
             .iter()
             .map(|(_, count)| *count as usize)
             .fold(0usize, usize::saturating_add);
-        Self {
-            anchors: merged,
-            total,
-        }
+        Self { anchors, total }
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -82,16 +89,12 @@ impl DiffRowProjection {
         hidden: Vec<Range<usize>>,
     ) -> Self {
         // 锚点不得超过当前正文行数；越界旧锚点夹到末尾并合并到同一占位块。
-        let mut anchors: Vec<(usize, u32)> = Vec::new();
-        for &(anchor, count) in placeholders.anchors() {
-            let anchor = anchor.min(total_raw);
-            match anchors.last_mut() {
-                Some((last, last_count)) if *last == anchor => {
-                    *last_count = last_count.saturating_add(count);
-                }
-                _ => anchors.push((anchor, count)),
-            }
-        }
+        let anchors = merge_anchor_counts(
+            placeholders
+                .anchors()
+                .iter()
+                .map(|&(anchor, count)| (anchor.min(total_raw), count)),
+        );
         let mut blocks = Vec::with_capacity(anchors.len());
         let mut cumulative = 0usize;
         for (anchor, count) in anchors {
@@ -521,7 +524,6 @@ pub(super) fn paint_diff_decorations(
     record: &mut dyn FnMut(DiffPaintLayer),
 ) {
     let text_origin = frame.layout.bounds.origin;
-    let cell_width = frame.layout.cell_width;
     let line_height = frame.layout.line_height;
     for painted in &frame.lines {
         let Some((_, line)) = &painted.line else {
@@ -554,11 +556,7 @@ pub(super) fn paint_diff_decorations(
             continue;
         }
         let range = line.byte_range();
-        let horizontal_start = if frame.wrap {
-            line.display_start()
-        } else {
-            scroll_column
-        };
+        let horizontal_start = pane::horizontal_start(frame.wrap, line, scroll_column);
         for inline in &decoration.inline {
             let start = inline.start.max(range.start);
             let end = inline.end.min(range.end);
@@ -572,13 +570,7 @@ pub(super) fn paint_diff_decorations(
                 continue;
             };
             let quad = fill(
-                Bounds {
-                    origin: point(
-                        text_origin.x + cell_width * (x0 as f32 - horizontal_start as f32),
-                        row_y,
-                    ),
-                    size: size(cell_width * (x1.saturating_sub(x0)) as f32, line_height),
-                },
+                pane::span_bounds(frame.layout, painted.row, x0, x1.max(x0), horizontal_start),
                 frame.diff_colors.inline(decoration.kind),
             );
             record(DiffPaintLayer::Inline);

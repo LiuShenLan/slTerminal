@@ -9,8 +9,8 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Focusable as _, Hsla,
-    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, ShapedLine, Styled as _,
-    Subscription, Task, Window, div, point, size,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, Pixels, Styled as _,
+    Subscription, Task, Window, div,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -22,25 +22,18 @@ const SEARCH_MATCH_OPACITY: f32 = 0.28;
 const SEARCH_ACTIVE_OPACITY: f32 = 0.55;
 
 use slterm_document::{
-    DocumentReplaceRequest, DocumentReplacement, DocumentTextRequest, EditApplyOutcome,
-    EditTransaction, EditTransactionError, ReplacePlanError, SearchError, SearchOptions,
-    TextStateId,
+    DocumentReplaceRequest, DocumentReplacement, DocumentTextRequest, EditTransaction,
+    EditTransactionError, ReplacePlanError, SearchError, SearchOptions, TextStateId,
 };
 use uuid::Uuid;
 
 use super::super::TEXT_VIEW_SEARCH_CONTEXT;
 use super::super::metrics::DisplayMap;
-use super::super::source::VisibleLine;
+use super::super::pane::{self, PaintedRow};
 use super::diff_sync::{DiffLineDecoration, DiffPaintColors};
-use super::{DocumentEditRequest, DocumentTextView, LayoutMetrics, TextSelection};
+use super::{DocumentTextView, LayoutMetrics, TextSelection};
 use crate::app_shell::config::Settings;
 use crate::i18n::Message;
-
-/// 视口内一行：占位空行只有行偏移，没有真实文本。
-pub(super) struct PaintedRow {
-    pub(super) row: usize,
-    pub(super) line: Option<(ShapedLine, VisibleLine)>,
-}
 
 /// 一帧的正文绘制快照；查找命中、行号、折叠与括号高亮都只是瞬态投影。
 pub(super) struct PaintFrame {
@@ -76,7 +69,7 @@ pub(super) fn search_highlight_rects(
     if frame.search_matches.is_empty() {
         return Vec::new();
     }
-    let bounds = frame.layout.bounds;
+    let metrics = frame.layout;
     let warning = cx.theme().warning;
     let mut rects = Vec::new();
     for painted in &frame.lines {
@@ -85,11 +78,7 @@ pub(super) fn search_highlight_rects(
             continue;
         };
         let range = line.byte_range();
-        let horizontal_start = if frame.wrap {
-            line.display_start()
-        } else {
-            scroll_column
-        };
+        let horizontal_start = pane::horizontal_start(frame.wrap, line, scroll_column);
         let first_match = frame
             .search_matches
             .partition_point(|matched| matched.end <= range.start);
@@ -114,17 +103,7 @@ pub(super) fn search_highlight_rects(
                 warning.opacity(SEARCH_MATCH_OPACITY)
             };
             rects.push((
-                Bounds {
-                    origin: point(
-                        bounds.origin.x
-                            + frame.layout.cell_width * (x0 as f32 - horizontal_start as f32),
-                        bounds.origin.y + frame.layout.line_height * row as f32,
-                    ),
-                    size: size(
-                        frame.layout.cell_width * (x1 - x0) as f32,
-                        frame.layout.line_height,
-                    ),
-                },
+                pane::span_bounds(metrics, row, x0, x1, horizontal_start),
                 color,
             ));
         }
@@ -452,23 +431,13 @@ impl DocumentTextView {
         cx.notify();
     }
 
-    pub(super) fn toggle_search_case(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn toggle_search_option(
+        &mut self,
+        update: impl FnOnce(&mut SearchOptions),
+        cx: &mut Context<'_, Self>,
+    ) {
         if let Some(search) = &mut self.search {
-            search.options.case_sensitive = !search.options.case_sensitive;
-        }
-        self.refresh_search(true, cx);
-    }
-
-    pub(super) fn toggle_search_whole_word(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(search) = &mut self.search {
-            search.options.whole_word = !search.options.whole_word;
-        }
-        self.refresh_search(true, cx);
-    }
-
-    pub(super) fn toggle_search_regex(&mut self, cx: &mut Context<'_, Self>) {
-        if let Some(search) = &mut self.search {
-            search.options.regex = !search.options.regex;
+            update(&mut search.options);
         }
         self.refresh_search(true, cx);
     }
@@ -661,21 +630,8 @@ impl DocumentTextView {
         caret: Option<usize>,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), EditTransactionError> {
-        let before = self.text.clone();
-        let syntax_transaction = transaction.clone();
         let state = TextStateId::from_uuid(Uuid::now_v7()).expect("系统 UUIDv7 必须有效");
-        let origin = cx.entity().entity_id();
-        let response = (self.edit_sink)(DocumentEditRequest::Edit(transaction, state), origin, cx)?;
-        if response.outcome != EditApplyOutcome::Unchanged {
-            if let Some(syntax) = &self.syntax {
-                syntax.borrow_mut().edit(
-                    &before,
-                    response.snapshot.text.clone(),
-                    response.snapshot.revision,
-                    &syntax_transaction,
-                );
-            }
-            self.adopt_snapshot(response.snapshot, cx);
+        if self.submit_edit_transaction(transaction, state, cx)? {
             self.selection = caret.map_or(self.selection, |caret| TextSelection {
                 anchor: caret,
                 head: caret,
@@ -734,57 +690,75 @@ impl DocumentTextView {
                     .child(Input::new(&search.find_input)),
             )
             .child(counter)
-            .child(self.search_option_button(
+            .child(self.search_button(
                 "editor-find-case",
                 "Aa",
                 Message::EditorFindCase,
                 search.options.case_sensitive,
                 cx,
-                |view, cx| view.toggle_search_case(cx),
+                |view, _window, cx| {
+                    view.toggle_search_option(
+                        |options| {
+                            options.case_sensitive = !options.case_sensitive;
+                        },
+                        cx,
+                    )
+                },
             ))
-            .child(self.search_option_button(
+            .child(self.search_button(
                 "editor-find-word",
                 "ab",
                 Message::EditorFindWord,
                 search.options.whole_word,
                 cx,
-                |view, cx| view.toggle_search_whole_word(cx),
+                |view, _window, cx| {
+                    view.toggle_search_option(
+                        |options| options.whole_word = !options.whole_word,
+                        cx,
+                    )
+                },
             ))
-            .child(self.search_option_button(
+            .child(self.search_button(
                 "editor-find-regex",
                 ".*",
                 Message::EditorFindRegex,
                 search.options.regex,
                 cx,
-                |view, cx| view.toggle_search_regex(cx),
+                |view, _window, cx| {
+                    view.toggle_search_option(|options| options.regex = !options.regex, cx)
+                },
             ))
-            .child(self.search_nav_button(
+            .child(self.search_button(
                 "editor-find-previous",
                 "↑",
                 Message::EditorFindPrevious,
+                false,
                 cx,
                 |view, _window, cx| view.move_search(false, cx),
             ))
-            .child(self.search_nav_button(
+            .child(self.search_button(
                 "editor-find-next",
                 "↓",
                 Message::EditorFindNext,
+                false,
                 cx,
                 |view, _window, cx| view.move_search(true, cx),
             ))
             .children(search.pending.then(|| {
-                self.search_nav_button(
+                self.search_button(
                     "editor-find-cancel",
                     "■",
                     Message::EditorFindCancel,
+                    false,
                     cx,
                     |view, _window, cx| view.cancel_search(cx),
                 )
             }))
-            .child(self.search_nav_button(
+            .child(self.search_button(
                 "editor-find-close",
                 "×",
                 Message::EditorFindClose,
+                false,
                 cx,
                 |view, window, cx| view.close_search(window, cx),
             ));
@@ -856,31 +830,12 @@ impl DocumentTextView {
         Some(bar.into_any_element())
     }
 
-    fn search_option_button(
+    fn search_button(
         &self,
         id: &'static str,
         label: &'static str,
         tooltip: Message,
         selected: bool,
-        cx: &mut Context<'_, Self>,
-        on_click: impl Fn(&mut Self, &mut Context<'_, Self>) + 'static,
-    ) -> Button {
-        let tooltip = cx.global::<Settings>().language.text(tooltip);
-        Button::new(id)
-            .debug_selector(move || id.to_owned())
-            .label(label)
-            .tooltip(tooltip)
-            .selected(selected)
-            .ghost()
-            .small()
-            .on_click(cx.listener(move |view, _, _, cx| on_click(view, cx)))
-    }
-
-    fn search_nav_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        tooltip: Message,
         cx: &mut Context<'_, Self>,
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<'_, Self>) + 'static,
     ) -> Button {
@@ -889,6 +844,7 @@ impl DocumentTextView {
             .debug_selector(move || id.to_owned())
             .label(label)
             .tooltip(tooltip)
+            .selected(selected)
             .ghost()
             .small()
             .on_click(cx.listener(move |view, _, window, cx| on_click(view, window, cx)))

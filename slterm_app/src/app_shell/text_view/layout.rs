@@ -39,6 +39,12 @@ impl LayoutMetrics {
     pub(crate) fn visible_whole_columns(&self) -> usize {
         (self.bounds.size.width / self.cell_width).floor() as usize
     }
+
+    pub(crate) fn visible_rows(&self) -> usize {
+        (self.bounds.size.height / self.line_height)
+            .floor()
+            .max(1.0) as usize
+    }
 }
 
 #[derive(Clone, PartialEq)]

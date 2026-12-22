@@ -1,3 +1,10 @@
+/// 将一组无窗口参数的键盘动作统一绑定到视图处理闭包。
+macro_rules! bind_text_actions {
+    ($cx:ident, $element:expr; $($action:ty => |$view:ident, $handler_cx:ident| $body:expr),* $(,)?) => {
+        $element $( .on_action($cx.listener(|$view, _: &$action, _, $handler_cx| $body)) )*
+    };
+}
+
 mod display_index;
 mod editor;
 mod interaction;
@@ -11,6 +18,7 @@ mod layout;
 mod metrics;
 mod paged;
 pub(crate) use paged::PagedTextView;
+mod pane;
 #[allow(dead_code)] // 消费点 = 专用视图可见行渲染。
 mod source;
 mod syntax;

@@ -120,6 +120,25 @@ pub(crate) fn rope_next_grapheme_boundary(text: &Rope, byte: usize) -> Option<us
     rope_ceil_grapheme_boundary(text, probe)
 }
 
+/// 单步向前找一个 UTF-8 字符起点；只在边界附近至多检查四个字节。
+pub(crate) fn rope_char_before(text: &Rope, byte: usize) -> Option<usize> {
+    if byte == 0 || byte > text.len() || !text.is_char_boundary(byte) {
+        return None;
+    }
+    for start in (byte.saturating_sub(4)..byte).rev() {
+        if !text.is_char_boundary(start) {
+            continue;
+        }
+        let Ok(character) = text.get_char(start) else {
+            continue;
+        };
+        if start + character.len_utf8() == byte {
+            return Some(start);
+        }
+    }
+    None
+}
+
 /// 单个 UTF-8 字节可能占据的最大显示列数（Tab 展开上限为 4 列）。
 ///
 /// 用于恢复滚动位置时对不可信列值做保守上界夹紧：显示宽度不会超过

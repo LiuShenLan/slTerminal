@@ -15,6 +15,19 @@ use slterm_workspace::{
 
 use crate::persistence::workspace_writer::WorkspaceWriterClient;
 
+macro_rules! view_state_field {
+    ($with:ident, $get:ident, $field:ident, $ty:ty) => {
+        pub(crate) fn $with(mut self, value: $ty) -> Self {
+            self.$field = value;
+            self
+        }
+
+        pub(crate) const fn $get(&self) -> $ty {
+            self.$field
+        }
+    };
+}
+
 /// 阅读位置坐标单位；Editor 与 Paged 都持久化逻辑行，显示行只在有索引时换算。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -52,32 +65,14 @@ impl EditorViewState {
         }
     }
 
-    pub(crate) fn with_wrap(mut self, wrap: bool) -> Self {
-        self.wrap = wrap;
-        self
-    }
-
-    pub(crate) fn wrap(self) -> bool {
-        self.wrap
-    }
-
-    pub(crate) fn with_scroll_unit(mut self, unit: ScrollUnit) -> Self {
-        self.scroll_unit = unit;
-        self
-    }
-
-    pub(crate) fn scroll_unit(self) -> ScrollUnit {
-        self.scroll_unit
-    }
-
-    pub(crate) fn with_language_override(mut self, language: Option<LanguageId>) -> Self {
-        self.language_override = language;
-        self
-    }
-
-    pub(crate) fn language_override(self) -> Option<LanguageId> {
-        self.language_override
-    }
+    view_state_field!(with_wrap, wrap, wrap, bool);
+    view_state_field!(with_scroll_unit, scroll_unit, scroll_unit, ScrollUnit);
+    view_state_field!(
+        with_language_override,
+        language_override,
+        language_override,
+        Option<LanguageId>
+    );
 
     pub(crate) fn scroll_line(self) -> usize {
         usize::try_from(self.scroll_line).unwrap_or(usize::MAX)
@@ -86,6 +81,41 @@ impl EditorViewState {
     pub(crate) fn scroll_column(self) -> usize {
         usize::try_from(self.scroll_column).unwrap_or(usize::MAX)
     }
+
+    /// 视图写盘统一使用逻辑行坐标，并携带当前换行与语言覆盖。
+    pub(crate) fn reading(
+        scroll_line: usize,
+        scroll_column: usize,
+        wrap: bool,
+        language_override: Option<LanguageId>,
+    ) -> Self {
+        Self::new(scroll_line, scroll_column)
+            .with_wrap(wrap)
+            .with_language_override(language_override)
+            .with_scroll_unit(ScrollUnit::LogicalLine)
+    }
+}
+
+/// 恢复位置中的逻辑行；显示行记录无换算索引时退回顶部。
+pub(crate) fn restored_logical_line(state: &EditorViewState) -> usize {
+    match state.scroll_unit() {
+        ScrollUnit::LogicalLine => state.scroll_line(),
+        ScrollUnit::DisplayRow => 0,
+    }
+}
+
+/// 恢复的滚动行与列按正文上界夹紧；坏记录不得以 usize::MAX 进入绘制。
+pub(crate) fn restored_scroll_position(
+    state: &EditorViewState,
+    max_line: usize,
+    total_bytes: usize,
+) -> (usize, usize) {
+    (
+        restored_logical_line(state).min(max_line),
+        state
+            .scroll_column()
+            .min(total_bytes.saturating_mul(super::metrics::MAX_DISPLAY_COLUMNS_PER_BYTE)),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,9 +228,10 @@ impl MarkdownViewState {
         }
     }
 
-    pub(crate) fn with_outline(mut self, visible: bool) -> Self {
-        self.outline = visible;
-        self
+    view_state_field!(with_outline, outline_visible, outline, bool);
+
+    pub(crate) const fn mode(&self) -> MarkdownMode {
+        self.mode
     }
 
     pub(crate) fn with_zoom(mut self, zoom: u16) -> Self {
@@ -226,14 +257,6 @@ impl MarkdownViewState {
     pub(crate) fn with_reading(mut self, reading: MarkdownReadingPosition) -> Self {
         self.reading = reading;
         self
-    }
-
-    pub(crate) const fn mode(&self) -> MarkdownMode {
-        self.mode
-    }
-
-    pub(crate) const fn outline_visible(&self) -> bool {
-        self.outline
     }
 
     pub(crate) const fn zoom(&self) -> u16 {
@@ -350,23 +373,27 @@ impl DiffViewState {
         self.binding().is_ok() && DIFF_SPLIT_RATIO_RANGE.contains(&self.split_ratio)
     }
 
-    pub(crate) fn with_mode(mut self, mode: DiffViewMode) -> Self {
-        self.mode = mode;
-        self
-    }
-
-    pub(crate) const fn mode(&self) -> DiffViewMode {
-        self.mode
-    }
-
-    pub(crate) fn with_sync_scroll(mut self, enabled: bool) -> Self {
-        self.sync_scroll = enabled;
-        self
-    }
-
-    pub(crate) const fn sync_scroll(&self) -> bool {
-        self.sync_scroll
-    }
+    view_state_field!(with_mode, mode, mode, DiffViewMode);
+    view_state_field!(with_sync_scroll, sync_scroll, sync_scroll, bool);
+    view_state_field!(
+        with_collapsed,
+        collapsed,
+        collapsed,
+        Option<DiffCollapsedSide>
+    );
+    view_state_field!(with_swapped, swapped, swapped, bool);
+    view_state_field!(
+        with_whitespace,
+        whitespace,
+        whitespace,
+        slterm_document::DiffWhitespaceMode
+    );
+    view_state_field!(
+        with_collapse_unchanged,
+        collapse_unchanged,
+        collapse_unchanged,
+        bool
+    );
 
     /// 拖动预览与持久提交共用同一夹取；非法输入不得进入 DTO。
     pub(crate) fn with_split_ratio(mut self, ratio: f32) -> Self {
@@ -376,45 +403,6 @@ impl DiffViewState {
 
     pub(crate) const fn split_ratio(&self) -> f32 {
         self.split_ratio
-    }
-
-    pub(crate) fn with_collapsed(mut self, side: Option<DiffCollapsedSide>) -> Self {
-        self.collapsed = side;
-        self
-    }
-
-    pub(crate) const fn collapsed(&self) -> Option<DiffCollapsedSide> {
-        self.collapsed
-    }
-
-    pub(crate) fn with_swapped(mut self, swapped: bool) -> Self {
-        self.swapped = swapped;
-        self
-    }
-
-    pub(crate) const fn swapped(&self) -> bool {
-        self.swapped
-    }
-
-    pub(crate) fn with_whitespace(
-        mut self,
-        whitespace: slterm_document::DiffWhitespaceMode,
-    ) -> Self {
-        self.whitespace = whitespace;
-        self
-    }
-
-    pub(crate) const fn whitespace(&self) -> slterm_document::DiffWhitespaceMode {
-        self.whitespace
-    }
-
-    pub(crate) fn with_collapse_unchanged(mut self, collapsed: bool) -> Self {
-        self.collapse_unchanged = collapsed;
-        self
-    }
-
-    pub(crate) const fn collapse_unchanged(&self) -> bool {
-        self.collapse_unchanged
     }
 
     /// Diff 两侧强制不自动换行，只保留语言覆盖。
@@ -433,6 +421,15 @@ enum StoredDocumentViewState {
     Editor(EditorViewState),
     Markdown(MarkdownViewState),
     Diff(DiffViewState),
+}
+
+fn encode_document_view_state(state: &StoredDocumentViewState) -> serde_json::Value {
+    match state {
+        StoredDocumentViewState::Editor(state) => serde_json::to_value(state),
+        StoredDocumentViewState::Markdown(state) => serde_json::to_value(state),
+        StoredDocumentViewState::Diff(state) => serde_json::to_value(state),
+    }
+    .expect("Document ViewState 必须可编码")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -583,6 +580,36 @@ impl DocumentViewStateBinding {
     pub(crate) fn into_parts(self) -> (ViewKey, EditorViewStateStore, EditorViewStateLease) {
         (self.view_key, self.view_states, self.view_lease)
     }
+}
+
+/// 视图持有的可选存储与租约：续租只对同时存在两者生效。
+pub(crate) fn renew_lease(
+    states: &Option<EditorViewStateStore>,
+    lease: &mut Option<EditorViewStateLease>,
+) {
+    if let (Some(states), Some(lease)) = (states, lease) {
+        states.renew(lease);
+    }
+}
+
+/// 供复合视图共享同一租约；任一缺失时不提供访问句柄。
+pub(crate) fn shared_access(
+    states: &Option<EditorViewStateStore>,
+    lease: &Option<EditorViewStateLease>,
+) -> Option<(EditorViewStateStore, EditorViewStateLease)> {
+    Some((states.clone()?, lease.clone()?))
+}
+
+/// 写入阅读状态；返回是否存在租约及状态是否与已存记录不同。
+pub(crate) fn checkpoint_reading(
+    states: &Option<EditorViewStateStore>,
+    lease: &Option<EditorViewStateLease>,
+    next: EditorViewState,
+) -> Option<bool> {
+    let (states, lease) = (states.as_ref()?, lease.as_ref()?);
+    let changed = states.state(lease.key()) != next;
+    states.checkpoint(lease, next);
+    Some(changed)
 }
 
 impl EditorViewStateStore {
@@ -748,12 +775,7 @@ impl EditorViewStateStore {
         if !current {
             return;
         }
-        let value = match &state {
-            StoredDocumentViewState::Editor(state) => serde_json::to_value(state),
-            StoredDocumentViewState::Markdown(state) => serde_json::to_value(state),
-            StoredDocumentViewState::Diff(state) => serde_json::to_value(state),
-        }
-        .expect("Document ViewState 必须可编码");
+        let value = encode_document_view_state(&state);
         let persisted = match ViewState::new(key, value, &self.registry) {
             Ok(state) => state,
             Err(error) => {
@@ -789,12 +811,7 @@ impl EditorViewStateStore {
                 continue;
             };
             let key = id.view_key();
-            let value = match &state {
-                StoredDocumentViewState::Editor(state) => serde_json::to_value(state),
-                StoredDocumentViewState::Markdown(state) => serde_json::to_value(state),
-                StoredDocumentViewState::Diff(state) => serde_json::to_value(state),
-            }
-            .expect("Document ViewState 必须可编码");
+            let value = encode_document_view_state(&state);
             match ViewState::new(&key, value, &self.registry) {
                 Ok(state) => {
                     final_states.insert(id, state);

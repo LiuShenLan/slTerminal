@@ -8,7 +8,6 @@ use ropey::LineType;
 use slterm_document::{DocumentId, DocumentSession, EditTransactionError, LanguageId};
 use slterm_workspace::ViewKey;
 
-use super::super::metrics::MAX_DISPLAY_COLUMNS_PER_BYTE;
 use super::super::source::TextSelection;
 use super::super::syntax::DocumentSyntax;
 use super::super::view_state::{DocumentViewStateBinding, EditorViewStateStore};
@@ -115,26 +114,15 @@ impl DocumentTextView {
             (Some(lease), Some(states))
         });
         let wrap = restored.wrap();
-        let restored_logical_line = match restored.scroll_unit() {
-            super::super::view_state::ScrollUnit::LogicalLine => restored.scroll_line(),
-            // 当前写入方不产生显示行；旧格式无法换算时退回顶部而不是错位。
-            super::super::view_state::ScrollUnit::DisplayRow => 0,
-        };
-        let scroll_line = if wrap {
+        let restored_logical_line = super::super::view_state::restored_logical_line(&restored);
+        let (scroll_line, scroll_column) = if wrap {
             // 软换行下滚动坐标是显示行，必须等首帧索引建立后从逻辑行换算。
-            0
+            (0, 0)
         } else {
-            restored_logical_line.min(snapshot.text.len_lines(LineType::LF) - 1)
-        };
-        // 显示列不可能超过源字节数的 4 倍；坏记录不得以 usize::MAX 进入绘制。
-        let scroll_column = if wrap {
-            0
-        } else {
-            restored.scroll_column().min(
-                snapshot
-                    .text
-                    .len()
-                    .saturating_mul(MAX_DISPLAY_COLUMNS_PER_BYTE),
+            super::super::view_state::restored_scroll_position(
+                &restored,
+                snapshot.text.len_lines(LineType::LF).saturating_sub(1),
+                snapshot.text.len(),
             )
         };
         let wrap_reveal_line = (wrap && restored_logical_line > 0).then_some(restored_logical_line);

@@ -31,14 +31,11 @@ impl DocumentSyntax {
         let worker =
             SyntaxWorker::new(session.id(), language, text, session.text_revision()).ok()?;
         let highlighter = SyntaxHighlighter::new(language).ok()?;
-        Some(Self {
+        Some(Self::from_parts(
             worker,
             highlighter,
-            tree: None,
-            provisional: None,
-            revision: session.text_revision(),
-            closed: false,
-        })
+            session.text_revision(),
+        ))
     }
 
     /// 固定快照专属语法：按视图实例持有，不进入 `DocumentId` 共享缓存。
@@ -49,14 +46,35 @@ impl DocumentSyntax {
         let document_id = DocumentId::from_uuid(Uuid::now_v7()).ok()?;
         let worker = SyntaxWorker::new(document_id, language, text, revision).ok()?;
         let highlighter = SyntaxHighlighter::new(language).ok()?;
-        Some(Self {
+        Some(Self::from_parts(worker, highlighter, revision))
+    }
+
+    fn from_parts(worker: SyntaxWorker, highlighter: SyntaxHighlighter, revision: u64) -> Self {
+        Self {
             worker,
             highlighter,
             tree: None,
             provisional: None,
             revision,
             closed: false,
-        })
+        }
+    }
+
+    fn close(&mut self) {
+        self.closed = true;
+        self.tree = None;
+        self.provisional = None;
+    }
+
+    fn current_tree(&self, revision: u64) -> Option<&SyntaxTree> {
+        self.tree
+            .as_ref()
+            .filter(|tree| tree.revision() == revision)
+            .or_else(|| {
+                self.provisional
+                    .as_ref()
+                    .filter(|tree| tree.revision() == revision)
+            })
     }
 
     /// 非阻塞接收当前代次；只有新树被采纳才触发布局失效。
@@ -65,9 +83,7 @@ impl DocumentSyntax {
             return false;
         }
         if let Err(SyntaxWorkerError::Closed) = self.worker.flush() {
-            self.closed = true;
-            self.tree = None;
-            self.provisional = None;
+            self.close();
             return true;
         }
         let mut changed = false;
@@ -81,9 +97,7 @@ impl DocumentSyntax {
                 Ok(None) => return changed,
                 Err(TryRecvError::Empty) => return changed,
                 Err(TryRecvError::Disconnected) => {
-                    self.closed = true;
-                    self.tree = None;
-                    self.provisional = None;
+                    self.close();
                     return true;
                 }
             }
@@ -113,16 +127,7 @@ impl DocumentSyntax {
         line: Range<usize>,
         revision: u64,
     ) -> Vec<(Range<usize>, String)> {
-        let Some(tree) = self
-            .tree
-            .as_ref()
-            .filter(|tree| tree.revision() == revision)
-            .or_else(|| {
-                self.provisional
-                    .as_ref()
-                    .filter(|tree| tree.revision() == revision)
-            })
-        else {
+        let Some(tree) = self.current_tree(revision) else {
             return Vec::new();
         };
         let start = line.start;
@@ -146,16 +151,7 @@ impl DocumentSyntax {
         text: &Rope,
         revision: u64,
     ) -> Vec<slterm_document::FoldRange> {
-        let Some(tree) = self
-            .tree
-            .as_ref()
-            .filter(|tree| tree.revision() == revision)
-            .or_else(|| {
-                self.provisional
-                    .as_ref()
-                    .filter(|tree| tree.revision() == revision)
-            })
-        else {
+        let Some(tree) = self.current_tree(revision) else {
             return Vec::new();
         };
         self.highlighter
@@ -201,9 +197,7 @@ impl DocumentSyntax {
 
     fn handle(&mut self, result: Result<(), SyntaxWorkerError>) {
         if matches!(result, Err(SyntaxWorkerError::Closed)) {
-            self.closed = true;
-            self.tree = None;
-            self.provisional = None;
+            self.close();
         }
     }
 }

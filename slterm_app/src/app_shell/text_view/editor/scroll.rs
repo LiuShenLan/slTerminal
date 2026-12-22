@@ -3,6 +3,7 @@
 use ropey::LineType;
 
 use super::super::metrics::DisplayMap;
+use super::super::pane;
 use super::super::source::RopeTextSource;
 use super::super::wrap::CaretAffinity;
 use super::DocumentTextView;
@@ -68,14 +69,7 @@ impl DocumentTextView {
             };
             row
         };
-        let visible_rows = (metrics.bounds.size.height / metrics.line_height)
-            .floor()
-            .max(1.0) as usize;
-        if row < self.scroll_line {
-            self.scroll_line = row;
-        } else if row >= self.scroll_line.saturating_add(visible_rows) {
-            self.scroll_line = row.saturating_add(1).saturating_sub(visible_rows);
-        }
+        pane::reveal_row(&mut self.scroll_line, row, metrics.visible_rows());
         if self.wrap {
             self.scroll_column = 0;
         } else {
@@ -89,12 +83,11 @@ impl DocumentTextView {
             else {
                 return;
             };
-            let visible_columns = metrics.visible_whole_columns();
-            if column < self.scroll_column {
-                self.scroll_column = column;
-            } else if column > self.scroll_column.saturating_add(visible_columns) {
-                self.scroll_column = column - visible_columns;
-            }
+            pane::reveal_column(
+                &mut self.scroll_column,
+                column,
+                metrics.visible_whole_columns(),
+            );
         }
         if previous != (self.scroll_line, self.scroll_column) {
             self.persist_view_state();

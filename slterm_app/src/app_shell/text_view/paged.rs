@@ -8,8 +8,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use gpui::{
     App, ContentMask, Context, Entity, FocusHandle, Focusable, Font, InteractiveElement as _,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    ScrollWheelEvent, ShapedLine, StatefulInteractiveElement as _, Styled as _, Task, TextAlign,
-    TextRun, Window, canvas, div, fill, point, px, size,
+    ScrollWheelEvent, StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div, px,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::input::{
@@ -25,10 +24,9 @@ use slterm_document::{
 use slterm_workspace::ViewKey;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::layout::{
-    FontMetricsKey, LayoutCache, LayoutMetrics, LineLayoutKey, TextLayoutKey, ThemeFingerprint,
-};
-use super::metrics::{DisplayMap, MAX_DISPLAY_COLUMNS_PER_BYTE};
+use super::layout::{LayoutCache, LayoutMetrics, ThemeFingerprint};
+use super::metrics::DisplayMap;
+use super::pane::{self, PaintedRow};
 use super::source::{PagedTextSource, TextSelection, VisibleLine, VisibleRow};
 use super::view_state::{EditorViewState, EditorViewStateLease, EditorViewStateStore};
 use super::{SelectDown, SelectLeft, SelectPageDown, SelectPageUp, SelectRight, SelectUp};
@@ -41,6 +39,12 @@ struct PagedCursor {
     byte: usize,
     line: usize,
     column: Option<usize>,
+}
+
+impl PagedCursor {
+    const fn new(byte: usize, line: usize, column: Option<usize>) -> Self {
+        Self { byte, line, column }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +60,48 @@ enum PagedMotion {
 struct PagedMotionOutcome {
     cursor: PagedCursor,
     preferred_column: Option<usize>,
+}
+
+impl PagedMotionOutcome {
+    const fn cursor(cursor: PagedCursor) -> Self {
+        Self {
+            cursor,
+            preferred_column: None,
+        }
+    }
+
+    const fn column(cursor: PagedCursor, preferred: usize) -> Self {
+        Self {
+            cursor,
+            preferred_column: Some(preferred),
+        }
+    }
+}
+
+impl PagedMotion {
+    const fn horizontal(left: bool, select: bool) -> Self {
+        Self::Horizontal { left, select }
+    }
+
+    const fn vertical(down: bool, select: bool) -> Self {
+        Self::Vertical { down, select }
+    }
+
+    const fn page(down: bool, select: bool) -> Self {
+        Self::Page { down, select }
+    }
+
+    const fn word(left: bool, select: bool) -> Self {
+        Self::Word { left, select }
+    }
+
+    const fn document_boundary(end: bool, select: bool) -> Self {
+        Self::DocumentBoundary { end, select }
+    }
+
+    const fn line_boundary(end: bool, select: bool) -> Self {
+        Self::LineBoundary { end, select }
+    }
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
@@ -104,10 +150,9 @@ pub(crate) struct PagedTextView {
 }
 
 struct PagedPaintFrame {
-    cell_width: Pixels,
-    line_height: Pixels,
+    metrics: LayoutMetrics,
     selection: Range<usize>,
-    rows: Vec<(usize, Option<(ShapedLine, VisibleLine)>)>,
+    rows: Vec<PaintedRow>,
 }
 
 struct PagedTextViewConfig {
@@ -118,6 +163,30 @@ struct PagedTextViewConfig {
     reader: BoundPageReader,
     request: DocumentTextRequest,
     view_state: Option<(ViewKey, EditorViewStateStore)>,
+}
+
+/// 构造与重载共用：请求与 reader 必须绑定同一分页源代次。
+fn validate_source_binding(
+    document_id: DocumentId,
+    source: &PagedSource,
+    request: &DocumentTextRequest,
+    reader: &BoundPageReader,
+) {
+    assert_eq!(request.document_id(), document_id);
+    assert_eq!(
+        request.source_generation(),
+        Some(source.source_generation())
+    );
+    assert!(
+        request
+            .paged()
+            .is_some_and(|requested| paged_source_matches(requested, source)),
+        "PagedTextView 请求必须来自同一分页源"
+    );
+    assert!(
+        reader.matches_source(source),
+        "PagedTextView reader 必须绑定同一分页源"
+    );
 }
 
 impl PagedTextView {
@@ -181,21 +250,7 @@ impl PagedTextView {
             request,
             view_state,
         } = config;
-        assert_eq!(request.document_id(), document_id);
-        assert_eq!(
-            request.source_generation(),
-            Some(source.source_generation())
-        );
-        assert!(
-            request
-                .paged()
-                .is_some_and(|requested| paged_source_matches(requested, &source)),
-            "PagedTextView 请求必须来自同一分页源"
-        );
-        assert!(
-            reader.matches_source(&source),
-            "PagedTextView reader 必须绑定同一分页源"
-        );
+        validate_source_binding(document_id, &source, &request, &reader);
         let restored = view_state
             .as_ref()
             .map(|(key, states)| states.state(key))
@@ -204,19 +259,11 @@ impl PagedTextView {
             let lease = states.lease(&key);
             (Some(lease), Some(states))
         });
-        let restored_line = match restored.scroll_unit() {
-            super::view_state::ScrollUnit::LogicalLine => restored.scroll_line(),
-            // Paged 没有全文换行索引；显示行记录无法换算，退回顶部。
-            super::view_state::ScrollUnit::DisplayRow => 0,
-        };
-        let scroll_line = restored_line.min(source.line_index().line_count().saturating_sub(1));
-        // 恢复列是首可见显示列；显示宽度不超过源 UTF-8 字节数的 4 倍，
-        // 先按全文上界夹紧，避免 usize::MAX 之类的坏记录进入绘制与命中测试。
-        let scroll_column = restored.scroll_column().min(
-            source
-                .line_index()
-                .total_utf8_bytes()
-                .saturating_mul(MAX_DISPLAY_COLUMNS_PER_BYTE),
+        // Paged 没有全文换行索引；显示行记录无法换算，退回顶部。
+        let (scroll_line, scroll_column) = super::view_state::restored_scroll_position(
+            &restored,
+            source.line_index().line_count().saturating_sub(1),
+            source.line_index().total_utf8_bytes(),
         );
         Self {
             document_id,
@@ -264,13 +311,11 @@ impl PagedTextView {
         if self.closed {
             return;
         }
-        if let (Some(states), Some(lease)) = (&self.view_states, &mut self.view_lease) {
-            states.renew(lease);
-        }
+        super::view_state::renew_lease(&self.view_states, &mut self.view_lease);
     }
 
     pub(crate) fn view_state_access(&self) -> Option<(EditorViewStateStore, EditorViewStateLease)> {
-        Some((self.view_states.clone()?, self.view_lease.clone()?))
+        super::view_state::shared_access(&self.view_states, &self.view_lease)
     }
 
     pub(crate) fn share_lease(&mut self, lease: EditorViewStateLease) {
@@ -339,21 +384,7 @@ impl PagedTextView {
             .paged()
             .expect("PagedTextView 只接受分页正文")
             .clone();
-        assert_eq!(request.document_id(), session.id());
-        assert_eq!(
-            request.source_generation(),
-            Some(source.source_generation())
-        );
-        assert!(
-            request
-                .paged()
-                .is_some_and(|requested| paged_source_matches(requested, &source)),
-            "PagedTextView 快照请求必须来自同一分页源"
-        );
-        assert!(
-            reader.matches_source(&source),
-            "PagedTextView 快照 reader 必须绑定同一分页源"
-        );
+        validate_source_binding(session.id(), &source, &request, &reader);
         self.source = source;
         self.text_state = session.current_state();
         self.request = request;
@@ -489,17 +520,9 @@ impl PagedTextView {
 
     fn selection_cursor(&self, anchor: bool) -> PagedCursor {
         if anchor {
-            PagedCursor {
-                byte: self.selection.anchor,
-                line: self.anchor_line,
-                column: self.anchor_column,
-            }
+            PagedCursor::new(self.selection.anchor, self.anchor_line, self.anchor_column)
         } else {
-            PagedCursor {
-                byte: self.selection.head,
-                line: self.head_line,
-                column: self.head_column,
-            }
+            PagedCursor::new(self.selection.head, self.head_line, self.head_column)
         }
     }
 
@@ -521,10 +544,7 @@ impl PagedTextView {
                     if cursor.column.is_none() {
                         cursor.column = Some(source.column_at(cursor.line, cursor.byte)?);
                     }
-                    return Some(PagedMotionOutcome {
-                        cursor,
-                        preferred_column: None,
-                    });
+                    return Some(PagedMotionOutcome::cursor(cursor));
                 }
                 let byte = if left {
                     source.previous_grapheme_boundary(self.selection.head)
@@ -540,10 +560,7 @@ impl PagedTextView {
                     if !at_boundary {
                         return None;
                     }
-                    return Some(PagedMotionOutcome {
-                        cursor: self.selection_cursor(false),
-                        preferred_column: None,
-                    });
+                    return Some(PagedMotionOutcome::cursor(self.selection_cursor(false)));
                 };
                 let current = source.line_byte_range(self.head_line)?;
                 let line = if byte < current.start {
@@ -554,42 +571,20 @@ impl PagedTextView {
                     self.head_line
                 };
                 let column = source.column_at(line, byte)?;
-                Some(PagedMotionOutcome {
-                    cursor: PagedCursor {
-                        byte,
-                        line,
-                        column: Some(column),
-                    },
-                    preferred_column: None,
-                })
+                Some(PagedMotionOutcome::cursor(PagedCursor::new(
+                    byte,
+                    line,
+                    Some(column),
+                )))
             }
             PagedMotion::Vertical { down, .. } => {
+                let last = self.source.line_index().line_count().saturating_sub(1);
                 let target = if down {
-                    (self.head_line + 1).min(self.source.line_index().line_count() - 1)
+                    (self.head_line + 1).min(last)
                 } else {
                     self.head_line.saturating_sub(1)
                 };
-                if target == self.head_line {
-                    return None;
-                }
-                let current_column = match self.head_column {
-                    Some(column) => Some(column),
-                    None => source.column_at(self.head_line, self.selection.head),
-                };
-                let preferred = match (self.preferred_column, current_column) {
-                    (Some(column), _) => column,
-                    (None, Some(column)) => column,
-                    (None, None) => return None,
-                };
-                let (byte, column) = source.byte_at_column(target, preferred)?;
-                Some(PagedMotionOutcome {
-                    cursor: PagedCursor {
-                        byte,
-                        line: target,
-                        column: Some(column),
-                    },
-                    preferred_column: Some(preferred),
-                })
+                self.vertical_column_motion(source, target)
             }
             PagedMotion::Page { down, .. } => {
                 let rows = self.visible_rows();
@@ -599,56 +594,24 @@ impl PagedTextView {
                 } else {
                     self.head_line.saturating_sub(rows)
                 };
-                if target == self.head_line {
-                    return None;
-                }
-                let current_column = match self.head_column {
-                    Some(column) => Some(column),
-                    None => source.column_at(self.head_line, self.selection.head),
-                };
-                let preferred = match (self.preferred_column, current_column) {
-                    (Some(column), _) => column,
-                    (None, Some(column)) => column,
-                    (None, None) => return None,
-                };
-                let (byte, column) = source.byte_at_column(target, preferred)?;
-                Some(PagedMotionOutcome {
-                    cursor: PagedCursor {
-                        byte,
-                        line: target,
-                        column: Some(column),
-                    },
-                    preferred_column: Some(preferred),
-                })
+                self.vertical_column_motion(source, target)
             }
             PagedMotion::Word { left, .. } => {
                 let (line, byte) = self.word_target(source, left)?;
                 let column = source.column_at(line, byte);
-                Some(PagedMotionOutcome {
-                    cursor: PagedCursor { byte, line, column },
-                    preferred_column: None,
-                })
+                Some(PagedMotionOutcome::cursor(PagedCursor::new(
+                    byte, line, column,
+                )))
             }
             PagedMotion::DocumentBoundary { end, .. } => {
                 let last = self.source.line_index().line_count().saturating_sub(1);
                 let cursor = if end {
                     let range = source.line_byte_range(last)?;
-                    PagedCursor {
-                        byte: range.end,
-                        line: last,
-                        column: source.column_at(last, range.end),
-                    }
+                    PagedCursor::new(range.end, last, source.column_at(last, range.end))
                 } else {
-                    PagedCursor {
-                        byte: 0,
-                        line: 0,
-                        column: Some(0),
-                    }
+                    PagedCursor::new(0, 0, Some(0))
                 };
-                Some(PagedMotionOutcome {
-                    cursor,
-                    preferred_column: None,
-                })
+                Some(PagedMotionOutcome::cursor(cursor))
             }
             PagedMotion::LineBoundary { end, .. } => {
                 let range = source.line_byte_range(self.head_line)?;
@@ -658,14 +621,11 @@ impl PagedTextView {
                 } else {
                     0
                 };
-                Some(PagedMotionOutcome {
-                    cursor: PagedCursor {
-                        byte,
-                        line: self.head_line,
-                        column: Some(column),
-                    },
-                    preferred_column: None,
-                })
+                Some(PagedMotionOutcome::cursor(PagedCursor::new(
+                    byte,
+                    self.head_line,
+                    Some(column),
+                )))
             }
         }
     }
@@ -673,13 +633,44 @@ impl PagedTextView {
     fn visible_rows(&self) -> usize {
         self.layout
             .borrow()
-            .map(|metrics| {
-                (metrics.bounds.size.height / metrics.line_height)
-                    .floor()
-                    .max(1.0) as usize
-            })
-            .unwrap_or(20)
+            .map_or(20, |metrics| metrics.visible_rows())
             .max(1)
+    }
+
+    /// 纵向或翻页落到目标行：保留目标显示列，列缺失且无法从缓存换算时放弃。
+    fn vertical_column_motion(
+        &self,
+        source: &mut PagedTextSource<'_>,
+        target: usize,
+    ) -> Option<PagedMotionOutcome> {
+        if target == self.head_line {
+            return None;
+        }
+        let current_column = match self.head_column {
+            Some(column) => Some(column),
+            None => source.column_at(self.head_line, self.selection.head),
+        };
+        let preferred = match (self.preferred_column, current_column) {
+            (Some(column), _) => column,
+            (None, Some(column)) => column,
+            (None, None) => return None,
+        };
+        let (byte, column) = source.byte_at_column(target, preferred)?;
+        Some(PagedMotionOutcome::column(
+            PagedCursor::new(byte, target, Some(column)),
+            preferred,
+        ))
+    }
+
+    fn full_line(source: &mut PagedTextSource<'_>, line: usize) -> Option<VisibleLine> {
+        match source
+            .visible_line_windows(line..line + 1, 0..usize::MAX)
+            .into_iter()
+            .next()?
+        {
+            VisibleRow::Text(line) => Some(line),
+            VisibleRow::Loading { .. } => None,
+        }
     }
 
     fn is_word_char(ch: char) -> bool {
@@ -710,13 +701,7 @@ impl PagedTextView {
         let mut pos = self.selection.head.min(total);
         if left {
             loop {
-                let VisibleRow::Text(view) = source
-                    .visible_line_windows(line..line + 1, 0..usize::MAX)
-                    .into_iter()
-                    .next()?
-                else {
-                    return None;
-                };
+                let view = Self::full_line(source, line)?;
                 let start = view.byte_range().start;
                 let text = view.text();
                 let local = Self::floor_grapheme_boundary(text, pos.saturating_sub(start));
@@ -740,25 +725,13 @@ impl PagedTextView {
                     return Some((0, 0));
                 }
                 let previous = line - 1;
-                let VisibleRow::Text(view) = source
-                    .visible_line_windows(previous..previous + 1, 0..usize::MAX)
-                    .into_iter()
-                    .next()?
-                else {
-                    return None;
-                };
+                let view = Self::full_line(source, previous)?;
                 line = previous;
                 pos = view.byte_range().end;
             }
         } else {
             loop {
-                let VisibleRow::Text(view) = source
-                    .visible_line_windows(line..line + 1, 0..usize::MAX)
-                    .into_iter()
-                    .next()?
-                else {
-                    return None;
-                };
+                let view = Self::full_line(source, line)?;
                 let start = view.byte_range().start;
                 let text = view.text();
                 let local = Self::floor_grapheme_boundary(text, pos.saturating_sub(start));
@@ -861,17 +834,17 @@ impl PagedTextView {
     }
 
     fn persist_view_state(&mut self) {
-        let (Some(states), Some(lease)) = (&self.view_states, &self.view_lease) else {
-            return;
-        };
-        self.view_state_dirty = true;
-        states.checkpoint(
-            lease,
-            EditorViewState::new(self.scroll_line, self.scroll_column)
-                .with_wrap(self.wrap)
-                .with_language_override(self.language_override)
-                .with_scroll_unit(super::view_state::ScrollUnit::LogicalLine),
+        let next = EditorViewState::reading(
+            self.scroll_line,
+            self.scroll_column,
+            self.wrap,
+            self.language_override,
         );
+        if super::view_state::checkpoint_reading(&self.view_states, &self.view_lease, next)
+            .is_some()
+        {
+            self.view_state_dirty = true;
+        }
     }
 
     fn ensure_cursor_visible(&mut self) {
@@ -882,26 +855,22 @@ impl PagedTextView {
         let Some(metrics) = *self.layout.borrow() else {
             return;
         };
-        let visible_rows = (metrics.bounds.size.height / metrics.line_height)
-            .floor()
-            .max(1.0) as usize;
-        if self.head_line < self.scroll_line {
-            self.scroll_line = self.head_line;
-        } else if self.head_line >= self.scroll_line + visible_rows {
-            self.scroll_line = self.head_line + 1 - visible_rows;
-        }
+        pane::reveal_row(
+            &mut self.scroll_line,
+            self.head_line,
+            metrics.visible_rows(),
+        );
         let Some(column) = self.head_column else {
             if previous != (self.scroll_line, self.scroll_column) {
                 self.persist_view_state();
             }
             return;
         };
-        let visible_columns = metrics.visible_whole_columns();
-        if column < self.scroll_column {
-            self.scroll_column = column;
-        } else if column > self.scroll_column.saturating_add(visible_columns) {
-            self.scroll_column = column - visible_columns;
-        }
+        pane::reveal_column(
+            &mut self.scroll_column,
+            column,
+            metrics.visible_whole_columns(),
+        );
         if previous != (self.scroll_line, self.scroll_column) {
             self.persist_view_state();
         }
@@ -911,16 +880,12 @@ impl PagedTextView {
         let metrics = (*self.layout.borrow())?;
         let x = (point.x - metrics.bounds.origin.x).max(px(0.0));
         let y = (point.y - metrics.bounds.origin.y).max(px(0.0));
-        let row = self.scroll_line + (y / metrics.line_height).floor() as usize;
+        let row = self.scroll_line + pane::viewport_row_offset(y, metrics.line_height);
         let line_count = self.source.line_index().line_count();
         if row >= line_count {
             // 分页正文最后一行之下的空白：选区落到解码文本末尾，而非源字节长度。
             let byte = self.source.line_index().total_utf8_bytes();
-            return Some(PagedCursor {
-                byte,
-                line: line_count.saturating_sub(1),
-                column: None,
-            });
+            return Some(PagedCursor::new(byte, line_count.saturating_sub(1), None));
         }
         let map = DisplayMap::new(4);
         let mut cache = self.cache.borrow_mut();
@@ -933,15 +898,15 @@ impl PagedTextView {
             .into_iter()
             .next()?;
         let line = row.as_text()?;
-        let viewport_column = (x / metrics.cell_width).round() as usize;
+        let viewport_column = pane::viewport_column(x, metrics.cell_width);
         let target_column = self.scroll_column.saturating_add(viewport_column);
         let local = map.byte_at_column_from(line.text(), target_column, line.display_start())?;
         let column = map.column_at_from(line.text(), local, line.display_start())?;
-        Some(PagedCursor {
-            byte: line.byte_range().start + local,
-            line: line.index(),
-            column: Some(column),
-        })
+        Some(PagedCursor::new(
+            line.byte_range().start + local,
+            line.index(),
+            Some(column),
+        ))
     }
 
     fn mouse_down(
@@ -1022,18 +987,14 @@ impl PagedTextView {
         if !pixels.is_finite() {
             return;
         }
-        self.wheel_remainder += pixels;
-        let lines = (self.wheel_remainder / metrics.line_height.as_f32().max(1.0)).trunc() as i32;
-        self.wheel_remainder -= lines as f32 * metrics.line_height.as_f32();
+        let lines =
+            pane::wheel_scroll_lines(&mut self.wheel_remainder, pixels, metrics.line_height);
         let previous = self.scroll_line;
-        if lines > 0 {
-            self.scroll_line = self.scroll_line.saturating_sub(lines as usize);
-        } else if lines < 0 {
-            self.scroll_line = self
-                .scroll_line
-                .saturating_add(lines.unsigned_abs() as usize)
-                .min(self.source.line_index().line_count().saturating_sub(1));
-        }
+        self.scroll_line = pane::scroll_rows_by(
+            self.scroll_line,
+            lines,
+            self.source.line_index().line_count().saturating_sub(1),
+        );
         if self.scroll_line != previous {
             self.persist_view_state();
         }
@@ -1117,27 +1078,6 @@ impl PagedTextView {
         }
         tasks
     }
-
-    fn shape_line(
-        line: VisibleLine,
-        cache: &mut LayoutCache,
-        window: &mut Window,
-        font_size: Pixels,
-        run: &TextRun,
-    ) -> (ShapedLine, VisibleLine) {
-        let layout_key = LineLayoutKey::new(line.text(), line.display_start(), &[]);
-        let shaped = cache.get(&layout_key).unwrap_or_else(|| {
-            let shaped = window.text_system().shape_line(
-                line.text().to_owned().into(),
-                font_size,
-                std::slice::from_ref(run),
-                None,
-            );
-            cache.insert(layout_key, shaped.clone());
-            shaped
-        });
-        (shaped, line)
-    }
 }
 
 impl Drop for PagedTextView {
@@ -1171,25 +1111,15 @@ impl Render for PagedTextView {
             .map_or(crate::i18n::UiLanguage::EnUs, |settings| settings.language);
         let page_failed = language.text(Message::PagedPageFailed);
         let retry_label = language.text(Message::PagedRetry);
-        let fingerprint = ThemeFingerprint::capture(theme, theme.mono_font_size);
-        if self.theme_fingerprint.as_ref() != Some(&fingerprint) {
-            self.theme_revision = self
-                .theme_revision
-                .checked_add(1)
-                .expect("主题 revision 不得耗尽");
-            self.theme_fingerprint = Some(fingerprint);
-        }
+        pane::advance_theme_revision(
+            theme,
+            theme.mono_font_size,
+            &mut self.theme_revision,
+            &mut self.theme_fingerprint,
+        );
         let font = Font {
             family: theme.mono_font_family.clone(),
             ..Font::default()
-        };
-        let run = TextRun {
-            len: 0,
-            font: font.clone(),
-            color: foreground,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
         };
         let view = cx.entity();
         let document_id = self.document_id;
@@ -1210,37 +1140,27 @@ impl Render for PagedTextView {
         let content = canvas(
             move |bounds, window, cx| {
                 let font_size = px(crate::app_shell::text_view::effective_editor_font_size_px());
-                let line_height = px((font_size.as_f32() * 1.45).round().max(12.0));
-                let sample = window.text_system().shape_line(
-                    "M".into(),
-                    font_size,
-                    &[TextRun {
-                        len: 1,
-                        ..run.clone()
-                    }],
-                    None,
-                );
-                let cell_width = sample.width;
-                *layout.borrow_mut() = Some(LayoutMetrics {
+                let line_height = pane::line_height_for(font_size);
+                let cell_width = pane::cell_width_for(window, &font, font_size, foreground);
+                let metrics = LayoutMetrics {
                     bounds,
                     cell_width,
                     line_height,
-                });
-                layout_cache.borrow_mut().activate(TextLayoutKey {
+                };
+                *layout.borrow_mut() = Some(metrics);
+                pane::activate_layout_cache(
+                    &mut layout_cache.borrow_mut(),
                     document_id,
-                    language_revision: 0,
-                    font: FontMetricsKey {
-                        family: font.family.clone(),
-                        font_size_bits: font_size.as_f32().to_bits(),
-                        cell_width_bits: cell_width.as_f32().to_bits(),
-                        line_height_bits: line_height.as_f32().to_bits(),
-                    },
-                    wrap_width_bits: bounds.size.width.as_f32().to_bits(),
-                    soft_wrap: false,
-                    first_visible_column: scroll_column,
-                    dpi_bits: window.scale_factor().to_bits(),
+                    0,
+                    &font,
+                    font_size,
+                    metrics,
+                    bounds.size.width,
+                    false,
+                    scroll_column,
+                    window.scale_factor(),
                     theme_revision,
-                });
+                );
                 let height: f32 = bounds.size.height.into();
                 let count = (height / line_height.as_f32()).ceil().max(1.0) as usize;
                 let columns = (bounds.size.width / cell_width).ceil().max(1.0) as usize;
@@ -1272,24 +1192,28 @@ impl Render for PagedTextView {
                 let mut cache = layout_cache.borrow_mut();
                 let rows = rows
                     .into_iter()
-                    .map(|row| {
-                        let index = row.index();
+                    .enumerate()
+                    .map(|(offset, row)| {
                         let line = match row {
                             VisibleRow::Text(line) => {
-                                let run = TextRun {
-                                    len: line.text().len(),
-                                    ..run.clone()
-                                };
-                                Some(Self::shape_line(line, &mut cache, window, font_size, &run))
+                                let run_len = line.text().len();
+                                let (shaped, _) = pane::shape_line_cached(
+                                    &mut cache,
+                                    window,
+                                    font_size,
+                                    &line,
+                                    Vec::new(),
+                                    |_| vec![pane::text_run(run_len, &font, foreground)],
+                                );
+                                Some((shaped, line))
                             }
                             VisibleRow::Loading { .. } => None,
                         };
-                        (index, line)
+                        PaintedRow { row: offset, line }
                     })
                     .collect();
                 PagedPaintFrame {
-                    cell_width,
-                    line_height,
+                    metrics,
                     selection,
                     rows,
                 }
@@ -1297,65 +1221,24 @@ impl Render for PagedTextView {
             move |bounds, frame, window, cx| {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     let map = DisplayMap::new(4);
-                    for (row, (_, line)) in frame.rows.iter().enumerate() {
-                        if let Some((_, line)) = line {
-                            let range = line.byte_range();
-                            let start = frame.selection.start.max(range.start);
-                            let end = frame.selection.end.min(range.end);
-                            if start < end
-                                && let (Some(x0), Some(x1)) = (
-                                    map.column_at_from(
-                                        line.text(),
-                                        start - range.start,
-                                        line.display_start(),
-                                    ),
-                                    map.column_at_from(
-                                        line.text(),
-                                        end - range.start,
-                                        line.display_start(),
-                                    ),
-                                )
-                            {
-                                #[cfg(all(test, feature = "gpui-test-support"))]
-                                {
-                                    *painted_selection_quads_paint.borrow_mut() += 1;
-                                }
-                                window.paint_quad(fill(
-                                    gpui::Bounds {
-                                        origin: point(
-                                            bounds.origin.x
-                                                + frame.cell_width
-                                                    * (x0 as f32 - scroll_column as f32),
-                                            bounds.origin.y + frame.line_height * row as f32,
-                                        ),
-                                        size: size(
-                                            frame.cell_width * (x1 - x0) as f32,
-                                            frame.line_height,
-                                        ),
-                                    },
-                                    selection_color,
-                                ));
-                            }
+                    let mut count_selection = || {
+                        #[cfg(all(test, feature = "gpui-test-support"))]
+                        {
+                            *painted_selection_quads_paint.borrow_mut() += 1;
                         }
-                    }
-                    for (row, (_, line)) in frame.rows.iter().enumerate() {
-                        if let Some((shaped, line)) = line {
-                            let origin = point(
-                                bounds.origin.x
-                                    + frame.cell_width
-                                        * (line.display_start() as f32 - scroll_column as f32),
-                                bounds.origin.y + frame.line_height * row as f32,
-                            );
-                            let _ = shaped.paint(
-                                origin,
-                                frame.line_height,
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            );
-                        }
-                    }
+                    };
+                    pane::paint_selection(
+                        &frame.rows,
+                        &frame.selection,
+                        frame.metrics,
+                        scroll_column,
+                        false,
+                        &map,
+                        selection_color,
+                        window,
+                        &mut count_selection,
+                    );
+                    pane::paint_text(&frame.rows, frame.metrics, scroll_column, false, window, cx);
                 });
             },
         )
@@ -1389,245 +1272,56 @@ impl Render for PagedTextView {
                     }),
             );
         }
-        root.key_context("DocumentText")
-            .track_focus(&self.focus)
-            .size_full()
-            .on_action(cx.listener(|view, _: &MoveLeft, _, cx| {
-                view.start_motion(
-                    PagedMotion::Horizontal {
-                        left: true,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveRight, _, cx| {
-                view.start_motion(
-                    PagedMotion::Horizontal {
-                        left: false,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveUp, _, cx| {
-                view.start_motion(
-                    PagedMotion::Vertical {
-                        down: false,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveDown, _, cx| {
-                view.start_motion(
-                    PagedMotion::Vertical {
-                        down: true,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectLeft, _, cx| {
-                view.start_motion(
-                    PagedMotion::Horizontal {
-                        left: true,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectRight, _, cx| {
-                view.start_motion(
-                    PagedMotion::Horizontal {
-                        left: false,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectUp, _, cx| {
-                view.start_motion(
-                    PagedMotion::Vertical {
-                        down: false,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectDown, _, cx| {
-                view.start_motion(
-                    PagedMotion::Vertical {
-                        down: true,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveToStartOfLine, _, cx| {
-                view.start_motion(
-                    PagedMotion::LineBoundary {
-                        end: false,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveToEndOfLine, _, cx| {
-                view.start_motion(
-                    PagedMotion::LineBoundary {
-                        end: true,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectToStartOfLine, _, cx| {
-                view.start_motion(
-                    PagedMotion::LineBoundary {
-                        end: false,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectToEndOfLine, _, cx| {
-                view.start_motion(
-                    PagedMotion::LineBoundary {
-                        end: true,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MovePageUp, _, cx| {
-                view.start_motion(
-                    PagedMotion::Page {
-                        down: false,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MovePageDown, _, cx| {
-                view.start_motion(
-                    PagedMotion::Page {
-                        down: true,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectPageUp, _, cx| {
-                view.start_motion(
-                    PagedMotion::Page {
-                        down: false,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectPageDown, _, cx| {
-                view.start_motion(
-                    PagedMotion::Page {
-                        down: true,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveToPreviousWord, _, cx| {
-                view.start_motion(
-                    PagedMotion::Word {
-                        left: true,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveToNextWord, _, cx| {
-                view.start_motion(
-                    PagedMotion::Word {
-                        left: false,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectToPreviousWordStart, _, cx| {
-                view.start_motion(
-                    PagedMotion::Word {
-                        left: true,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectToNextWordEnd, _, cx| {
-                view.start_motion(
-                    PagedMotion::Word {
-                        left: false,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveToStart, _, cx| {
-                view.start_motion(
-                    PagedMotion::DocumentBoundary {
-                        end: false,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &MoveToEnd, _, cx| {
-                view.start_motion(
-                    PagedMotion::DocumentBoundary {
-                        end: true,
-                        select: false,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectToStart, _, cx| {
-                view.start_motion(
-                    PagedMotion::DocumentBoundary {
-                        end: false,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectToEnd, _, cx| {
-                view.start_motion(
-                    PagedMotion::DocumentBoundary {
-                        end: true,
-                        select: true,
-                    },
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|view, _: &SelectAll, _, cx| view.select_all(cx)))
-            .on_action(cx.listener(|view, _: &Copy, _, cx| view.copy(cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|view, event: &MouseDownEvent, window, cx| {
-                    view.mouse_down(event, window, cx);
-                }),
-            )
-            .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
-                view.mouse_move(event, cx);
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|view, event: &MouseUpEvent, _, _| {
-                    view.mouse_up(event);
-                }),
-            )
-            .on_scroll_wheel(cx.listener(|view, event: &ScrollWheelEvent, _, cx| {
-                view.scroll_wheel(event, cx);
-            }))
+        let root = bind_text_actions!(
+            cx,
+            root.key_context("DocumentText")
+                .track_focus(&self.focus)
+                .size_full();
+            MoveLeft => |view, cx| view.start_motion(PagedMotion::horizontal(true, false), cx),
+            MoveRight => |view, cx| view.start_motion(PagedMotion::horizontal(false, false), cx),
+            MoveUp => |view, cx| view.start_motion(PagedMotion::vertical(false, false), cx),
+            MoveDown => |view, cx| view.start_motion(PagedMotion::vertical(true, false), cx),
+            SelectLeft => |view, cx| view.start_motion(PagedMotion::horizontal(true, true), cx),
+            SelectRight => |view, cx| view.start_motion(PagedMotion::horizontal(false, true), cx),
+            SelectUp => |view, cx| view.start_motion(PagedMotion::vertical(false, true), cx),
+            SelectDown => |view, cx| view.start_motion(PagedMotion::vertical(true, true), cx),
+            MoveToStartOfLine => |view, cx| view.start_motion(PagedMotion::line_boundary(false, false), cx),
+            MoveToEndOfLine => |view, cx| view.start_motion(PagedMotion::line_boundary(true, false), cx),
+            SelectToStartOfLine => |view, cx| view.start_motion(PagedMotion::line_boundary(false, true), cx),
+            SelectToEndOfLine => |view, cx| view.start_motion(PagedMotion::line_boundary(true, true), cx),
+            MovePageUp => |view, cx| view.start_motion(PagedMotion::page(false, false), cx),
+            MovePageDown => |view, cx| view.start_motion(PagedMotion::page(true, false), cx),
+            SelectPageUp => |view, cx| view.start_motion(PagedMotion::page(false, true), cx),
+            SelectPageDown => |view, cx| view.start_motion(PagedMotion::page(true, true), cx),
+            MoveToPreviousWord => |view, cx| view.start_motion(PagedMotion::word(true, false), cx),
+            MoveToNextWord => |view, cx| view.start_motion(PagedMotion::word(false, false), cx),
+            SelectToPreviousWordStart => |view, cx| view.start_motion(PagedMotion::word(true, true), cx),
+            SelectToNextWordEnd => |view, cx| view.start_motion(PagedMotion::word(false, true), cx),
+            MoveToStart => |view, cx| view.start_motion(PagedMotion::document_boundary(false, false), cx),
+            MoveToEnd => |view, cx| view.start_motion(PagedMotion::document_boundary(true, false), cx),
+            SelectToStart => |view, cx| view.start_motion(PagedMotion::document_boundary(false, true), cx),
+            SelectToEnd => |view, cx| view.start_motion(PagedMotion::document_boundary(true, true), cx),
+            SelectAll => |view, cx| view.select_all(cx),
+            Copy => |view, cx| view.copy(cx),
+        );
+        root.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseDownEvent, window, cx| {
+                view.mouse_down(event, window, cx);
+            }),
+        )
+        .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| {
+            view.mouse_move(event, cx);
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|view, event: &MouseUpEvent, _, _| {
+                view.mouse_up(event);
+            }),
+        )
+        .on_scroll_wheel(cx.listener(|view, event: &ScrollWheelEvent, _, cx| {
+            view.scroll_wheel(event, cx);
+        }))
     }
 }
 
