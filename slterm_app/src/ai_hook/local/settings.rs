@@ -301,53 +301,6 @@ fn current_at(agent: AgentHook, path: &Path, helper: &str) -> io::Result<bool> {
     }
 }
 
-/// 显式 claude 目录的接入/卸载(设置页联调/测试注入;授权已由调用方经
-/// 设置写通道落盘,本入口不再写偏好)。写后经同一检视面校验。
-pub(crate) fn apply_claude_at(dir: &Path, helper: &str, enabled: bool) -> io::Result<()> {
-    apply_claude_at_with(dir, helper, enabled, false)
-}
-
-/// confirmed=true 时绕过审查门(设置页已展示原文并确认)。
-pub(crate) fn apply_claude_at_with(
-    dir: &Path,
-    helper: &str,
-    enabled: bool,
-    confirmed: bool,
-) -> io::Result<()> {
-    if enabled {
-        let outcome = if confirmed {
-            ensure_claude_hooks_in(dir, helper, |_| InstallGate::Proceed)
-        } else {
-            ensure_claude_hooks_at(dir, helper)
-        };
-        match outcome {
-            InstallOutcome::Installed | InstallOutcome::Current => {}
-            InstallOutcome::Suspended { suspicious_command } => {
-                return Err(io::Error::other(format!(
-                    "statusline 原命令需二次确认: {suspicious_command}"
-                )));
-            }
-            InstallOutcome::Conflict => {
-                return Err(io::Error::other(
-                    "Claude hook 配置无法写入(文件被占用或形状非法)",
-                ));
-            }
-        }
-    } else {
-        remove_claude_hooks_at(dir)?;
-    }
-    let state = inspect_claude_at(dir, Some(helper));
-    if let Some(error) = state.error {
-        return Err(io::Error::other(error));
-    }
-    if state.installed != enabled || (enabled && state.needs_repair) {
-        return Err(io::Error::other(
-            "Hook configuration could not be verified after the write.",
-        ));
-    }
-    Ok(())
-}
-
 /// 卸载器入口(`setup-ai --remove`):取跨进程锁后移除全部 agent 的 hook
 /// 注入。配置不存在不算失败;Cursor 无配置路径时跳过。
 pub(crate) fn remove_all() -> io::Result<Vec<(AgentHook, io::Error)>> {

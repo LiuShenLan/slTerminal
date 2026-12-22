@@ -704,31 +704,11 @@ pub(crate) fn install_windows_integration(
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = Some(windows);
 }
-
-#[cfg(test)]
-pub(crate) fn reset_windows_integration_for_test() {
-    *WINDOWS_INTEGRATION
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()) = None;
-    reset_taskbar_state();
-}
-
 fn reset_taskbar_state() {
     *TASKBAR_STATE
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = None;
 }
-
-#[cfg(test)]
-pub(crate) fn taskbar_progress_for_test() -> crate::taskbar::TaskProgress {
-    TASKBAR_STATE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .as_ref()
-        .map(|state| state.progress())
-        .unwrap_or_default()
-}
-
 /// 应用一条任务栏信号；只把仲裁后的变化交给平台。
 pub(crate) fn apply_taskbar_signal(signal: crate::taskbar::TaskbarSignal, hwnd: Option<isize>) {
     let progress = {
@@ -848,12 +828,6 @@ fn delivery_switches(cx: &App) -> DeliverySwitches {
 fn foreground() -> bool {
     FOREGROUND.load(Ordering::Relaxed)
 }
-
-#[cfg(test)]
-pub(crate) fn foreground_for_test() -> bool {
-    foreground()
-}
-
 // ─── toast 激活回窗 ──────────────────────────────────────────────────────
 
 static GPUI_ACTIVATION: Mutex<Option<mpsc::SyncSender<SltermShellEvent>>> = Mutex::new(None);

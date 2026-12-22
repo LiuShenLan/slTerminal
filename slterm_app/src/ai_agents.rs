@@ -64,20 +64,6 @@ pub enum AgentStatus {
     Unknown,
 }
 
-impl AgentStatus {
-    /// 这个 pane 是否已有权威判定。`Unknown` 表示 hook 与屏幕规则都没认领它
-    /// (普通 shell,或还没识别出 agent)。
-    ///
-    /// BEL 的兜底资格看这一位。响铃的含义是「有事发生」,不是「停下来等你输
-    /// 入」:claude / codex 在**回合结束**时同样响铃(终端自己的通知文案就写
-    /// 着「任务完成,等待输入」,两个概念当初就被焊在一起)。一旦让响铃去表示
-    /// 等待输入,agent 每做完一件事都会显示成「在问你」——有权威判定时响铃
-    /// 不得改写它,只在没有判定时兜底。
-    pub const fn is_decided(self) -> bool {
-        !matches!(self, Self::Unknown)
-    }
-}
-
 /// 当前 pane 状态的取值来源。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum AgentStatusSource {

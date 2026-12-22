@@ -348,8 +348,6 @@ pub(crate) struct SettingsStore {
     persist_failed: bool,
     in_flight: bool,
     saved_once: bool,
-    subscribers: BTreeSet<u64>,
-    next_subscriber: u64,
     write_generation: Arc<AtomicU64>,
     field_revisions: BTreeMap<String, u64>,
     next_field_revision: u64,
@@ -364,8 +362,6 @@ impl SettingsStore {
             persist_failed: false,
             in_flight: false,
             saved_once: false,
-            subscribers: BTreeSet::new(),
-            next_subscriber: 0,
             write_generation: Arc::new(AtomicU64::new(1)),
             field_revisions: BTreeMap::new(),
             next_field_revision: 0,
@@ -503,25 +499,6 @@ impl SettingsStore {
         }
         self.stage_auto(key, Value::Null, now);
         true
-    }
-
-    /// 显式动作（导入、恢复默认、后台任务）：立即写入，不等去抖。
-    pub(crate) fn save_explicit(
-        &mut self,
-        updates: &[(&str, Value)],
-        now: Instant,
-        write: impl FnOnce(&[(&str, Value)]) -> io::Result<()>,
-    ) -> io::Result<()> {
-        for (key, value) in updates {
-            if !slterm_settings::update_is_valid(key, value) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "设置键或值不在合法域内",
-                ));
-            }
-        }
-        self.stage_updates(updates);
-        self.flush(now, write)
     }
 
     /// 显式字段（授权开关）：只入队并立即到期，真实写盘仍走后台批量。
@@ -663,22 +640,6 @@ impl SettingsStore {
 
     pub(crate) fn persist_failed(&self) -> bool {
         self.persist_failed
-    }
-
-    /// 视图订阅身份；关闭视图只退订，不影响全局待写集合。
-    pub(crate) fn subscribe(&mut self) -> u64 {
-        self.next_subscriber += 1;
-        let id = self.next_subscriber;
-        self.subscribers.insert(id);
-        id
-    }
-
-    pub(crate) fn unsubscribe(&mut self, id: u64) {
-        self.subscribers.remove(&id);
-    }
-
-    pub(crate) fn subscriber_count(&self) -> usize {
-        self.subscribers.len()
     }
 }
 

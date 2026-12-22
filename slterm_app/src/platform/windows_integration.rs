@@ -427,24 +427,6 @@ impl FakeWindowsIntegration {
     pub(crate) fn set_folder_target(&self, target: Option<PathBuf>) {
         self.lock().folder_target = target;
     }
-
-    /// 设定文件选择的固定答案；None = 用户取消。
-    #[allow(dead_code)] // 消费点 = gpui-test-support 下的设置页导入导出用例。
-    pub(crate) fn set_open_file_target(&self, target: Option<PathBuf>) {
-        self.lock().open_file_target = target;
-    }
-
-    #[allow(dead_code)] // 消费点 = gpui-test-support 下的导航失败与去重用例。
-    pub(crate) fn set_reveal_fails(&self, fails: bool) {
-        self.lock().reveal_fails = fails;
-    }
-
-    /// 取走已请求定位的目录序列。
-    #[allow(dead_code)] // 消费点 = gpui-test-support 下的项目菜单定位用例。
-    pub(crate) fn take_revealed(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut self.lock().revealed)
-    }
-
     #[allow(dead_code)] // 消费点 = gpui-test-support 下的添加项目去重用例。
     pub(crate) fn folder_pick_calls(&self) -> usize {
         self.lock().folder_pick_calls

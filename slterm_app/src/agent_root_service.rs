@@ -46,19 +46,6 @@ fn decode_agent_roots(
     slterm_settings::agent_roots_from_segment(segment).map_err(|_| AgentRootLoadError::Invalid)
 }
 
-/// 显式路径宽容读取（测试注入）。
-pub(crate) fn load_agent_roots_at_lenient(
-    path: &Path,
-) -> Result<AgentRootsDecoded, AgentRootLoadError> {
-    let loaded =
-        crate::settings_store::load_settings_at(path).map_err(|_| AgentRootLoadError::Io)?;
-    decode_agent_roots_lenient(
-        loaded
-            .data
-            .external_segment(slterm_settings::AGENT_ROOTS_SEGMENT),
-    )
-}
-
 fn decode_agent_roots_lenient(
     segment: Option<&slterm_settings::json::Value>,
 ) -> Result<AgentRootsDecoded, AgentRootLoadError> {
@@ -148,30 +135,6 @@ pub(crate) fn save_agent_roots_preserving(
         slterm_settings::agent_roots_to_segment_preserving(roots, unresolved),
     )])
 }
-
-/// 显式路径保存（测试注入）。
-pub(crate) fn save_agent_roots_at(path: &Path, roots: &[AgentRoot]) -> std::io::Result<()> {
-    crate::settings_store::save_settings_blocking_at(
-        path,
-        &[(
-            slterm_settings::AGENT_ROOTS_SEGMENT,
-            slterm_settings::agent_roots_to_segment(roots),
-        )],
-    )
-}
-
-/// 显式路径读取（测试注入与启动恢复共用）。
-pub(crate) fn load_builtin_agent_root_writes_at(
-    path: &Path,
-) -> std::io::Result<std::collections::BTreeMap<AgentRootId, bool>> {
-    let loaded = crate::settings_store::load_settings_at(path)?;
-    Ok(slterm_settings::builtin_agent_root_writes_from_segment(
-        loaded
-            .data
-            .external_segment(slterm_settings::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT),
-    ))
-}
-
 /// 内置根写能力保存（生产设置路径）：经统一设置写通道。
 pub(crate) fn save_builtin_agent_root_writes(
     writes: &std::collections::BTreeMap<AgentRootId, bool>,
@@ -181,30 +144,6 @@ pub(crate) fn save_builtin_agent_root_writes(
         slterm_settings::builtin_agent_root_writes_to_segment(writes),
     )])
 }
-
-/// 显式路径保存（测试注入）。
-pub(crate) fn save_builtin_agent_root_writes_at(
-    path: &Path,
-    writes: &std::collections::BTreeMap<AgentRootId, bool>,
-) -> std::io::Result<()> {
-    crate::settings_store::save_settings_blocking_at(
-        path,
-        &[(
-            slterm_settings::BUILTIN_AGENT_ROOT_CAPABILITIES_SEGMENT,
-            slterm_settings::builtin_agent_root_writes_to_segment(writes),
-        )],
-    )
-}
-
-/// 生产加载：内置与自定义共用同一真实目录查重。无法解析或身份冲突的
-/// 自定义根保留为未解析项，已解析根继续登记，不因单条失败清空整组。
-pub(crate) fn build_agent_root_registry(
-    dirs: &[crate::agent_dirs::AgentGlobalDir],
-    roots: &[AgentRoot],
-) -> (AgentRootRegistry, Vec<UnresolvedAgentRoot>, Vec<AgentRoot>) {
-    build_agent_root_registry_with_capabilities(dirs, roots, &std::collections::BTreeMap::new())
-}
-
 /// 生产扫描：内置根写能力随设置段进入同一注册表。
 pub(crate) fn build_agent_root_registry_with_capabilities(
     dirs: &[crate::agent_dirs::AgentGlobalDir],
@@ -268,21 +207,6 @@ pub(crate) struct ValidatedAgentRoots {
     pub(crate) missing_roots: Vec<AgentRoot>,
     pub(crate) unresolved_roots: Vec<UnresolvedAgentRoot>,
 }
-
-/// 候选根集合的严格校验：任一根失败即整体拒绝，不返回部分注册表。
-pub(crate) fn validate_agent_roots(
-    dirs: &[crate::agent_dirs::AgentGlobalDir],
-    roots: &[AgentRoot],
-) -> Result<AgentRootRegistry, AgentRootsValidationError> {
-    validate_agent_roots_tolerant(
-        dirs,
-        roots,
-        &std::collections::BTreeSet::new(),
-        &std::collections::BTreeSet::new(),
-    )
-    .map(|validated| validated.registry)
-}
-
 /// 候选根校验：实时探测内置根真实目录；仅放行身份与路径未改动且扫描时
 /// 已缺失／未解析的持久根，本轮新增或改路径的缺失根仍拒绝。
 pub(crate) fn validate_agent_roots_tolerant(

@@ -140,47 +140,11 @@ fn command_slot() -> MutexGuard<'static, Option<GpuiCommandCallback>> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
-#[cfg(test)]
-type TestPush = (Vec<TrayAgent>, UiLanguage);
-#[cfg(test)]
-static TEST_PUSHES: Mutex<Vec<TestPush>> = Mutex::new(Vec::new());
-/// 测试构建记录发往托盘线程的消息(不启真实线程/窗口)。
-#[cfg(test)]
-static TEST_POSTS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
-
 /// 状态锁:中毒只表示某线程带锁 panic;清单本身是普通数据,继续用。
 ///
-/// 测试构建里真托盘线程从不启动(见 [`set_enabled`]),STATE 只被用例
-/// 经 [`reset_for_test`] 隔离读写,不存在 Win32 侧读者。
+/// 测试构建里真托盘线程从不启动(见 [`set_enabled`]),不存在 Win32 侧读者。
 fn lock_state() -> MutexGuard<'static, Shared> {
     STATE.lock().unwrap_or_else(|error| error.into_inner())
-}
-
-#[cfg(test)]
-pub(crate) fn reset_for_test() {
-    *lock_state() = Shared::new();
-    TEST_PUSHES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-    TEST_POSTS
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
-}
-
-#[cfg(test)]
-pub(crate) fn take_updates_for_test() -> Vec<TestPush> {
-    std::mem::take(
-        &mut *TEST_PUSHES
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()),
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn take_posts_for_test() -> Vec<u32> {
-    std::mem::take(&mut *TEST_POSTS.lock().unwrap_or_else(|error| error.into_inner()))
 }
 
 /// 装好命令回调。真正的托盘线程按需(首次启用)才起。
@@ -243,20 +207,9 @@ pub(crate) fn update(agents: Vec<TrayAgent>, language: UiLanguage) {
         let changed = shared.apply(agents, language);
         (changed, shared.enabled)
     };
-    if !changed || !enabled {
-        return;
+    if changed && enabled {
+        post(WM_APP_REFRESH);
     }
-    #[cfg(test)]
-    {
-        // 测试只记录真正会推送的快照(去抖断言的观测端);不触 Win32。
-        let shared = lock_state();
-        TEST_PUSHES
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push((shared.agents.clone(), shared.language));
-    }
-    #[cfg(not(test))]
-    post(WM_APP_REFRESH);
 }
 
 /// 进程退出前删掉图标并 join 托盘线程。线程未起过时无需等待；
@@ -276,11 +229,8 @@ pub(crate) fn reset_process_state_for_restart() {
 fn post(message: u32) {
     #[cfg(test)]
     {
-        // 测试构建记录消息、绝不触 Win32;断言覆盖「何时投递」而非线程行为。
-        TEST_POSTS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .push(message);
+        // 测试构建不触 Win32。
+        let _ = message;
     }
     #[cfg(not(test))]
     {

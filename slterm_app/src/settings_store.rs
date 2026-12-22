@@ -68,11 +68,6 @@ pub(crate) fn load_runtime_settings() -> RuntimeSettings {
     load_runtime_settings_at(&settings_path())
 }
 
-/// 设置运行值初始化：宽容读取原始值树（含未知段），供全局写队列持有。
-pub(crate) fn load_raw_settings_lenient() -> RawSettings {
-    load_raw_settings_lenient_at(&settings_path())
-}
-
 /// 宽容读取：文件缺失、IO 失败、损坏或更高版本都回退空树；解析只经值层。
 fn load_raw_settings_lenient_at(path: &Path) -> RawSettings {
     let Ok(bytes) = std::fs::read(path) else {

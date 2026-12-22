@@ -962,39 +962,6 @@ impl AppRoot {
         self.agent_hooks_inspect_for_test = Some(inspect);
         self.agent_hook_apply_for_test = Some(apply);
     }
-
-    #[cfg(test)]
-    #[allow(dead_code)] // 消费点 = gpui 功能测试；非 UI 测试构建不引用注入端口。
-    pub(crate) fn set_agent_hook_usage_for_test(
-        &mut self,
-        usage: Option<crate::ai_hook::ContextUsage>,
-    ) {
-        self.agent_hook_usage = usage;
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)] // 消费点 = gpui 功能测试；非 UI 测试构建不引用注入端口。
-    pub(crate) fn replace_agent_hook_confirmation_for_test(
-        &mut self,
-        outcome: fn(
-            AgentHook,
-            bool,
-        )
-            -> Result<ApplyOutcome, crate::ai_hook::integrations::HookApplyFailure>,
-        confirm: fn(
-            AgentHook,
-        )
-            -> Result<HookCommitState, crate::ai_hook::integrations::HookApplyFailure>,
-    ) {
-        self.agent_hook_outcome_for_test = Some(outcome);
-        self.agent_hook_confirm_for_test = Some(confirm);
-    }
-
-    #[cfg(test)]
-    #[allow(dead_code)] // 消费点 = gpui 功能测试；非 UI 测试构建不引用注入端口。
-    pub(crate) fn set_agent_hook_cleanup_for_test(&mut self, cleanup: fn(AgentHook) -> bool) {
-        self.agent_hook_cleanup_for_test = Some(cleanup);
-    }
 }
 
 /// Agent 基础配置提交失败分类；前台只经封闭文案展示。
