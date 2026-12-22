@@ -129,12 +129,12 @@ impl AppRoot {
             }
             None => {}
         }
-        if let Some(close) = &self.application_close {
-            if close.outcome_unknown {
-                degradations.push(DiagnosticDegradation::ApplicationCloseOutcomeUnknown);
-            } else if let slterm_workspace::ClosePhase::Failed(stage) = close.coordinator.phase() {
-                degradations.push(DiagnosticDegradation::ApplicationClose(stage));
-            }
+        if let Some(stage) = self
+            .application_close
+            .as_ref()
+            .and_then(|close| close.stage.failure_stage())
+        {
+            degradations.push(DiagnosticDegradation::ApplicationClose(stage));
         }
         crate::diagnostics::DiagnosticFacts { degradations }
     }

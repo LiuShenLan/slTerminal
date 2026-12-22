@@ -256,15 +256,12 @@ pub(crate) enum AppRootError {
     ProjectSnapshotRecoveryFailed,
     TerminalCloseRunning,
     TerminalCloseState,
-    TerminalCloseOutcomeUnknown,
     ProjectCloseRunning,
     ProjectClosePending,
     ProjectCloseState,
-    ProjectCloseOutcomeUnknown,
     WorkspaceEpochUnavailable,
     HooksDraftPending,
     TerminalCloseWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
-    ProjectCloseWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
     ProjectRelocationWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
     SideViewStateReset(crate::persistence::workspace_writer::WorkspaceWriterError),
     Sidebar(SidebarError),
@@ -303,17 +300,11 @@ impl fmt::Display for AppRootError {
             }
             Self::TerminalCloseRunning => formatter.write_str("终端正在关闭，拒绝重复请求"),
             Self::TerminalCloseState => formatter.write_str("终端关闭状态转换无效"),
-            Self::TerminalCloseOutcomeUnknown => {
-                formatter.write_str("终端关闭结果未知，已停止自动重试")
-            }
             Self::ProjectCloseRunning => formatter.write_str("项目正在关闭，拒绝重复或并发请求"),
             Self::ProjectClosePending => {
                 formatter.write_str("同根项目仍有未完成关闭，请先重试关闭")
             }
             Self::ProjectCloseState => formatter.write_str("项目关闭状态转换无效"),
-            Self::ProjectCloseOutcomeUnknown => {
-                formatter.write_str("项目关闭结果未知，已停止自动重试")
-            }
             Self::WorkspaceEpochUnavailable => {
                 formatter.write_str("工作区当前世代不可用，拒绝关闭")
             }
@@ -321,7 +312,6 @@ impl fmt::Display for AppRootError {
                 formatter.write_str("项目仍有未提交的 Hooks 草稿，请先保存或丢弃")
             }
             Self::TerminalCloseWriter(error) => write!(formatter, "终端关闭写请求失败: {error}"),
-            Self::ProjectCloseWriter(error) => write!(formatter, "项目关闭写请求失败: {error}"),
             Self::ProjectRelocationWriter(error) => {
                 write!(formatter, "项目根重定位写请求失败: {error}")
             }
@@ -343,7 +333,6 @@ impl std::error::Error for AppRootError {
             Self::TerminalReconnect(error) => Some(error),
             Self::DocumentOpen(error) => Some(error),
             Self::TerminalCloseWriter(error)
-            | Self::ProjectCloseWriter(error)
             | Self::ProjectRelocationWriter(error)
             | Self::SideViewStateReset(error) => Some(error),
             Self::Sidebar(error) => Some(error),
@@ -364,11 +353,9 @@ impl std::error::Error for AppRootError {
             | Self::DocumentClose(_)
             | Self::TerminalCloseRunning
             | Self::TerminalCloseState
-            | Self::TerminalCloseOutcomeUnknown
             | Self::ProjectCloseRunning
             | Self::ProjectClosePending
             | Self::ProjectCloseState
-            | Self::ProjectCloseOutcomeUnknown
             | Self::WorkspaceEpochUnavailable
             | Self::HooksDraftPending
             | Self::UpdateInstall => None,
@@ -1156,17 +1143,6 @@ impl AppRoot {
         }
     }
 
-    pub(super) fn terminal_close_store_epoch(&self) -> Result<Option<String>, AppRootError> {
-        if self.project_writer.is_none() {
-            return Ok(None);
-        }
-        self.store_epoch
-            .clone()
-            .filter(|epoch| !epoch.is_empty())
-            .map(Some)
-            .ok_or(AppRootError::WorkspaceEpochUnavailable)
-    }
-
     pub(super) fn ensure_project_snapshot_command_allowed(&self) -> Result<(), AppRootError> {
         if self.project_relocation_in_flight.is_some() {
             return Err(AppRootError::ProjectRelocationInFlight);
@@ -1178,32 +1154,19 @@ impl AppRoot {
         }
     }
 
-    /// 只有仍在提交前序或结果未知的关闭事实阻塞项目快照命令；
-    /// 清理阶段失败只限制自身重试与同根冲突。
+    /// 只有仍在途的关闭提交阻塞项目快照命令；失败后恢复普通写并使能重试。
     pub(super) fn close_facts_block_snapshot_commands(&self) -> bool {
-        self.project_closes.values().any(|close| {
-            matches!(
-                close.coordinator.phase(),
-                slterm_workspace::ClosePhase::Running(_)
-                    | slterm_workspace::ClosePhase::Failed(
-                        slterm_workspace::CloseStage::CommitState
-                    )
-            )
-        }) || self.terminal_closes.values().any(|close| {
-            matches!(
-                close.coordinator.phase(),
-                slterm_workspace::ClosePhase::Running(
-                    slterm_workspace::CloseStage::Save | slterm_workspace::CloseStage::CommitState
-                ) | slterm_workspace::ClosePhase::Failed(slterm_workspace::CloseStage::CommitState)
-            )
-        }) || self.terminal_close_batches.values().any(|close| {
-            matches!(
-                close.coordinator.phase(),
-                slterm_workspace::ClosePhase::Running(
-                    slterm_workspace::CloseStage::Save | slterm_workspace::CloseStage::CommitState
-                ) | slterm_workspace::ClosePhase::Failed(slterm_workspace::CloseStage::CommitState)
-            )
-        })
+        self.project_closes
+            .values()
+            .any(|close| close.phase.is_in_flight())
+            || self
+                .terminal_closes
+                .values()
+                .any(|close| close.phase.is_in_flight())
+            || self
+                .terminal_close_batches
+                .values()
+                .any(|close| close.phase.is_in_flight())
     }
 
     /// 项目快照命令与局部关闭共享启动恢复屏障，但显式目录打开不受此限制。
@@ -1423,7 +1386,7 @@ impl AppRoot {
         let single = self
             .terminal_closes
             .iter()
-            .filter(|(_, close)| close.unresolved_failure)
+            .filter(|(_, close)| close.phase.failure_stage().is_some())
             .map(|(id, close)| (close.initiation_sequence, *id));
         single
             .chain(self.oldest_unresolved_batch_failure())

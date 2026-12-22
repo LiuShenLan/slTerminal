@@ -240,3 +240,200 @@ fn stale_decision_for_clean_document_is_filtered(cx: &mut TestAppContext) {
         assert_eq!(objects[0].decision, CloseDecision::NotRequired);
     });
 }
+
+fn wait_for(
+    window: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+    mut done: impl FnMut(&mut VisualTestContext, &mut TestAppContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        park_both(window, cx);
+        if done(window, cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "等待条件超时");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn flush_snapshot_client(
+    client: &crate::persistence::document_snapshot::writer::DocumentSnapshotClient,
+) {
+    let report = client
+        .flush()
+        .unwrap()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap();
+    assert!(report.failures().is_empty(), "{report:?}");
+}
+
+/// 关闭 Save 决定真实写盘，提交成功后才删除已无引用的快照文件。
+#[gpui::test]
+fn dirty_document_save_close_writes_disk_and_deletes_snapshot_after_commit(
+    cx: &mut TestAppContext,
+) {
+    let mut fixture = editor_fixture(cx, true);
+    let paths = AppPaths::new(
+        fixture._temp.path().join("config"),
+        fixture._temp.path().join("local"),
+    )
+    .unwrap();
+    let mut snapshot_writer = DocumentSnapshotWriter::start(&paths).unwrap();
+    let snapshot_client = snapshot_writer.client();
+    fixture.root.update(cx, |root, _| {
+        root.install_snapshot_client(Some(snapshot_client.clone()), "run-save-close".to_owned());
+    });
+    fixture.edit("saved ");
+    fixture.window.run_until_parked();
+    flush_snapshot_client(&snapshot_client);
+    let snapshot = snapshot_path(&paths, fixture.document);
+    assert!(snapshot.exists(), "脏正文必须先写出快照");
+
+    let view = fixture.view();
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.close_view_from_request(
+            view,
+            BTreeMap::from([(fixture.document, CloseDecision::Save)]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
+    });
+    let root = fixture.root.clone();
+    wait_for(&mut fixture.window, cx, |window, cx| {
+        window.run_until_parked();
+        root.read_with(cx, |root, cx| {
+            root.terminal_close_batches.is_empty()
+                && root.projects[&project_id(PROJECT_A)]
+                    .read(cx)
+                    .panels
+                    .is_empty()
+        })
+    });
+    assert_eq!(
+        std::fs::read_to_string(fixture.file.as_path()).unwrap(),
+        "saved old\n"
+    );
+    fixture.root.read_with(cx, |root, _| {
+        assert!(
+            root.snapshot
+                .documents()
+                .all(|(id, _)| id != fixture.document)
+        );
+    });
+    super::close::flush_when_ready(&fixture._runtime.as_ref().unwrap().client());
+    flush_snapshot_client(&snapshot_client);
+    assert!(!snapshot.exists(), "快照只能在原子提交成功后删除");
+    drop(fixture.window);
+    drop(fixture.root);
+    cx.run_until_parked();
+    snapshot_writer.shutdown().unwrap();
+}
+
+/// Discard 提交失败保留面板与快照；显式重试提交成功后才删除快照。
+#[gpui::test]
+fn dirty_document_discard_retains_snapshot_until_retry_commits(cx: &mut TestAppContext) {
+    let mut fixture = editor_fixture(cx, true);
+    let paths = AppPaths::new(
+        fixture._temp.path().join("config"),
+        fixture._temp.path().join("local"),
+    )
+    .unwrap();
+    let mut snapshot_writer = DocumentSnapshotWriter::start(&paths).unwrap();
+    let snapshot_client = snapshot_writer.client();
+    fixture.root.update(cx, |root, _| {
+        root.install_snapshot_client(
+            Some(snapshot_client.clone()),
+            "run-discard-close".to_owned(),
+        );
+    });
+    fixture.edit("draft ");
+    fixture.window.run_until_parked();
+    flush_snapshot_client(&snapshot_client);
+    let snapshot = snapshot_path(&paths, fixture.document);
+    assert!(snapshot.exists());
+    crate::persistence::workspace::test_faults::fail_next_close_commit();
+
+    let view = fixture.view();
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.close_view_from_request(
+            view,
+            BTreeMap::from([(fixture.document, CloseDecision::Discard)]),
+            false,
+            window,
+            cx,
+        )
+        .unwrap();
+    });
+    let root = fixture.root.clone();
+    wait_for(&mut fixture.window, cx, |window, cx| {
+        window.run_until_parked();
+        root.read_with(cx, |root, _| {
+            root.terminal_close_batches
+                .values()
+                .any(|close| close.phase.failure_stage().is_some())
+        })
+    });
+    fixture.root.read_with(cx, |root, cx| {
+        assert!(
+            !root.projects[&project_id(PROJECT_A)]
+                .read(cx)
+                .panels
+                .is_empty()
+        );
+        assert!(
+            root.snapshot
+                .documents()
+                .any(|(id, _)| id == fixture.document)
+        );
+        assert!(
+            root.documents
+                .session(fixture.document)
+                .is_some_and(|session| session.is_dirty())
+        );
+    });
+    flus_snapshot_assert(&snapshot_client, &snapshot, true);
+    assert_eq!(
+        std::fs::read_to_string(fixture.file.as_path()).unwrap(),
+        "old\n"
+    );
+
+    let batch_id = fixture.root.read_with(cx, |root, _| {
+        *root.terminal_close_batches.keys().next().unwrap()
+    });
+    entity_update(&mut fixture.window, &fixture.root, |root, window, cx| {
+        root.retry_close_failure_target(
+            super::super::close_failure::CloseFailureTarget::Batch(batch_id),
+            window,
+            cx,
+        );
+    });
+    wait_for(&mut fixture.window, cx, |window, cx| {
+        window.run_until_parked();
+        root.read_with(cx, |root, _| root.terminal_close_batches.is_empty())
+    });
+    fixture.root.read_with(cx, |root, _| {
+        assert!(
+            root.snapshot
+                .documents()
+                .all(|(id, _)| id != fixture.document)
+        );
+    });
+    flush_snapshot_client(&snapshot_client);
+    assert!(!snapshot.exists());
+    drop(fixture.window);
+    drop(fixture.root);
+    cx.run_until_parked();
+    snapshot_writer.shutdown().unwrap();
+}
+
+fn flus_snapshot_assert(
+    client: &crate::persistence::document_snapshot::writer::DocumentSnapshotClient,
+    snapshot: &std::path::Path,
+    exists: bool,
+) {
+    flush_snapshot_client(client);
+    assert_eq!(snapshot.exists(), exists);
+}

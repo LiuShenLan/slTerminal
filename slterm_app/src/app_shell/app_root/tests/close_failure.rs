@@ -7,7 +7,7 @@ use crate::app_shell::app_root::close_failure::CloseFailureMode;
 use std::time::Instant;
 
 #[gpui::test]
-fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
+fn failed_project_removal_opens_close_failure_modal_and_postpone_suppresses_it(
     cx: &mut TestAppContext,
 ) {
     let (_temp, paths) = temp_paths();
@@ -16,7 +16,7 @@ fn failed_project_cleanup_opens_close_failure_modal_and_postpone_suppresses_it(
     add_project(&root, &mut window, PROJECT_B, "D:/work/b");
     new_terminal(&root, &mut window, PROJECT_B, GROUP_B, TERMINAL_B);
     flush_when_ready(&runtime.client());
-    crate::persistence::workspace::test_faults::fail_next_project_cleanup();
+    crate::persistence::workspace::test_faults::fail_next_close_commit();
 
     assert!(remove_project(&root, &mut window, PROJECT_B).is_ok());
     window.run_until_parked();
@@ -144,4 +144,87 @@ fn application_close_commit_failure_stays_in_failure_surface_and_retries(cx: &mu
         root.read_with(cx, |root, _| root.close_failure_rows())
     );
     let _ = runtime.shutdown(SingleInstanceCleanup::Succeeded);
+}
+
+/// 单终端关闭提交失败保留 Panel、PTY 与失败项；显式重试才提交并回收 worker。
+#[gpui::test]
+fn terminal_close_commit_failure_keeps_panel_and_pty_and_retries(cx: &mut TestAppContext) {
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime) = load_persistent_root(cx, &paths);
+    add_project(&root, &mut window, PROJECT_A, "D:/work/a");
+    let panel = new_terminal(&root, &mut window, PROJECT_A, GROUP_A, TERMINAL_A);
+    flush_when_ready(&runtime.client());
+    let id = terminal_id(TERMINAL_A);
+    crate::persistence::workspace::test_faults::fail_next_close_commit();
+    root_update(&mut window, &root, |root, window, cx| {
+        let _ = root.close_terminal(id, window, cx);
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, _| {
+            root.terminal_closes
+                .get(&id)
+                .is_some_and(|close| close.phase.failure_stage().is_some())
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待单终端关闭失败项超时");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    root.read_with(cx, |root, cx| {
+        assert!(
+            root.snapshot().terminal(id).is_some(),
+            "失败不得发布候选快照"
+        );
+        assert!(
+            root.projects[&project_id(PROJECT_A)]
+                .read(cx)
+                .panels
+                .contains_key(&panel),
+            "失败必须保留面板"
+        );
+    });
+    assert_session_empty(&state, panel);
+    assert!(state.borrow().sessions.contains_key(&panel.sequence()));
+
+    root_update(&mut window, &root, |root, window, cx| {
+        root.retry_close_failure_target(
+            super::super::close_failure::CloseFailureTarget::Terminal(id),
+            window,
+            cx,
+        );
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if root.read_with(cx, |root, cx| {
+            !root.terminal_closes.contains_key(&id)
+                && !root.projects[&project_id(PROJECT_A)]
+                    .read(cx)
+                    .panels
+                    .contains_key(&panel)
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "等待单终端关闭重试收敛超时");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    root.read_with(cx, |root, _| {
+        assert!(root.snapshot().terminal(id).is_none())
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(8);
+    loop {
+        window.run_until_parked();
+        if matches!(
+            state.borrow().sessions[&panel.sequence()].try_recv(),
+            Ok(Msg::Shutdown)
+        ) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "提交成功后必须回收 PTY worker");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    flush_when_ready(&runtime.client());
+    runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

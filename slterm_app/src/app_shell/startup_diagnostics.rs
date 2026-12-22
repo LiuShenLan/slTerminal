@@ -116,15 +116,12 @@ fn abandon_target_for(failure: &StartupFailure) -> Option<AbandonTarget> {
                 crate::persistence::startup::MaintenanceError::Journal(_) => {
                     MaintenanceStage::Journal
                 }
-                crate::persistence::startup::MaintenanceError::Close(_) => {
-                    MaintenanceStage::CloseIntents
-                }
                 _ => MaintenanceStage::Journal,
             };
             Some(AbandonTarget::Maintenance(stage))
         }
         StartupFailure::Writer(WorkspaceWriterError::DisasterCopy(_)) => {
-            Some(AbandonTarget::Maintenance(MaintenanceStage::CloseIntents))
+            Some(AbandonTarget::Maintenance(MaintenanceStage::Journal))
         }
         StartupFailure::Domain(DomainRecoveryFailure::Project) => {
             Some(AbandonTarget::ProjectRecovery)
@@ -545,7 +542,6 @@ fn diagnostic_message(failure: &StartupFailure, language: UiLanguage) -> String 
     if let WorkspaceWriterError::MaintenanceNeedsAttention(stage) = error {
         let stage = match stage {
             MaintenanceStage::Journal => Message::StartupDiagnosticsStageJournal,
-            MaintenanceStage::CloseIntents => Message::StartupDiagnosticsStageCloseIntents,
         };
         language.format(
             Message::StartupDiagnosticsAttention,
@@ -888,9 +884,7 @@ mod tests {
             super::StartupFailure::Writer(E::Spawn(std::io::Error::other("injected"))),
             super::StartupFailure::Writer(E::Metadata(MetadataError::InvalidMetadata)),
             super::StartupFailure::Writer(E::ProcessCreated(std::io::Error::other("injected"))),
-            super::StartupFailure::Writer(E::MaintenanceNeedsAttention(
-                MaintenanceStage::CloseIntents,
-            )),
+            super::StartupFailure::Writer(E::MaintenanceNeedsAttention(MaintenanceStage::Journal)),
             super::StartupFailure::Writer(E::Maintenance(MaintenanceError::Database(
                 DatabaseError::Corrupt,
             ))),

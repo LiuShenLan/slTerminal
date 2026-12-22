@@ -1,12 +1,13 @@
 use std::str::FromStr;
 
+use serde_json::json;
 use slterm_agents::AgentSession;
 use slterm_document::DocumentId;
 use slterm_path::{CanonicalPath, FileIdentity, ResolvedPath};
 use slterm_workspace::{
     PanelGroup, PanelGroupId, Project, ProjectId, ProjectLayout, ProjectRegistry,
-    ProjectRootStatus, ProjectSnapshot, RunIntent, TerminalId, TerminalMetadata, TerminalRecord,
-    ViewKey,
+    ProjectRootStatus, ProjectSnapshot, RunIntent, SideViewId, TerminalId, TerminalMetadata,
+    TerminalRecord, ViewKey, ViewState,
 };
 use tempfile::TempDir;
 
@@ -269,4 +270,179 @@ fn recover_project_snapshot_normalizes_missing_terminal_view() {
     );
     assert!(store.load_project_snapshot().is_err());
     assert!(!GROUP_B.is_empty());
+}
+
+fn removal_snapshots() -> (
+    ProjectSnapshot,
+    ProjectSnapshot,
+    ProjectId,
+    DocumentId,
+    DocumentId,
+) {
+    let shared = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a").unwrap();
+    let exclusive = DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2b").unwrap();
+    let shared_location = ResolvedPath::new(root("D:/work/shared.txt"), None);
+    let exclusive_location = ResolvedPath::new(root("D:/work/exclusive.txt"), None);
+    let view_a = ViewKey::Editor {
+        project_id: project_id(PROJECT_A),
+        document_id: shared,
+    };
+    let layout_a = ProjectLayout::new(
+        project_id(PROJECT_A),
+        PanelGroupId::from_str(GROUP_A).unwrap(),
+        PanelGroup::new(vec![view_a.clone()], view_a).unwrap(),
+    )
+    .unwrap();
+    let view_b_shared = ViewKey::Editor {
+        project_id: project_id(PROJECT_B),
+        document_id: shared,
+    };
+    let view_b_exclusive = ViewKey::Editor {
+        project_id: project_id(PROJECT_B),
+        document_id: exclusive,
+    };
+    let layout_b = ProjectLayout::new(
+        project_id(PROJECT_B),
+        PanelGroupId::from_str(GROUP_B).unwrap(),
+        PanelGroup::new(vec![view_b_shared.clone(), view_b_exclusive], view_b_shared).unwrap(),
+    )
+    .unwrap();
+    let project_a = Project::restore(
+        project_id(PROJECT_A),
+        root("D:/work/a"),
+        "alpha".to_owned(),
+        layout_a,
+        ProjectRootStatus::Ready,
+    )
+    .unwrap();
+    let project_b = Project::restore(
+        project_id(PROJECT_B),
+        root("D:/work/b"),
+        "beta".to_owned(),
+        layout_b,
+        ProjectRootStatus::Ready,
+    )
+    .unwrap();
+    let registry =
+        ProjectRegistry::restore(vec![project_a, project_b], Some(project_id(PROJECT_B))).unwrap();
+    let snapshot = ProjectSnapshot::restore_with_documents(
+        registry,
+        Vec::new(),
+        vec![
+            (shared, shared_location.clone()),
+            (exclusive, exclusive_location.clone()),
+        ],
+    )
+    .unwrap();
+    let (candidate, _) = snapshot.without_project(project_id(PROJECT_B)).unwrap();
+    (
+        candidate,
+        snapshot,
+        project_id(PROJECT_B),
+        shared,
+        exclusive,
+    )
+}
+
+/// 项目移除在同一事务保存候选快照并清理项目视图与侧栏分区；失败整体回滚。
+#[test]
+fn project_removal_commit_is_atomic_and_cleans_project_view_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = open_store(&temp);
+    let (candidate, snapshot, project_b, shared, exclusive) = removal_snapshots();
+    let project_a = project_id(PROJECT_A);
+    store.save_project_snapshot(&snapshot).unwrap();
+    let registry = crate::app_shell::app_root::workspace_view_state_registry();
+    let settings_key = |id: ProjectId| ViewKey::Settings { project_id: id };
+    for id in [project_a, project_b] {
+        let key = settings_key(id);
+        let state =
+            ViewState::new(&key, json!({"selected_page": "application"}), &registry).unwrap();
+        store.save_view_state(&key, &state).unwrap();
+    }
+    let nav_key = ViewKey::SideView {
+        side_view_id: SideViewId::Nav,
+    };
+    let nav_state = ViewState::new(
+        &nav_key,
+        json!({
+            "projects": [
+                {"project_id": PROJECT_A, "expanded": true},
+                {"project_id": PROJECT_B, "expanded": true}
+            ],
+            "scroll": 12.0
+        }),
+        &registry,
+    )
+    .unwrap();
+    store.save_view_state(&nav_key, &nav_state).unwrap();
+    for id in [SideViewId::Explorer, SideViewId::AgentHistory] {
+        let mut state = slterm_sidebar::SideViewState::new(id);
+        match &mut state {
+            slterm_sidebar::SideViewState::Explorer(explorer) => {
+                explorer.project_mut(project_a);
+                explorer.project_mut(project_b);
+            }
+            slterm_sidebar::SideViewState::AgentHistory(history) => {
+                history.project_mut(project_a);
+                history.project_mut(project_b);
+            }
+            _ => unreachable!(),
+        }
+        let view_state = state.to_view_state(&registry).unwrap();
+        store
+            .save_view_state(&ViewKey::SideView { side_view_id: id }, &view_state)
+            .unwrap();
+    }
+
+    crate::persistence::workspace::test_faults::fail_next_close_commit();
+    assert!(
+        store
+            .commit_project_removal(&candidate, project_b, &registry, None)
+            .is_err()
+    );
+    assert_eq!(store.load_project_snapshot().unwrap(), snapshot);
+    assert!(
+        store
+            .view_state(&settings_key(project_b), &registry)
+            .unwrap()
+            .is_some()
+    );
+
+    store
+        .commit_project_removal(&candidate, project_b, &registry, None)
+        .unwrap();
+    let stored = store.load_project_snapshot().unwrap();
+    assert_eq!(stored, candidate);
+    assert!(stored.documents().any(|(id, _)| id == shared));
+    assert!(stored.documents().all(|(id, _)| id != exclusive));
+    assert!(
+        store
+            .view_state(&settings_key(project_b), &registry)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .view_state(&settings_key(project_a), &registry)
+            .unwrap()
+            .is_some()
+    );
+    for id in [
+        SideViewId::Nav,
+        SideViewId::Explorer,
+        SideViewId::AgentHistory,
+    ] {
+        let key = ViewKey::SideView { side_view_id: id };
+        let stored = store.view_state(&key, &registry).unwrap().unwrap();
+        let text = stored.state.state().to_string();
+        assert!(
+            !text.contains(PROJECT_B),
+            "{id:?} project partition survived removal: {text}"
+        );
+        assert!(
+            text.contains(PROJECT_A),
+            "{id:?} unrelated project partition was removed: {text}"
+        );
+    }
 }

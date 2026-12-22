@@ -23,7 +23,6 @@ impl WorkspaceWriterRuntime {
             paths: _,
             metadata: _,
             previous_run: _,
-            startup_close_report: _,
         } = self;
         let writer_result = writer.shutdown_discard();
         // 写线程失败也必须先确认转发器终止，不能因 `?` 提前返回而 detach。
@@ -75,7 +74,6 @@ impl WorkspaceWriterRuntime {
             paths,
             metadata,
             previous_run: _,
-            startup_close_report: _,
         } = self;
         // 第一段是非消费式最终冲刷：失败时 writer 仍由本线程持有，可经同一
         // 显式重试／知情放弃决定重试；不得在此消费最后的重试入口。

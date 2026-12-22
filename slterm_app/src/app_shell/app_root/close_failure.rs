@@ -9,13 +9,42 @@ use gpui::{
     ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
-use slterm_workspace::ClosePhase;
 
 use super::AppRoot;
 use super::close_decision::decision_button;
 use super::commands::AppRootError;
 use super::focus_manager::FocusRegistration;
 use crate::i18n::{Message, UiLanguage};
+
+/// 失败阶段只描述当前进程内可重试的关闭步骤；不再持久化跨重启阶段。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum CloseFailureStage {
+    Save,
+    CommitState,
+    StopServices,
+    CommitCleanShutdown,
+}
+
+/// 进程内关闭操作的阶段：保存、提交或已失败等待重试。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CloseOperationPhase {
+    Saving,
+    Committing,
+    Failed(CloseFailureStage),
+}
+
+impl CloseOperationPhase {
+    pub(super) const fn is_in_flight(self) -> bool {
+        matches!(self, Self::Saving | Self::Committing)
+    }
+
+    pub(super) const fn failure_stage(self) -> Option<CloseFailureStage> {
+        match self {
+            Self::Failed(stage) => Some(stage),
+            Self::Saving | Self::Committing => None,
+        }
+    }
+}
 
 /// 决定面模式：应用关闭提供强制退出，作用域关闭只允许重试或稍后。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,7 +94,7 @@ pub(super) struct CloseFailureRow {
     pub(super) target: CloseFailureTarget,
     pub(super) label: CloseFailureLabel,
     pub(super) members: Vec<Option<String>>,
-    pub(super) stage: slterm_workspace::CloseStage,
+    pub(super) stage: CloseFailureStage,
     pub(super) running: bool,
 }
 
@@ -153,27 +182,27 @@ impl AppRoot {
         let mut terminals = self
             .terminal_closes
             .iter()
-            .filter(|(_, close)| matches!(close.coordinator.phase(), ClosePhase::Failed(_)))
+            .filter(|(_, close)| close.phase.failure_stage().is_some())
             .map(|(id, close)| (*id, close.initiation_sequence))
             .collect::<Vec<_>>();
         terminals.sort_by_key(|(_, sequence)| *sequence);
         let mut batches = self
             .terminal_close_batches
             .iter()
-            .filter(|(_, close)| matches!(close.coordinator.phase(), ClosePhase::Failed(_)))
+            .filter(|(_, close)| close.phase.failure_stage().is_some())
             .map(|(id, close)| (*id, close.initiation_sequence))
             .collect::<Vec<_>>();
         batches.sort_by_key(|(_, sequence)| *sequence);
         let projects = self
             .project_closes
             .iter()
-            .filter(|(_, close)| matches!(close.coordinator.phase(), ClosePhase::Failed(_)))
+            .filter(|(_, close)| close.phase.failure_stage().is_some())
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         let application_failed = self
             .application_close
             .as_ref()
-            .is_some_and(|close| matches!(close.coordinator.phase(), ClosePhase::Failed(_)));
+            .is_some_and(|close| close.stage.failure_stage().is_some());
         let _ = self.close_close_failure(window, cx);
         // 重试后允许同阶段再次失败时重新打开决定面。
         self.close_failure_dismissed = None;
@@ -385,7 +414,7 @@ impl AppRoot {
     fn finish_force_exit_archive(
         &mut self,
         generation: u64,
-        result: Option<Result<crate::persistence::startup::ForceExitOutcome, String>>,
+        result: Option<Result<(), String>>,
         cx: &mut Context<'_, Self>,
     ) {
         if generation != self.force_exit_generation
@@ -395,10 +424,7 @@ impl AppRoot {
         }
         self.tasks.complete(super::task_service::TaskId::ForceExit);
         match result {
-            Some(Ok(outcome)) => {
-                if !outcome.cleared {
-                    log::warn!("强制退出未完成关闭事实清理，保留给下次启动");
-                }
+            Some(Ok(())) => {
                 // 归档成功后才清 Hooks 草稿并执行退出卸载；失败转紧急退出时保留。
                 if self.force_exit_hooks_discard {
                     self.force_exit_hooks_discard = false;
@@ -647,22 +673,24 @@ impl AppRoot {
     pub(super) fn close_failure_key(&self) -> Option<String> {
         let mut parts = Vec::new();
         for (id, close) in &self.terminal_closes {
-            if let ClosePhase::Failed(stage) = close.coordinator.phase() {
+            if let Some(stage) = close.phase.failure_stage() {
                 parts.push(format!("t:{id}:{stage:?}"));
             }
         }
         for (id, close) in &self.terminal_close_batches {
-            if let ClosePhase::Failed(stage) = close.coordinator.phase() {
+            if let Some(stage) = close.phase.failure_stage() {
                 parts.push(format!("b:{id}:{stage:?}"));
             }
         }
         for (id, close) in &self.project_closes {
-            if let ClosePhase::Failed(stage) = close.coordinator.phase() {
+            if let Some(stage) = close.phase.failure_stage() {
                 parts.push(format!("p:{id}:{stage:?}"));
             }
         }
-        if let Some(close) = &self.application_close
-            && let ClosePhase::Failed(stage) = close.coordinator.phase()
+        if let Some(stage) = self
+            .application_close
+            .as_ref()
+            .and_then(|close| close.stage.failure_stage())
         {
             parts.push(format!("a:{stage:?}"));
         }
@@ -673,28 +701,27 @@ impl AppRoot {
         }
     }
 
-    /// 未完成事实按终端／批次／项目顺序展示；运行中事实保留禁用行。
+    /// 未完成事实按终端／批次／项目顺序展示；运行中事实由进度遮罩承担。
     pub(super) fn close_failure_rows(&self) -> Vec<CloseFailureRow> {
-        let mut application = self
+        let mut rows = Vec::new();
+        if let Some(stage) = self
             .application_close
             .as_ref()
-            .and_then(|close| {
-                let (stage, running) = close_row_phase(close.coordinator.phase())?;
-                Some(CloseFailureRow {
-                    target: CloseFailureTarget::Application,
-                    label: CloseFailureLabel::Application,
-                    members: Vec::new(),
-                    stage,
-                    running,
-                })
-            })
-            .into_iter()
-            .collect::<Vec<_>>();
+            .and_then(|close| close.stage.failure_stage())
+        {
+            rows.push(CloseFailureRow {
+                target: CloseFailureTarget::Application,
+                label: CloseFailureLabel::Application,
+                members: Vec::new(),
+                stage,
+                running: false,
+            });
+        }
         let mut terminals = self
             .terminal_closes
             .iter()
             .filter_map(|(id, close)| {
-                let (stage, running) = close_row_phase(close.coordinator.phase())?;
+                let stage = close.phase.failure_stage()?;
                 Some((
                     close.initiation_sequence,
                     CloseFailureRow {
@@ -707,21 +734,18 @@ impl AppRoot {
                             }),
                         members: Vec::new(),
                         stage,
-                        running,
+                        running: false,
                     },
                 ))
             })
             .collect::<Vec<_>>();
         terminals.sort_by_key(|(sequence, _)| *sequence);
-        let mut rows = terminals
-            .into_iter()
-            .map(|(_, row)| row)
-            .collect::<Vec<_>>();
+        rows.extend(terminals.into_iter().map(|(_, row)| row));
         let mut batches = self
             .terminal_close_batches
             .iter()
             .filter_map(|(id, close)| {
-                let (stage, running) = close_row_phase(close.coordinator.phase())?;
+                let stage = close.phase.failure_stage()?;
                 let members = close
                     .members
                     .values()
@@ -734,7 +758,7 @@ impl AppRoot {
                         label: CloseFailureLabel::Batch(members.len()),
                         members,
                         stage,
-                        running,
+                        running: false,
                     },
                 ))
             })
@@ -742,17 +766,16 @@ impl AppRoot {
         batches.sort_by_key(|(sequence, _)| *sequence);
         rows.extend(batches.into_iter().map(|(_, row)| row));
         rows.extend(self.project_closes.iter().filter_map(|(id, close)| {
-            let (stage, running) = close_row_phase(close.coordinator.phase())?;
+            let stage = close.phase.failure_stage()?;
             Some(CloseFailureRow {
                 target: CloseFailureTarget::Project(*id),
                 label: CloseFailureLabel::Text(close.root.as_path().display().to_string()),
                 members: Vec::new(),
                 stage,
-                running,
+                running: false,
             })
         }));
-        application.extend(rows);
-        application
+        rows
     }
 
     /// 事件泵轮询：失败事实出现时自动打开决定面，清空后收合并恢复退出。
@@ -797,8 +820,7 @@ impl AppRoot {
     /// 轻量关闭进度：只阻止交互，不改变焦点权威；失败决定面优先显示。
     pub(super) fn render_close_progress(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let stopped_without_task = self.application_close.as_ref().is_some_and(|close| {
-            close.coordinator.phase()
-                == ClosePhase::Running(slterm_workspace::CloseStage::StopServices)
+            close.stage == super::application_close::ApplicationCloseStage::StopServices
                 && !self.close_in_progress
                 && !self
                     .tasks
@@ -806,7 +828,9 @@ impl AppRoot {
         });
         let active = !stopped_without_task
             && (self.pending_application_close.is_some()
-                || self.application_close.is_some()
+                || self.application_close.as_ref().is_some_and(|close| {
+                    close.stage != super::application_close::ApplicationCloseStage::Completed
+                })
                 || self.close_in_progress
                 || self.force_exit_prompt != ForceExitPrompt::Normal);
         if !active || self.close_failure.is_some() {
@@ -1070,24 +1094,11 @@ pub(super) fn close_failure_label_text(label: &CloseFailureLabel, language: UiLa
     }
 }
 
-fn close_row_phase(phase: ClosePhase) -> Option<(slterm_workspace::CloseStage, bool)> {
-    match phase {
-        ClosePhase::Running(stage) => Some((stage, true)),
-        ClosePhase::Failed(stage) => Some((stage, false)),
-        ClosePhase::Idle | ClosePhase::Completed => None,
-    }
-}
-
-pub(super) fn stage_message(stage: slterm_workspace::CloseStage) -> Message {
+pub(super) fn stage_message(stage: CloseFailureStage) -> Message {
     match stage {
-        slterm_workspace::CloseStage::Collect => Message::NotifyCloseFailureStageCollect,
-        slterm_workspace::CloseStage::Save => Message::NotifyCloseFailureStageSave,
-        slterm_workspace::CloseStage::CommitState => Message::NotifyCloseFailureStageCommitState,
-        slterm_workspace::CloseStage::StopPty => Message::NotifyCloseFailureStageStopPty,
-        slterm_workspace::CloseStage::Cleanup => Message::NotifyCloseFailureStageCleanup,
-        slterm_workspace::CloseStage::StopServices => Message::NotifyCloseFailureStageStopServices,
-        slterm_workspace::CloseStage::CommitCleanShutdown => {
-            Message::NotifyCloseFailureStageCleanShutdown
-        }
+        CloseFailureStage::Save => Message::NotifyCloseFailureStageSave,
+        CloseFailureStage::CommitState => Message::NotifyCloseFailureStageCommitState,
+        CloseFailureStage::StopServices => Message::NotifyCloseFailureStageStopServices,
+        CloseFailureStage::CommitCleanShutdown => Message::NotifyCloseFailureStageCleanShutdown,
     }
 }

@@ -9,7 +9,7 @@ use slterm_path::AppPaths;
 
 use super::database::{DatabaseAccess, DatabaseError};
 
-pub(super) const WORKSPACE_FORMAT_VERSION: u32 = 6;
+pub(super) const WORKSPACE_FORMAT_VERSION: u32 = 7;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct MetaRecord {
@@ -57,25 +57,6 @@ pub(super) struct JournalRow {
     pub(super) steps: BTreeMap<String, JournalStepRow>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct CloseObjectRow {
-    pub(super) key: String,
-    pub(super) generation: u64,
-    pub(super) decision: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct CloseIntentRow {
-    pub(super) close_id: String,
-    pub(super) scope: String,
-    pub(super) project_id: Option<String>,
-    pub(super) store_epoch: String,
-    pub(super) commit_fingerprint: Vec<u8>,
-    pub(super) commit_status: String,
-    #[serde(default)]
-    pub(super) objects: BTreeMap<String, CloseObjectRow>,
-}
-
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct WorkspaceState {
@@ -85,7 +66,6 @@ pub(super) struct WorkspaceState {
     pub(super) view_states: BTreeMap<String, ViewStateRow>,
     pub(super) window_geometry: BTreeMap<String, WindowGeometryRow>,
     pub(super) journals: BTreeMap<String, JournalRow>,
-    pub(super) close_intents: BTreeMap<String, CloseIntentRow>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -268,7 +248,7 @@ impl WorkspaceDatabase {
     }
 }
 
-/// 测试故障注入：阻塞写入、一次性写失败与关闭提交失败，替代旧 SQLite 锁／触发器。
+/// 测试故障注入：阻塞写入与一次性写失败。
 #[cfg(test)]
 pub(crate) mod test_faults {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -277,7 +257,6 @@ pub(crate) mod test_faults {
     static FAIL_WRITES: AtomicBool = AtomicBool::new(false);
     static FAIL_OPEN: AtomicBool = AtomicBool::new(false);
     static FAIL_CLOSE_COMMIT: AtomicBool = AtomicBool::new(false);
-    static FAIL_PROJECT_CLEANUP: AtomicBool = AtomicBool::new(false);
     static BLOCKED: Mutex<bool> = Mutex::new(false);
     static UNBLOCKED: Condvar = Condvar::new();
 
@@ -303,14 +282,6 @@ pub(crate) mod test_faults {
 
     pub(crate) fn take_close_commit_failure() -> bool {
         FAIL_CLOSE_COMMIT.swap(false, Ordering::SeqCst)
-    }
-
-    pub(crate) fn fail_next_project_cleanup() {
-        FAIL_PROJECT_CLEANUP.store(true, Ordering::SeqCst);
-    }
-
-    pub(crate) fn take_project_cleanup_failure() -> bool {
-        FAIL_PROJECT_CLEANUP.swap(false, Ordering::SeqCst)
     }
 
     /// 阻塞后续存储写入直到 guard 释放。

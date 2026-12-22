@@ -1,6 +1,7 @@
 //! 共享窗口测试脚手架：真实窗口根、历史视图入口与左键命中。
 
 use super::*;
+use crate::app_shell::app_root::application_close::ApplicationCloseStage;
 
 pub(super) fn assert_session_shutdown<P: std::borrow::Borrow<PanelId>>(
     state: &Rc<RefCell<LauncherState>>,
@@ -24,8 +25,8 @@ pub(super) fn assert_session_empty<P: std::borrow::Borrow<PanelId>>(
     ));
 }
 
-pub(super) fn application_close_phase(root: &AppRoot) -> slterm_workspace::ClosePhase {
-    root.application_close.as_ref().unwrap().coordinator.phase()
+pub(super) fn application_close_stage(root: &AppRoot) -> ApplicationCloseStage {
+    root.application_close.as_ref().unwrap().stage
 }
 
 pub(super) fn poll_close_failure(root: &Entity<AppRoot>, window: &mut VisualTestContext) {

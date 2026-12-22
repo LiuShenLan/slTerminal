@@ -18,13 +18,6 @@ pub(crate) struct AbandonOutcome {
     pub(crate) archive_path: PathBuf,
 }
 
-/// 强制退出准备结果：归档成功后才允许清理关闭事实。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ForceExitOutcome {
-    /// 关闭事实是否已按阶段删除；失败保留剩余事实供下次启动处理。
-    pub(crate) cleared: bool,
-}
-
 #[derive(Debug)]
 pub(crate) enum AbandonError {
     Database(DatabaseError),
@@ -62,7 +55,6 @@ impl From<crate::persistence::view_state::ViewStateStoreError> for AbandonError 
 fn stage_slug(stage: MaintenanceStage) -> &'static str {
     match stage {
         MaintenanceStage::Journal => "journal",
-        MaintenanceStage::CloseIntents => "close_intents",
     }
 }
 
@@ -165,11 +157,11 @@ fn record_domain_abandon(slug: &'static str, archive_path: &std::path::Path, ok:
     );
 }
 
-/// 强制退出：先整库归档，再按关闭意图阶段删除未完成事实并保持未正常退出。
+/// 强制退出：先整库归档，再显式保持未正常退出标记。
 pub(crate) fn prepare_force_exit(
     store: &mut WorkspaceDatabase,
     archive_dir: &std::path::Path,
-) -> Result<ForceExitOutcome, AbandonError> {
+) -> Result<(), AbandonError> {
     crate::atomic_file::create_dir_current_user(archive_dir)?;
     let archive_path = archive_dir.join(format!(
         "workspace-force-exit-{}.json",
@@ -183,20 +175,17 @@ pub(crate) fn prepare_force_exit(
         ));
         return Err(error.into());
     }
-    let cleared = clear_stage(store, MaintenanceStage::CloseIntents).is_ok();
-    let clean_flag = store
-        .transact::<(), AbandonError>(|state| {
-            if let Some(meta) = state.meta.as_mut() {
-                meta.clean_shutdown = false;
-            }
-            Ok(())
-        })
-        .is_ok();
+    let result = store.transact::<(), AbandonError>(|state| {
+        if let Some(meta) = state.meta.as_mut() {
+            meta.clean_shutdown = false;
+        }
+        Ok(())
+    });
     crate::audit::record(
         crate::audit::AuditEvent::new(
             "force_exit",
-            "close_intents",
-            if cleared && clean_flag {
+            "workspace_state",
+            if result.is_ok() {
                 crate::audit::AuditResult::Ok
             } else {
                 crate::audit::AuditResult::Error
@@ -204,7 +193,7 @@ pub(crate) fn prepare_force_exit(
         )
         .with_path(&archive_path),
     );
-    Ok(ForceExitOutcome { cleared })
+    result
 }
 
 fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result<(), AbandonError> {
@@ -227,21 +216,6 @@ fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result
             }
             Ok(())
         }
-        MaintenanceStage::CloseIntents => {
-            let ids = state
-                .close_intents
-                .values()
-                .filter(|row| row.commit_status != "completed")
-                .map(|row| row.close_id.clone())
-                .collect::<Vec<_>>();
-            if ids.is_empty() {
-                return Err(AbandonError::Query);
-            }
-            for id in ids {
-                state.close_intents.remove(&id);
-            }
-            Ok(())
-        }
     })
 }
 
@@ -250,13 +224,9 @@ mod tests {
     use std::str::FromStr;
 
     use slterm_path::CanonicalPath;
-    use slterm_workspace::{
-        CloseDecision, CloseIntent, CloseObject, CloseScope, CloseTarget, ProjectId,
-        ProjectRegistry, ProjectSnapshot, ViewKey, ViewState,
-    };
+    use slterm_workspace::{ProjectId, ProjectRegistry, ProjectSnapshot, ViewKey, ViewState};
 
     use super::*;
-    use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::workspace::WorkspaceDatabase;
 
@@ -281,31 +251,36 @@ mod tests {
         store
     }
 
+    fn project_snapshot(project: &str) -> ProjectSnapshot {
+        let mut projects = ProjectRegistry::new();
+        projects
+            .add_project(
+                ProjectId::from_str(project).unwrap(),
+                CanonicalPath::new("D:/work").unwrap(),
+            )
+            .unwrap();
+        ProjectSnapshot::restore(projects, Vec::new()).unwrap()
+    }
+
     #[test]
-    fn force_exit_archives_then_clears_close_intents_and_keeps_unclean_run() {
+    fn force_exit_archives_state_and_keeps_unclean_run() {
+        const PROJECT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
         let temp = tempfile::tempdir().unwrap();
         let paths = fixture(&temp);
         let mut store = store(&paths);
         store
-            .register_close_intent(&PersistedCloseIntent {
-                save_completed: false,
-                close_id: "close-unfinished".into(),
-                scope: CloseScope::ApplicationExit,
-                store_epoch: EPOCH.into(),
-                intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
-                commit_status: CloseCommitStatus::Collected,
-            })
+            .save_project_snapshot(&project_snapshot(PROJECT))
             .unwrap();
         let archive_dir = temp.path().join("recovery-abandon");
 
-        let outcome = prepare_force_exit(&mut store, &archive_dir).unwrap();
+        prepare_force_exit(&mut store, &archive_dir).unwrap();
 
-        assert!(outcome.cleared);
-        assert!(
-            std::fs::read_dir(&archive_dir).unwrap().next().is_some(),
-            "强制退出必须先留下整库归档"
-        );
-        assert!(store.unfinished_close_intents().unwrap().is_empty());
+        let archives = std::fs::read_dir(&archive_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        assert_eq!(archives.len(), 1, "强制退出必须先留下整库归档");
+        assert!(archive_contains(&archives[0], PROJECT));
         assert!(!store.metadata().unwrap().unwrap().clean_shutdown);
     }
 
@@ -317,15 +292,9 @@ mod tests {
         let paths = fixture(&temp);
         let mut store = store(&paths);
         let registry = crate::app_shell::app_root::workspace_view_state_registry();
-        let mut projects = ProjectRegistry::new();
-        projects
-            .add_project(
-                ProjectId::from_str(PROJECT).unwrap(),
-                CanonicalPath::new("D:/work").unwrap(),
-            )
+        store
+            .save_project_snapshot(&project_snapshot(PROJECT))
             .unwrap();
-        let snapshot = ProjectSnapshot::restore(projects, Vec::new()).unwrap();
-        store.save_project_snapshot(&snapshot).unwrap();
         let nav_key = ViewKey::SideView {
             side_view_id: slterm_workspace::SideViewId::Nav,
         };
@@ -358,32 +327,20 @@ mod tests {
                 .values()
                 .all(|row| row.scope == "application")
         );
+        assert!(
+            !store
+                .state
+                .view_states
+                .get(&nav_key.to_canonical_json().unwrap())
+                .is_some_and(|row| row.state_json.contains(PROJECT)),
+            "侧栏项目分区必须随项目恢复放弃一起清理"
+        );
+        assert!(!DOCUMENT.is_empty());
     }
 
     fn archive_contains(archive_path: &std::path::Path, project: &str) -> bool {
         std::fs::read_to_string(archive_path)
             .map(|text| text.contains(project))
             .unwrap_or(false)
-    }
-
-    #[test]
-    fn close_scopes_cover_all_target_kinds() {
-        let intent = CloseIntent::new(
-            vec![CloseObject {
-                id: CloseTarget::Document(
-                    slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a")
-                        .unwrap(),
-                ),
-                generation: 1,
-                decision: CloseDecision::Save,
-            }],
-            [1; 32],
-        )
-        .unwrap();
-        assert_eq!(i1(&intent), 1);
-    }
-
-    fn i1(intent: &CloseIntent<CloseTarget>) -> usize {
-        intent.objects().count()
     }
 }

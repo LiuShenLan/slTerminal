@@ -3,8 +3,6 @@
 #![forbid(unsafe_code)]
 
 mod close;
-#[cfg(test)]
-mod close_tests;
 mod diff_binding;
 mod document_close;
 mod identity;
@@ -24,17 +22,13 @@ pub mod strict_json;
 mod terminal_record;
 mod view_key;
 mod view_state;
-pub use close::{
-    CloseAbandonWarning, CloseAttempt, CloseCoordinator, CloseDecision, CloseEffect, CloseError,
-    CloseIntent, CloseObject, CloseOutcome, ClosePhase, CloseScope, CloseStage, CloseTarget,
-    validate_close_intent_scope,
-};
+pub use close::CloseDecision;
 pub use diff_binding::{
     DiffBindingError, diff_binding_from_canonical_json, diff_binding_to_canonical_json,
 };
 pub use document_close::{
-    CloseViewsError, DocumentCloseError, close_views_and_collect, collect_document_close,
-    documents_in_views, last_reference_dirty_documents,
+    DocumentCloseEntry, DocumentCloseError, collect_document_close, documents_in_views,
+    last_reference_dirty_documents,
 };
 pub use identity::{PanelGroupId, ProjectId, StableIdError, TerminalId};
 pub use panel::{PanelId, PanelIdAllocator, PanelIdExhausted};

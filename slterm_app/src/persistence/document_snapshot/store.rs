@@ -7,12 +7,10 @@ use std::time::SystemTime;
 
 use slterm_document::{DocumentId, DocumentSession};
 use slterm_path::AppPaths;
-use slterm_workspace::{CloseDecision, CloseTarget};
 
 use super::envelope::{
     DocumentSnapshot, SNAPSHOT_BODY_LIMIT_BYTES, SNAPSHOT_FILE_LIMIT_BYTES, SnapshotStoreError,
 };
-use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
 
 pub(crate) const SNAPSHOT_TOTAL_QUOTA_BYTES: u64 = 256 * 1024 * 1024;
 /// 无主快照保留期；超过且不被布局引用才进入清理候选。
@@ -168,20 +166,8 @@ impl DocumentSnapshotStore {
         self.delete_validated(session.id())
     }
 
-    /// 最后引用关闭必须携带包含该 Document 且已越过状态提交边界的真实意图。
-    pub(crate) fn delete_closed(
-        &mut self,
-        id: DocumentId,
-        close: &PersistedCloseIntent,
-    ) -> Result<(), SnapshotStoreError> {
-        if close.commit_status == CloseCommitStatus::Collected
-            || !close.intent.objects().any(|object| {
-                object.id == CloseTarget::Document(id)
-                    && object.decision != CloseDecision::NotRequired
-            })
-        {
-            return Err(SnapshotStoreError::CloseNotCommitted);
-        }
+    /// 工作区提交已不再引用该 Document 后删除其快照文件。
+    pub(crate) fn delete_document(&mut self, id: DocumentId) -> Result<(), SnapshotStoreError> {
         self.delete_validated(id)
     }
 

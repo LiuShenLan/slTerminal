@@ -1,19 +1,18 @@
-//! 启动关闭事实的报告与写线程推进测试。
+//! 启动与写线程组合的自动化证据。
 
 use super::*;
 
-/// 启动报告经过唯一写线程推进已提交项目关闭，不等待前台。
+/// 正常启动维护只对账 Journal，并保留上一运行事实供下次恢复读取。
 #[test]
-fn workspace_startup_advances_committed_project_close_through_writer() {
-    const PROJECT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
+fn workspace_startup_runs_journal_only_maintenance() {
     let temp = tempfile::tempdir().unwrap();
     let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
     let mut store = WorkspaceDatabase::open(&paths).unwrap();
     store
         .begin_run(
-            "startup-close-run",
+            "startup-clean-run",
             RunMarker {
-                run_id: "run-startup-close".into(),
+                run_id: "run-startup-clean".into(),
                 process_id: 1,
                 process_created_at_ms: 1,
             },
@@ -22,75 +21,15 @@ fn workspace_startup_advances_committed_project_close_through_writer() {
     store
         .save_project_snapshot(&project_snapshot("work"))
         .unwrap();
-    let epoch = store.metadata().unwrap().unwrap().store_epoch;
-    let project_id = slterm_workspace::ProjectId::from_str(PROJECT).unwrap();
-    let intent = crate::persistence::close::PersistedCloseIntent {
-        save_completed: false,
-        close_id: "startup-close".into(),
-        scope: slterm_workspace::CloseScope::Project { project_id },
-        store_epoch: epoch.clone(),
-        intent: slterm_workspace::CloseIntent::new(Vec::new(), [0; 32]).unwrap(),
-        commit_status: crate::persistence::close::CloseCommitStatus::Collected,
-    };
-    store.register_close_intent(&intent).unwrap();
-    let fingerprint = *intent.intent.fingerprint();
-    store
-        .advance_close_intent(
-            "startup-close",
-            crate::persistence::close::CloseCommitStatus::Collected,
-            crate::persistence::close::CloseCommitStatus::StateCommitted,
-            &fingerprint,
-            &epoch,
-        )
-        .unwrap();
-    store
-        .advance_close_intent(
-            "startup-close",
-            crate::persistence::close::CloseCommitStatus::StateCommitted,
-            crate::persistence::close::CloseCommitStatus::PtyStopped,
-            &fingerprint,
-            &epoch,
-        )
-        .unwrap();
+    store.mark_clean_shutdown("run-startup-clean").unwrap();
     drop(store);
     let (events, _event_rx) = mpsc::sync_channel(64);
 
     let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
 
     assert_eq!(
-        runtime.startup_close_report(),
-        CloseIntentReport {
-            discard_before_commit: 0,
-            auto_advance: 1,
-            pending: 0,
-        }
-    );
-    let receipt = runtime
-        .client()
-        .advance_startup_close_facts(crate::app_shell::app_root::workspace_view_state_registry())
-        .unwrap();
-    let outcome = receipt
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-    assert_eq!(outcome.advanced, 1, "{outcome:?}");
-    assert_eq!(outcome.pending, 0, "{outcome:?}");
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    assert_eq!(
-        store
-            .load_close_intent("startup-close")
-            .unwrap()
-            .unwrap()
-            .commit_status,
-        crate::persistence::close::CloseCommitStatus::Completed
-    );
-    assert!(
-        store
-            .load_project_snapshot()
-            .unwrap()
-            .registry()
-            .project(project_id)
-            .is_none()
+        runtime.previous_run().map(|run| run.clean_shutdown),
+        Some(true)
     );
     runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
 }

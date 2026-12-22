@@ -1,25 +1,19 @@
-//! 组内批量关闭：一个关闭意图原子提交全部成员，再统一停止与清理。
+//! 组内批量关闭：保存决定先结算，再一次快照提交成功后统一回收面板与 PTY。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use gpui::{AnyWindowHandle, App, Context, Window};
 use slterm_document::DocumentId;
 use slterm_workspace::{
-    CloseAttempt, CloseCoordinator, CloseDecision, CloseEffect, CloseIntent, CloseObject,
-    ClosePhase, CloseScope, CloseStage, CloseTarget, PanelGroupId, PanelId, ProjectId,
-    ProjectRegistryError, ProjectSnapshot, ProjectSnapshotError, TerminalId, TerminalRecord,
-    ViewKey,
+    CloseDecision, DocumentCloseEntry, PanelGroupId, PanelId, ProjectId, ProjectRegistryError,
+    ProjectSnapshotError, TerminalId, TerminalRecord, ViewKey,
 };
 use uuid::Uuid;
 
-use crate::persistence::close::{
-    CloseCommitError, CloseCommitStatus, CloseStoreError, PersistedCloseIntent,
-};
-
 use super::AppRoot;
+use super::close_failure::{CloseFailureStage, CloseOperationPhase};
 use super::commands::AppRootError;
 use super::task_service::TaskId;
-use super::terminal_close::{PtyStopObservation, close_fingerprint, same_close_fact};
 
 /// 组内关闭目标：模式与组身份共同决定关闭集合。
 #[derive(Clone, Copy)]
@@ -28,10 +22,28 @@ pub(super) struct GroupCloseTarget {
     pub(super) mode: GroupCloseMode,
 }
 
-/// 批量关闭的文档决定与 Hooks 处置状态；两者必须一起传递。
-struct CloseDecisions {
-    documents: BTreeMap<DocumentId, CloseDecision>,
-    hooks_decided: bool,
+pub(super) struct BatchTerminalMember {
+    pub(super) record: TerminalRecord,
+}
+
+/// 一个组内关闭操作固定持有视图集合；失败后保留现场供显式重试。
+pub(super) struct LocalTerminalBatchClose {
+    pub(super) project_id: ProjectId,
+    pub(super) group_id: PanelGroupId,
+    decision_scope: super::close_decision::CloseDecisionScope,
+    pub(super) members: BTreeMap<TerminalId, BatchTerminalMember>,
+    pub(super) panels: Vec<(ViewKey, PanelId)>,
+    pub(super) window: AnyWindowHandle,
+    pub(super) phase: CloseOperationPhase,
+    pub(super) initiation_sequence: u64,
+    decisions: BTreeMap<DocumentId, CloseDecision>,
+    pub(super) document_close: Vec<DocumentCloseEntry>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum GroupCloseMode {
+    Others,
+    All,
 }
 
 struct ViewsClosePlan {
@@ -41,31 +53,9 @@ struct ViewsClosePlan {
     decision_scope: super::close_decision::CloseDecisionScope,
 }
 
-pub(super) struct BatchTerminalMember {
-    pub(super) record: TerminalRecord,
-}
-
-/// 一个组内关闭操作只有一个协调器；成员映射只负责把显式重试路由回该操作。
-pub(super) struct LocalTerminalBatchClose {
-    pub(super) project_id: ProjectId,
-    pub(super) group_id: PanelGroupId,
-    decision_scope: super::close_decision::CloseDecisionScope,
-    pub(super) members: BTreeMap<TerminalId, BatchTerminalMember>,
-    pub(super) panels: Vec<(ViewKey, PanelId)>,
-    pub(super) window: AnyWindowHandle,
-    pub(super) coordinator: CloseCoordinator<CloseTarget>,
-    pub(super) persisted: Option<PersistedCloseIntent>,
-    pub(super) stop_observations: BTreeMap<TerminalId, PtyStopObservation>,
-    pub(super) outcome_unknown: bool,
-    pub(super) initiation_sequence: u64,
-    pub(super) unresolved_failure: bool,
-    pub(super) needs_recollect: bool,
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum GroupCloseMode {
-    Others,
-    All,
+struct ClosedBatchCleanup {
+    panel_ids: Vec<PanelId>,
+    terminal_ids: Vec<TerminalId>,
 }
 
 impl AppRoot {
@@ -183,7 +173,6 @@ impl AppRoot {
         if matches!(mode, GroupCloseMode::Others) {
             self.panel_for_view(project_id, &active, cx)?;
         }
-        // 交互路径缺显式决定：先经统一决定面取得处置，再回到同一关闭链。
         if document_decisions.is_empty() && !hooks_decided {
             let dirty_documents = self.dirty_documents_for_views(&closing)?;
             let mut hooks_panels = Vec::new();
@@ -209,7 +198,6 @@ impl AppRoot {
                 return Ok(());
             }
         }
-        // 运行中终端按成员聚合一次确认；决定面已完成后才询问进程终止。
         if !running_confirmed {
             let busy = self.busy_terminals_for_views(&closing, cx);
             if !busy.is_empty() {
@@ -226,7 +214,6 @@ impl AppRoot {
                 );
             }
         }
-
         self.begin_views_close(
             ViewsClosePlan {
                 project_id,
@@ -237,10 +224,8 @@ impl AppRoot {
                     others_only: matches!(mode, GroupCloseMode::Others),
                 },
             },
-            CloseDecisions {
-                documents: document_decisions,
-                hooks_decided,
-            },
+            document_decisions,
+            hooks_decided,
             window,
             cx,
         )
@@ -258,7 +243,6 @@ impl AppRoot {
         self.close_view_gated(view, document_decisions, hooks_decided, false, window, cx)
     }
 
-    /// 用户已确认运行中终端后的续链入口；决定与 Hooks 状态原样带回。
     pub(super) fn close_view_after_running_confirm(
         &mut self,
         view: ViewKey,
@@ -319,7 +303,6 @@ impl AppRoot {
                 return Ok(());
             }
         }
-        // 运行中终端先确认；决定面已完成后才询问进程终止。
         if !running_confirmed {
             let busy = self.busy_terminals_for_views(std::slice::from_ref(&view), cx);
             if !busy.is_empty() {
@@ -342,10 +325,8 @@ impl AppRoot {
                 closing: vec![view.clone()],
                 decision_scope: super::close_decision::CloseDecisionScope::View { view },
             },
-            CloseDecisions {
-                documents: document_decisions,
-                hooks_decided,
-            },
+            document_decisions,
+            hooks_decided,
             window,
             cx,
         )
@@ -374,11 +355,11 @@ impl AppRoot {
             .ok_or(AppRootError::MissingPanel)
     }
 
-    /// 批量关闭共同主干：从确定视图集合开始收集、持久登记并推进阶段。
     fn begin_views_close(
         &mut self,
         plan: ViewsClosePlan,
-        decisions: CloseDecisions,
+        document_decisions: BTreeMap<DocumentId, CloseDecision>,
+        hooks_decided: bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
@@ -388,17 +369,11 @@ impl AppRoot {
             closing,
             decision_scope,
         } = plan;
-        let CloseDecisions {
-            documents: document_decisions,
-            hooks_decided,
-        } = decisions;
         if closing.is_empty() {
             return Ok(());
         }
-        let store_epoch = self.terminal_close_store_epoch()?;
         let mut panels = Vec::new();
         let mut members = BTreeMap::new();
-        let mut objects = Vec::new();
         for view in &closing {
             let panel_id = self.panel_for_view(project_id, view, cx)?;
             panels.push((view.clone(), panel_id));
@@ -420,14 +395,8 @@ impl AppRoot {
                     return Err(AppRootError::MissingPanel);
                 }
                 members.insert(*terminal_id, BatchTerminalMember { record });
-                objects.push(CloseObject {
-                    id: CloseTarget::Terminal(*terminal_id),
-                    generation: self.snapshot_generation,
-                    decision: CloseDecision::NotRequired,
-                });
             }
         }
-        // Hooks 草稿必须先经页面保存或丢弃，不能随面板销毁静默丢失。
         if !hooks_decided
             && panels.iter().any(|(_, panel)| {
                 self.hook_drafts
@@ -437,48 +406,18 @@ impl AppRoot {
             super::events::notify_hooks_draft_close_pending(cx);
             return Err(AppRootError::HooksDraftPending);
         }
-        // 收集与实际移除必须使用同一完整 closing 集合；无 Session 占位由
-        // 收集器自身跳过，不能先过滤出子集导致外部引用判断失真。
-        objects.extend(self.collect_document_close_with_autosave(
-            &closing,
-            &document_decisions,
-            cx,
-        )?);
-        let (candidate, _) = self.snapshot.without_views(&closing)?;
+        let entries =
+            self.collect_document_close_with_autosave(&closing, &document_decisions, cx)?;
+        let _ = self.snapshot.without_views(&closing)?;
         let batch_id = Uuid::now_v7();
-        let scope = CloseScope::Panels { project_id };
-        let fingerprint = store_epoch.as_ref().map_or([0; 32], |epoch| {
-            close_fingerprint(&batch_id.to_string(), &scope, epoch, &objects)
-        });
-        let intent =
-            CloseIntent::new(objects, fingerprint).map_err(|_| AppRootError::TerminalCloseState)?;
-        slterm_workspace::validate_close_intent_scope(&self.snapshot, &scope, &intent)
-            .map_err(|_| AppRootError::TerminalCloseState)?;
-        slterm_workspace::validate_close_intent_scope(&self.snapshot, &scope, &intent)
-            .map_err(|_| AppRootError::TerminalCloseState)?;
-        let persisted = store_epoch.map(|store_epoch| PersistedCloseIntent {
-            save_completed: false,
-            close_id: batch_id.to_string(),
-            scope: scope.clone(),
-            store_epoch,
-            intent: intent.clone(),
-            commit_status: CloseCommitStatus::Collected,
-        });
-        let mut coordinator = CloseCoordinator::new();
-        let CloseEffect::Collect { attempt } = coordinator
-            .begin(scope)
-            .map_err(|_| AppRootError::TerminalCloseState)?
-        else {
-            unreachable!("批量关闭协调器必须从收集开始")
-        };
-        coordinator
-            .collected(attempt, intent)
-            .map_err(|_| AppRootError::TerminalCloseState)?;
         let initiation_sequence = self.allocate_terminal_close_sequence()?;
         for terminal_id in members.keys() {
             self.terminal_close_batch_members
                 .insert(*terminal_id, batch_id);
         }
+        let has_save = entries
+            .iter()
+            .any(|entry| entry.decision == CloseDecision::Save);
         self.terminal_close_batches.insert(
             batch_id,
             LocalTerminalBatchClose {
@@ -488,33 +427,30 @@ impl AppRoot {
                 members,
                 panels,
                 window: window.window_handle(),
-                coordinator,
-                persisted,
-                stop_observations: BTreeMap::new(),
-                outcome_unknown: false,
+                phase: if has_save {
+                    CloseOperationPhase::Saving
+                } else {
+                    CloseOperationPhase::Committing
+                },
                 initiation_sequence,
-                unresolved_failure: false,
-                needs_recollect: false,
+                decisions: document_decisions,
+                document_close: entries,
             },
         );
-        if self
-            .terminal_close_batches
-            .get(&batch_id)
-            .is_some_and(|close| close.coordinator.phase() == ClosePhase::Running(CloseStage::Save))
-        {
+        if has_save {
             self.start_batch_save(batch_id, cx);
-        } else if self.batch_has_inflight_document_work(batch_id) {
-            self.pending_batch_commits.insert(batch_id);
-        } else if self.project_writer.is_some() {
-            if let Err(error) =
-                self.start_batch_commit(batch_id, candidate, window.window_handle(), cx)
-            {
-                self.remove_batch_registration(batch_id);
+            return Ok(());
+        }
+        if self.project_writer.is_some() {
+            if let Err(error) = self.start_batch_commit(batch_id, cx) {
+                log::warn!("batch close commit could not start: {error}");
                 return Err(error);
             }
         } else {
-            self.complete_batch_state_commit(batch_id, None, window, cx)?;
-            self.drive_batch_close_in_memory(batch_id, cx)?;
+            let cleanup = self.complete_batch_close_memory_cleanup(batch_id, window, cx);
+            if let Some(cleanup) = cleanup {
+                self.finish_batch_cleanup_panels(cleanup, batch_id, cx);
+            }
         }
         Ok(())
     }
@@ -551,138 +487,6 @@ impl AppRoot {
         Ok(record)
     }
 
-    fn recollect_batch_close(
-        &mut self,
-        batch_id: Uuid,
-        document_decisions: &BTreeMap<DocumentId, CloseDecision>,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), AppRootError> {
-        let (previous, scope, persisted_epoch, panels) = {
-            let close = self
-                .terminal_close_batches
-                .get(&batch_id)
-                .ok_or(AppRootError::MissingPanel)?;
-            (
-                close
-                    .coordinator
-                    .intent()
-                    .cloned()
-                    .ok_or(AppRootError::TerminalCloseState)?,
-                close
-                    .coordinator
-                    .scope()
-                    .cloned()
-                    .ok_or(AppRootError::TerminalCloseState)?,
-                close
-                    .persisted
-                    .as_ref()
-                    .map(|persisted| persisted.store_epoch.clone()),
-                close.panels.clone(),
-            )
-        };
-        // 仍有效的原决定保留；已经变干净或存在外部引用的对象不再携带旧决定。
-        let closing = panels
-            .iter()
-            .filter(|(view, _)| match view {
-                ViewKey::Editor { document_id, .. }
-                | ViewKey::Markdown { document_id, .. }
-                | ViewKey::Diff { document_id, .. } => {
-                    self.documents.session(*document_id).is_some()
-                }
-                _ => false,
-            })
-            .map(|(view, _)| view.clone())
-            .collect::<Vec<_>>();
-        let all_views = self
-            .snapshot
-            .registry()
-            .projects()
-            .iter()
-            .flat_map(|project| project.layout().view_keys())
-            .collect::<Vec<_>>();
-        let mut decisions = document_decisions.clone();
-        for object in previous.objects() {
-            let CloseTarget::Document(id) = object.id else {
-                continue;
-            };
-            if decisions.contains_key(&id)
-                || !matches!(
-                    object.decision,
-                    CloseDecision::Save | CloseDecision::Discard
-                )
-            {
-                continue;
-            }
-            let has_external_reference = all_views.iter().any(|view| match view {
-                ViewKey::Editor { document_id, .. }
-                | ViewKey::Markdown { document_id, .. }
-                | ViewKey::Diff { document_id, .. } => {
-                    *document_id == id && !closing.contains(view)
-                }
-                _ => false,
-            });
-            if !has_external_reference
-                && self
-                    .documents
-                    .session(id)
-                    .is_some_and(|session| session.is_dirty())
-            {
-                decisions.insert(id, object.decision);
-            }
-        }
-        let mut objects = self.collect_document_close_with_autosave(&closing, &decisions, cx)?;
-        objects.extend(
-            previous
-                .objects()
-                .filter(|object| matches!(object.id, CloseTarget::Terminal(_)))
-                .cloned(),
-        );
-        let fingerprint = persisted_epoch.as_ref().map_or([0; 32], |store_epoch| {
-            close_fingerprint(&batch_id.to_string(), &scope, store_epoch, &objects)
-        });
-        let intent =
-            CloseIntent::new(objects, fingerprint).map_err(|_| AppRootError::TerminalCloseState)?;
-        let close = self
-            .terminal_close_batches
-            .get_mut(&batch_id)
-            .ok_or(AppRootError::MissingPanel)?;
-        let CloseEffect::Collect { attempt } = close
-            .coordinator
-            .recollect()
-            .map_err(|_| AppRootError::TerminalCloseState)?
-        else {
-            return Err(AppRootError::TerminalCloseState);
-        };
-        close
-            .coordinator
-            .collected(attempt, intent.clone())
-            .map_err(|_| AppRootError::TerminalCloseState)?;
-        if let Some(persisted) = &mut close.persisted {
-            persisted.intent = intent;
-        }
-        close.needs_recollect = false;
-        Ok(())
-    }
-
-    fn schedule_recollected_batch_commit(
-        &mut self,
-        batch_id: Uuid,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), AppRootError> {
-        let closing = self
-            .terminal_close_batches
-            .get(&batch_id)
-            .ok_or(AppRootError::MissingPanel)?
-            .panels
-            .iter()
-            .map(|(view, _)| view.clone())
-            .collect::<Vec<_>>();
-        let _ = self.snapshot.without_views(&closing)?;
-        self.pending_batch_commits.insert(batch_id);
-        self.resume_blocked_batch_saves(cx);
-        Ok(())
-    }
-
     /// 关闭失败决定面复用同一重试语义；缺文档决定时由既有链继续阻断。
     pub(super) fn retry_close_failure_batch(
         &mut self,
@@ -703,82 +507,85 @@ impl AppRoot {
         let Some(close) = self.terminal_close_batches.get(&batch_id) else {
             return Err(AppRootError::MissingPanel);
         };
-        if close.outcome_unknown {
-            return Err(AppRootError::TerminalCloseOutcomeUnknown);
+        if close.phase.is_in_flight() {
+            return Err(AppRootError::TerminalCloseRunning);
         }
-        match close.coordinator.phase() {
-            ClosePhase::Running(_) => return Err(AppRootError::TerminalCloseRunning),
-            ClosePhase::Failed(_) => {}
-            ClosePhase::Idle | ClosePhase::Completed => {
-                return Err(AppRootError::TerminalCloseState);
-            }
+        if close.phase.failure_stage().is_none() {
+            return Err(AppRootError::TerminalCloseState);
         }
-        if close.needs_recollect {
-            match self.recollect_batch_close(batch_id, document_decisions, cx) {
-                Ok(()) => {}
-                Err(AppRootError::DocumentClose(
-                    slterm_workspace::DocumentCloseError::MissingDecision(_),
-                )) => {
-                    // 新变脏的最后引用文档必须经同一决定面取得新决定，不能空决定终止。
-                    let (closing_views, decision_scope, panels) = self
-                        .terminal_close_batches
-                        .get(&batch_id)
-                        .map(|close| {
-                            (
-                                close
-                                    .panels
-                                    .iter()
-                                    .map(|(view, _)| view.clone())
-                                    .collect::<Vec<_>>(),
-                                close.decision_scope.clone(),
-                                close
-                                    .panels
-                                    .iter()
-                                    .map(|(_, panel)| *panel)
-                                    .collect::<Vec<_>>(),
-                            )
-                        })
-                        .ok_or(AppRootError::MissingPanel)?;
-                    let dirty_documents = self.dirty_documents_for_views(&closing_views)?;
-                    let hooks_panels = self.dirty_hooks_panels(panels);
-                    self.open_close_decision(
-                        decision_scope,
-                        dirty_documents,
-                        hooks_panels.clone(),
-                        !hooks_panels.is_empty(),
-                        window,
-                        cx,
-                    )?;
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
-            }
-            if self
-                .terminal_close_batches
-                .get(&batch_id)
-                .is_some_and(|close| {
-                    close.coordinator.phase() == ClosePhase::Running(CloseStage::CommitState)
-                })
-            {
-                self.schedule_recollected_batch_commit(batch_id, cx)?;
+        let closing = close
+            .panels
+            .iter()
+            .map(|(view, _)| view.clone())
+            .collect::<Vec<_>>();
+        let decision_scope = close.decision_scope.clone();
+        let panels = close
+            .panels
+            .iter()
+            .map(|(_, panel)| *panel)
+            .collect::<Vec<_>>();
+        let mut decisions = close.decisions.clone();
+        decisions.extend(
+            document_decisions
+                .iter()
+                .map(|(id, decision)| (*id, *decision)),
+        );
+        let entries = match self.collect_document_close_with_autosave(&closing, &decisions, cx) {
+            Ok(entries) => entries,
+            Err(slterm_workspace::DocumentCloseError::MissingDecision(_)) => {
+                let dirty_documents = self.dirty_documents_for_views(&closing)?;
+                let hooks_panels = self.dirty_hooks_panels(panels);
+                self.open_close_decision(
+                    decision_scope,
+                    dirty_documents,
+                    hooks_panels.clone(),
+                    !hooks_panels.is_empty(),
+                    window,
+                    cx,
+                )?;
                 return Ok(());
             }
+            Err(error) => return Err(error.into()),
+        };
+        let has_save = entries
+            .iter()
+            .any(|entry| entry.decision == CloseDecision::Save);
+        let Some(close) = self.terminal_close_batches.get_mut(&batch_id) else {
+            return Err(AppRootError::MissingPanel);
+        };
+        close.decisions = decisions;
+        close.document_close = entries;
+        close.phase = if has_save {
+            CloseOperationPhase::Saving
         } else {
-            self.terminal_close_batches
-                .get_mut(&batch_id)
-                .expect("批量关闭刚读取必须仍存在")
-                .coordinator
-                .retry()
-                .map_err(|_| AppRootError::TerminalCloseState)?;
+            CloseOperationPhase::Committing
+        };
+        if has_save {
+            self.start_batch_save(batch_id, cx);
+            return Ok(());
         }
-        self.drive_batch_close(batch_id, cx)?;
+        if self.project_writer.is_some() {
+            self.start_batch_commit(batch_id, cx)?;
+        } else {
+            let handle = self
+                .terminal_close_batches
+                .get(&batch_id)
+                .map(|close| close.window)
+                .ok_or(AppRootError::MissingPanel)?;
+            let result = handle.update(cx, |_, window, cx_app| {
+                self.complete_batch_close_memory_cleanup(batch_id, window, cx_app)
+            });
+            if let Ok(Some(cleanup)) = result {
+                self.finish_batch_cleanup_panels(cleanup, batch_id, cx);
+            }
+        }
         Ok(())
     }
 
     pub(super) fn oldest_unresolved_batch_failure(&self) -> Option<(u64, TerminalId)> {
         self.terminal_close_batches
             .values()
-            .filter(|close| close.unresolved_failure)
+            .filter(|close| close.phase.failure_stage().is_some())
             .filter_map(|close| {
                 close
                     .members
@@ -790,7 +597,6 @@ impl AppRoot {
     }
 
     fn remove_batch_registration(&mut self, batch_id: Uuid) -> Option<LocalTerminalBatchClose> {
-        self.pending_batch_commits.remove(&batch_id);
         let close = self.terminal_close_batches.remove(&batch_id)?;
         for terminal_id in close.members.keys() {
             self.terminal_close_batch_members.remove(terminal_id);
@@ -801,52 +607,42 @@ impl AppRoot {
     fn start_batch_commit(
         &mut self,
         batch_id: Uuid,
-        candidate: ProjectSnapshot,
-        window: AnyWindowHandle,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let (writer, registration, attempt, intent) = {
-            let close = self
-                .terminal_close_batches
-                .get(&batch_id)
-                .ok_or(AppRootError::MissingPanel)?;
-            let writer = self
-                .project_writer
-                .clone()
-                .ok_or(AppRootError::WorkspaceEpochUnavailable)?;
-            let registration = close
-                .persisted
-                .clone()
-                .ok_or(AppRootError::TerminalCloseState)?;
-            let attempt = close
-                .coordinator
-                .current_attempt()
-                .ok_or(AppRootError::TerminalCloseState)?;
-            let intent = close.coordinator.intent().cloned();
-            (writer, registration, attempt, intent)
+        let Some(close) = self.terminal_close_batches.get(&batch_id) else {
+            return Err(AppRootError::MissingPanel);
         };
-        if let Some(intent) = &intent
-            && let Err(failures) =
-                crate::app_shell::document_close::validate_document_close_generations(
-                    &self.documents,
-                    intent,
-                )
-        {
-            if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
-                close.unresolved_failure = true;
-                close.needs_recollect = true;
-                let _ = close.coordinator.fail(attempt);
+        let writer = self
+            .project_writer
+            .clone()
+            .ok_or(AppRootError::WorkspaceEpochUnavailable)?;
+        let window = close.window;
+        let closing = close
+            .panels
+            .iter()
+            .map(|(view, _)| view.clone())
+            .collect::<Vec<_>>();
+        let candidate = match self.snapshot.without_views(&closing) {
+            Ok((candidate, _)) => candidate,
+            Err(error) => {
+                log::warn!("batch close candidate build failed: {error}");
+                if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
+                    close.phase = CloseOperationPhase::Failed(CloseFailureStage::CommitState);
+                }
+                self.resume_deferred_project_snapshot();
+                return Err(error.into());
             }
-            log::warn!("批量关闭提交前 Document 代次已变化: {} 项", failures.len());
-            cx.notify();
-            return Ok(());
-        }
-        let response = match writer.commit_close_intent(&candidate, &registration) {
+        };
+        let response = match writer.commit_project_snapshot(&candidate) {
             Ok(response) => response,
             Err(error) => {
-                self.remove_batch_registration(batch_id);
+                log::warn!("batch close commit request failed: {error}");
+                if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
+                    close.phase = CloseOperationPhase::Failed(CloseFailureStage::CommitState);
+                }
                 self.resume_deferred_project_snapshot();
-                return Err(AppRootError::TerminalCloseWriter(error));
+                super::events::notify_workspace_write_failed(cx);
+                return Ok(());
             }
         };
         let executor = cx.background_executor().clone();
@@ -855,13 +651,25 @@ impl AppRoot {
             let commit = executor.spawn(async move { response.recv() });
             cx.spawn(async move |this, cx| {
                 let result = commit.await;
-                let _ = this.update(cx, |root, cx| {
-                    root.finish_batch_commit(batch_id, attempt, result, window, cx);
+                let completion = this.clone();
+                let updated = window.downcast::<gpui_component::Root>().map(|window| {
+                    window.update(cx, |_, window, cx| {
+                        completion.update(cx, |root, cx| {
+                            root.finish_batch_commit(batch_id, result, window, cx)
+                        })
+                    })
                 });
+                if !matches!(updated, Some(Ok(Ok(())))) {
+                    let _ = this.update(cx, |root, _cx| root.fail_batch_commit(batch_id));
+                }
             })
         });
         if registration_result.is_err() {
-            self.fail_batch_close_outcome_unknown(batch_id, attempt);
+            if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
+                close.phase = CloseOperationPhase::Failed(CloseFailureStage::CommitState);
+            }
+            self.resume_deferred_project_snapshot();
+            return Err(AppRootError::TerminalCloseState);
         }
         Ok(())
     }
@@ -869,287 +677,140 @@ impl AppRoot {
     fn finish_batch_commit(
         &mut self,
         batch_id: Uuid,
-        attempt: CloseAttempt,
-        result: Result<Result<PersistedCloseIntent, CloseCommitError>, std::sync::mpsc::RecvError>,
-        window: AnyWindowHandle,
+        result: Result<
+            Result<(), crate::persistence::project::ProjectStoreError>,
+            std::sync::mpsc::RecvError,
+        >,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(close) = self.terminal_close_batches.get(&batch_id) else {
             return;
         };
-        if close.coordinator.current_attempt() != Some(attempt) {
+        if close.phase != CloseOperationPhase::Committing {
             return;
-        }
-        if let Ok(Ok(committed)) = &result {
-            let Some(current) = &close.persisted else {
-                return;
-            };
-            if committed.commit_status != CloseCommitStatus::StateCommitted
-                || !same_close_fact(current, committed)
-            {
-                return;
-            }
-            if let Err(failures) =
-                crate::app_shell::document_close::validate_document_close_generations(
-                    &self.documents,
-                    &committed.intent,
-                )
-            {
-                self.tasks.complete(TaskId::TerminalCloseBatch(batch_id));
-                log::warn!("批量关闭回执后 Document 代次已变化: {} 项", failures.len());
-                self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                cx.notify();
-                return;
-            }
         }
         self.tasks.complete(TaskId::TerminalCloseBatch(batch_id));
         match result {
-            Ok(Ok(committed)) => {
-                let mut completed = false;
-                let updated = window.update(cx, |_, window, cx| {
-                    match self.complete_batch_state_commit(batch_id, Some(committed), window, cx) {
-                        Ok(()) => completed = true,
-                        Err(error) => {
-                            log::warn!("batch close state transition failed: {error}");
-                            self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                        }
-                    }
-                });
-                if updated.is_err() {
-                    self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                } else if completed {
-                    let _ = self.drive_batch_close_persisted(batch_id, cx);
-                    cx.notify();
+            Ok(Ok(())) => {
+                let cleanup = self.complete_batch_close_memory_cleanup(batch_id, window, cx);
+                if let Some(cleanup) = cleanup {
+                    self.finish_batch_cleanup_panels(cleanup, batch_id, cx);
                 }
+                cx.notify();
             }
             Ok(Err(error)) => {
                 if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
-                    close.unresolved_failure = true;
-                    let _ = close.coordinator.fail(attempt);
+                    close.phase = CloseOperationPhase::Failed(CloseFailureStage::CommitState);
                 }
-                self.remove_batch_registration(batch_id);
                 self.resume_deferred_project_snapshot();
-                log::warn!("batch close atomic commit failed: {error}");
+                log::warn!("batch close commit failed: {error}");
                 super::events::notify_workspace_write_failed(cx);
                 cx.notify();
             }
             Err(_) => {
-                log::warn!("batch close atomic commit outcome is unknown");
-                self.fail_batch_close_outcome_unknown(batch_id, attempt);
+                if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
+                    close.phase = CloseOperationPhase::Failed(CloseFailureStage::CommitState);
+                }
+                self.resume_deferred_project_snapshot();
+                log::warn!("batch close commit receipt disconnected");
                 super::events::notify_workspace_write_failed(cx);
+                cx.notify();
             }
         }
     }
 
-    /// 持久提交成功后从最新快照重算，保留提交期间其他内存变化。
-    fn complete_batch_state_commit(
+    fn fail_batch_commit(&mut self, batch_id: Uuid) {
+        if let Some(close) = self.terminal_close_batches.get_mut(&batch_id)
+            && close.phase == CloseOperationPhase::Committing
+        {
+            close.phase = CloseOperationPhase::Failed(CloseFailureStage::CommitState);
+        }
+        self.resume_deferred_project_snapshot();
+    }
+
+    fn complete_batch_close_memory_cleanup(
         &mut self,
         batch_id: Uuid,
-        committed: Option<PersistedCloseIntent>,
         window: &mut Window,
         cx: &mut App,
-    ) -> Result<(), AppRootError> {
-        let (project_id, closing, panel_ids) = {
-            let close = self
-                .terminal_close_batches
-                .get(&batch_id)
-                .ok_or(AppRootError::MissingPanel)?;
-            (
-                close.project_id,
-                close
-                    .panels
-                    .iter()
-                    .map(|(view, _)| view.clone())
-                    .collect::<Vec<_>>(),
-                close
-                    .panels
-                    .iter()
-                    .map(|(_, panel)| *panel)
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let (candidate, _) = self.snapshot.without_views(&closing)?;
-        let divider_focus_removed =
-            self.focused_split_divider_removed(project_id, &candidate, window, cx);
-        let preferred_panel = self.preferred_close_panel(project_id, &panel_ids, &candidate, cx);
-        let attempt = self
-            .terminal_close_batches
-            .get(&batch_id)
-            .and_then(|close| close.coordinator.current_attempt())
-            .ok_or(AppRootError::TerminalCloseState)?;
-        let close = self
-            .terminal_close_batches
-            .get_mut(&batch_id)
-            .ok_or(AppRootError::MissingPanel)?;
-        close
-            .coordinator
-            .state_committed(attempt)
-            .map_err(|_| AppRootError::TerminalCloseState)?;
-        let mut committed_for_snapshots = None;
-        if let Some(committed) = committed {
-            if committed.commit_status != CloseCommitStatus::StateCommitted {
-                return Err(AppRootError::TerminalCloseState);
-            }
-            close.persisted = Some(committed);
-            committed_for_snapshots = close.persisted.clone();
-        }
-        if let Some(persisted) = &committed_for_snapshots {
-            self.delete_closed_document_snapshots_after(persisted, &candidate);
-        }
-        self.commit_project_snapshot(candidate, cx);
-        self.detach_batch_terminals(batch_id, preferred_panel, divider_focus_removed, window, cx);
-        Ok(())
-    }
-
-    fn batch_has_inflight_document_work(&self, batch_id: Uuid) -> bool {
-        self.terminal_close_batches
-            .get(&batch_id)
-            .and_then(|close| close.coordinator.intent())
-            .is_some_and(|intent| {
-                intent.objects().any(|object| {
-                    matches!(object.id, CloseTarget::Document(id) if self.documents.session(id).is_some_and(|session| session.is_saving())
-                        || self.active_document_relocations.contains_key(&id)
-                        || self.pending_document_relocations.contains_key(&id))
-                })
-            })
-    }
-
-    pub(super) fn resume_blocked_batch_saves(&mut self, cx: &mut Context<'_, Self>) {
-        let batches = self
-            .terminal_close_batches
-            .keys()
-            .copied()
+    ) -> Option<ClosedBatchCleanup> {
+        let close = self.remove_batch_registration(batch_id)?;
+        let closing = close
+            .panels
+            .iter()
+            .map(|(view, _)| view.clone())
             .collect::<Vec<_>>();
-        for batch_id in batches {
-            let Some(close) = self.terminal_close_batches.get(&batch_id) else {
-                continue;
-            };
-            if close.coordinator.phase() == ClosePhase::Running(CloseStage::Save) {
-                self.start_batch_save(batch_id, cx);
-                continue;
-            }
-            if self.batch_has_inflight_document_work(batch_id)
-                || self
-                    .tasks
-                    .is_registered(TaskId::TerminalCloseBatch(batch_id))
-            {
-                continue;
-            }
-            if !self.pending_batch_commits.contains(&batch_id) {
-                continue;
-            }
-            let window = self.terminal_close_batches[&batch_id].window;
-            let target = cx.entity().downgrade();
-            let task_cx = &mut *cx;
-            let registration =
-                self.tasks
-                    .register_with_new(TaskId::TerminalCloseBatch(batch_id), move || {
-                        task_cx.spawn(async move |_, cx| {
-                            let Some(target) = target.upgrade() else {
-                                return;
-                            };
-                            let _ = window.update(cx, |_, window, cx| {
-                                target.update(cx, |root, cx| {
-                                    root.finish_pending_batch_commit(batch_id, window, cx);
-                                });
-                            });
-                        })
-                    });
-            if registration.is_err() {
-                log::warn!("保存后的批量关闭无法调度");
-                if let Some(attempt) = self
-                    .terminal_close_batches
-                    .get(&batch_id)
-                    .and_then(|close| close.coordinator.current_attempt())
-                {
-                    self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                }
-            }
-        }
-    }
-
-    fn finish_pending_batch_commit(
-        &mut self,
-        batch_id: Uuid,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.tasks.complete(TaskId::TerminalCloseBatch(batch_id));
-        if self.batch_has_inflight_document_work(batch_id) {
-            return;
-        }
-        if !self.pending_batch_commits.remove(&batch_id) {
-            return;
-        }
-        if let Some(intent) = self
-            .terminal_close_batches
-            .get(&batch_id)
-            .and_then(|close| close.coordinator.intent())
-            && let Err(failures) =
-                crate::app_shell::document_close::validate_document_close_generations(
-                    &self.documents,
-                    intent,
-                )
-        {
-            let Some(attempt) = self
-                .terminal_close_batches
-                .get(&batch_id)
-                .and_then(|close| close.coordinator.current_attempt())
-            else {
-                return;
-            };
-            let close = self
-                .terminal_close_batches
-                .get_mut(&batch_id)
-                .expect("待提交批次必须存在");
-            close.unresolved_failure = true;
-            close.needs_recollect = true;
-            let _ = close.coordinator.fail(attempt);
-            log::warn!("关闭前 Document 代次已变化: {} 项", failures.len());
-            cx.notify();
-            return;
-        }
-        let closing = self
-            .terminal_close_batches
-            .get(&batch_id)
-            .map(|close| {
-                close
-                    .panels
-                    .iter()
-                    .map(|(view, _)| view.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let panel_ids = close
+            .panels
+            .iter()
+            .map(|(_, panel)| *panel)
+            .collect::<Vec<_>>();
         let candidate = match self.snapshot.without_views(&closing) {
             Ok((candidate, _)) => candidate,
             Err(error) => {
-                log::warn!("等待后的批量关闭候选重算失败: {error}");
-                if let Some(attempt) = self
-                    .terminal_close_batches
-                    .get(&batch_id)
-                    .and_then(|close| close.coordinator.current_attempt())
+                log::warn!("batch close memory snapshot reconcile failed: {error}");
+                self.snapshot.clone()
+            }
+        };
+        let divider_focus_removed =
+            self.focused_split_divider_removed(close.project_id, &candidate, window, cx);
+        let preferred_panel =
+            self.preferred_close_panel(close.project_id, &panel_ids, &candidate, cx);
+        self.commit_project_snapshot(candidate.clone(), cx);
+        self.detach_panels(
+            close.project_id,
+            &panel_ids,
+            preferred_panel,
+            divider_focus_removed,
+            window,
+            cx,
+        );
+        if let Some(project) = self.projects.get(&close.project_id) {
+            project.update(cx, |project, _| {
+                project
+                    .panels
+                    .retain(|panel_id, _| !panel_ids.contains(panel_id));
+                if project
+                    .focused_panel
+                    .is_some_and(|panel_id| panel_ids.contains(&panel_id))
                 {
-                    self.fail_batch_close_outcome_unknown(batch_id, attempt);
+                    project.focused_panel = None;
                 }
-                return;
-            }
-        };
-        let result = if self.project_writer.is_some() {
-            self.start_batch_commit(batch_id, candidate, window.window_handle(), cx)
-        } else {
-            self.complete_batch_state_commit(batch_id, None, window, cx)
-                .and_then(|()| self.drive_batch_close_in_memory(batch_id, cx))
-        };
-        if let Err(error) = result {
-            log::warn!("保存后的批量关闭提交失败: {error}");
-            if let Some(attempt) = self
-                .terminal_close_batches
-                .get(&batch_id)
-                .and_then(|close| close.coordinator.current_attempt())
-            {
-                self.fail_batch_close_outcome_unknown(batch_id, attempt);
-            }
+            });
         }
+        for panel_id in &panel_ids {
+            self.forget_panel_runtime(*panel_id, cx);
+        }
+        self.delete_document_snapshots(
+            close.document_close.iter().map(|entry| entry.document_id),
+            &candidate,
+        );
+        Some(ClosedBatchCleanup {
+            panel_ids,
+            terminal_ids: close.members.keys().copied().collect(),
+        })
+    }
+
+    fn finish_batch_cleanup_panels(
+        &mut self,
+        cleanup: ClosedBatchCleanup,
+        batch_id: Uuid,
+        cx: &mut Context<'_, Self>,
+    ) {
+        for panel_id in cleanup.panel_ids {
+            self.discard_panel_hooks_for_close(panel_id, cx);
+        }
+        self.retire_terminal_workers(
+            cleanup.terminal_ids,
+            TaskId::TerminalCloseBatch(batch_id),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn resume_blocked_batch_saves(&mut self, _cx: &mut Context<'_, Self>) {
+        // 新关闭链在保存失败后保留失败现场，由用户显式重试；不自动重启保存。
     }
 
     pub(super) fn collect_document_close_with_autosave(
@@ -1157,12 +818,10 @@ impl AppRoot {
         closing: &[ViewKey],
         decisions: &BTreeMap<DocumentId, CloseDecision>,
         cx: &App,
-    ) -> Result<Vec<CloseObject<CloseTarget>>, slterm_workspace::DocumentCloseError> {
+    ) -> Result<Vec<DocumentCloseEntry>, slterm_workspace::DocumentCloseError> {
         self.sync_document_autosave_enabled(cx);
         let mut decisions = decisions.clone();
         let scope_documents = slterm_workspace::documents_in_views(closing);
-        // 旧决定只对仍脏的范围内 Document 有效；决定面期间被外部或显式保存
-        // 变干净的条目按当前事实重新收集，避免 UnexpectedDecision。
         decisions.retain(|id, _| {
             scope_documents.contains(id)
                 && self
@@ -1199,22 +858,13 @@ impl AppRoot {
         let Some(close) = self.terminal_close_batches.get(&batch_id) else {
             return;
         };
-        if close.coordinator.phase() != ClosePhase::Running(CloseStage::Save) {
+        if close.phase != CloseOperationPhase::Saving {
             return;
         }
-        let Some(attempt) = close.coordinator.current_attempt() else {
-            return;
-        };
-        let Some(intent) = close.coordinator.intent().cloned() else {
-            return;
-        };
-        let grants = self.document_close_grants(&intent);
-        if self.batch_has_inflight_document_work(batch_id) {
-            return;
-        }
+        let grants = self.document_close_grants(&close.document_close);
         let prepared = crate::app_shell::document_close::prepare_document_save_stage(
             &mut self.documents,
-            &intent,
+            &close.document_close,
             &grants,
             crate::app_shell::authorization::current_generation(),
         );
@@ -1224,6 +874,7 @@ impl AppRoot {
             .map(|request| (request.document_id(), request.save_generation()))
             .collect::<Vec<_>>();
         let executor = cx.background_executor().clone();
+        let task_cx = &mut *cx;
         let registration = self.tasks.register_with_new(task_id, move || {
             let save = executor.spawn(async move {
                 let writes = crate::app_shell::document_close::execute_document_save_writes(
@@ -1233,10 +884,10 @@ impl AppRoot {
                 );
                 (prepared.failures, writes)
             });
-            cx.spawn(async move |this, cx| {
+            task_cx.spawn(async move |this, cx| {
                 let (failures, writes) = save.await;
                 let _ = this.update(cx, |root, cx| {
-                    root.finish_batch_save(batch_id, attempt, failures, writes, cx);
+                    root.finish_batch_save(batch_id, failures, writes, cx);
                 });
             })
         });
@@ -1244,579 +895,90 @@ impl AppRoot {
             for (id, generation) in pending {
                 let _ = self.documents.fail_save(id, generation);
             }
-            self.fail_batch_close_outcome_unknown(batch_id, attempt);
+            if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
+                close.phase = CloseOperationPhase::Failed(CloseFailureStage::Save);
+            }
+            log::warn!("batch close save task registration failed");
+            cx.notify();
         }
-    }
-
-    pub(super) fn document_close_grants(
-        &self,
-        intent: &CloseIntent<CloseTarget>,
-    ) -> BTreeMap<DocumentId, Vec<slterm_path::PathGrant>> {
-        intent
-            .objects()
-            .filter_map(|object| match object.id {
-                CloseTarget::Document(id) if object.decision == CloseDecision::Save => Some(id),
-                _ => None,
-            })
-            // 关闭保存与普通保存共用同一能力并集（项目根 + 可写 AgentRoot）。
-            .map(|id| (id, self.document_grants(id)))
-            .collect()
     }
 
     fn finish_batch_save(
         &mut self,
         batch_id: Uuid,
-        attempt: CloseAttempt,
         failures: Vec<crate::app_shell::document_close::DocumentSaveFailure>,
         writes: Vec<crate::app_shell::document_close::DocumentSaveWriteOutcome>,
         cx: &mut Context<'_, Self>,
     ) {
+        let entries = self
+            .terminal_close_batches
+            .get(&batch_id)
+            .map(|close| close.document_close.clone());
         let result = crate::app_shell::document_close::complete_document_save_stage(
             &mut self.documents,
             failures,
             writes,
         )
         .and_then(|()| {
-            self.terminal_close_batches
-                .get(&batch_id)
-                .and_then(|close| close.coordinator.intent())
-                .map_or(Ok(()), |intent| {
-                    crate::app_shell::document_close::validate_document_close_generations(
-                        &self.documents,
-                        intent,
-                    )
-                })
+            entries.as_ref().map_or(Ok(()), |entries| {
+                crate::app_shell::document_close::validate_document_close_generations(
+                    &self.documents,
+                    entries,
+                )
+            })
         });
-        if let Some(intent) = self
-            .terminal_close_batches
-            .get(&batch_id)
-            .and_then(|close| close.coordinator.intent().cloned())
-        {
-            self.sync_snapshots_for_close_intent(&intent);
+        if let Some(entries) = &entries {
+            self.sync_snapshots_for_documents(entries);
         }
         let Some(close) = self.terminal_close_batches.get(&batch_id) else {
             self.reconcile_document_registry(cx);
             return;
         };
-        if close.coordinator.current_attempt() != Some(attempt) {
+        if close.phase != CloseOperationPhase::Saving {
             return;
         }
         self.tasks.complete(TaskId::TerminalCloseBatch(batch_id));
         if let Err(failures) = result {
-            let close = self
-                .terminal_close_batches
-                .get_mut(&batch_id)
-                .expect("批量关闭刚读取必须仍存在");
-            close.unresolved_failure = true;
-            close.needs_recollect = failures
-                .iter()
-                .any(|failure| failure.is_revision_mismatch());
-            let _ = close.coordinator.fail(attempt);
+            if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
+                close.phase = CloseOperationPhase::Failed(CloseFailureStage::Save);
+            }
             log::warn!("Document 批量保存失败，关闭未提交: {} 项", failures.len());
-            cx.notify();
-            return;
-        }
-        if self.batch_has_inflight_document_work(batch_id) {
-            cx.notify();
-            return;
-        }
-        let Some(close) = self.terminal_close_batches.get_mut(&batch_id) else {
-            return;
-        };
-        if close.coordinator.save_succeeded(attempt).is_err() {
-            self.fail_batch_close_outcome_unknown(batch_id, attempt);
-            return;
-        }
-        if let Some(persisted) = close.persisted.as_mut() {
-            persisted.save_completed = true;
-        }
-        let (persisted, closing, window) = {
-            let close = &self.terminal_close_batches[&batch_id];
-            (
-                close.persisted.is_some(),
-                close
-                    .panels
-                    .iter()
-                    .map(|(view, _)| view.clone())
-                    .collect::<Vec<_>>(),
-                close.window,
-            )
-        };
-        let candidate = match self.snapshot.without_views(&closing) {
-            Ok((candidate, _)) => candidate,
-            Err(error) => {
-                log::warn!("批量关闭候选重算失败: {error}");
-                let attempt = self.terminal_close_batches[&batch_id]
-                    .coordinator
-                    .current_attempt()
-                    .expect("保存成功后的提交阶段必须有 attempt");
-                self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                return;
-            }
-        };
-        if persisted {
-            if let Err(error) = self.start_batch_commit(batch_id, candidate, window, cx) {
-                log::warn!("批量保存后的关闭提交失败: {error}");
-            }
-        } else {
-            let mut completed = false;
-            let updated = window.update(cx, |_, window, cx| {
-                match self.complete_batch_state_commit(batch_id, None, window, cx) {
-                    Ok(()) => completed = true,
-                    Err(error) => {
-                        log::warn!("批量保存后的内存提交失败: {error}");
-                        let attempt = self.terminal_close_batches[&batch_id]
-                            .coordinator
-                            .current_attempt()
-                            .expect("内存提交阶段必须有 attempt");
-                        self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                    }
-                }
-            });
-            if updated.is_err() {
-                let attempt = self.terminal_close_batches[&batch_id]
-                    .coordinator
-                    .current_attempt()
-                    .expect("窗口失效前的提交阶段必须有 attempt");
-                self.fail_batch_close_outcome_unknown(batch_id, attempt);
-            } else if completed {
-                let _ = self.drive_batch_close_in_memory(batch_id, cx);
-            }
-        }
-        cx.notify();
-    }
-
-    fn drive_batch_close(
-        &mut self,
-        batch_id: Uuid,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), AppRootError> {
-        if self
-            .terminal_close_batches
-            .get(&batch_id)
-            .is_some_and(|close| close.persisted.is_some())
-        {
-            self.drive_batch_close_persisted(batch_id, cx)
-        } else {
-            self.drive_batch_close_in_memory(batch_id, cx)
-        }
-    }
-
-    fn drive_batch_close_in_memory(
-        &mut self,
-        batch_id: Uuid,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), AppRootError> {
-        let Some(close) = self.terminal_close_batches.get(&batch_id) else {
-            return Ok(());
-        };
-        match close.coordinator.phase() {
-            ClosePhase::Running(CloseStage::StopPty) => {
-                if close.stop_observations.len() == close.members.len() {
-                    let attempt = close
-                        .coordinator
-                        .current_attempt()
-                        .ok_or(AppRootError::TerminalCloseState)?;
-                    self.terminal_close_batches
-                        .get_mut(&batch_id)
-                        .expect("批量关闭刚读取必须仍存在")
-                        .coordinator
-                        .pty_stopped(attempt)
-                        .map_err(|_| AppRootError::TerminalCloseState)?;
-                    self.drive_batch_close_in_memory(batch_id, cx)
-                } else if close.stop_observations.is_empty() {
-                    self.start_batch_stop(batch_id, cx);
-                    Ok(())
-                } else {
-                    Err(AppRootError::TerminalCloseState)
-                }
-            }
-            ClosePhase::Running(CloseStage::Cleanup) => {
-                let attempt = close
-                    .coordinator
-                    .current_attempt()
-                    .ok_or(AppRootError::TerminalCloseState)?;
-                self.terminal_close_batches
-                    .get_mut(&batch_id)
-                    .expect("批量关闭刚读取必须仍存在")
-                    .coordinator
-                    .recovery_cleaned(attempt)
-                    .map_err(|_| AppRootError::TerminalCloseState)?;
-                self.destroy_closed_batch(batch_id, cx);
-                Ok(())
-            }
-            ClosePhase::Running(CloseStage::Save) => {
-                self.start_batch_save(batch_id, cx);
-                Ok(())
-            }
-            ClosePhase::Running(CloseStage::CommitState)
-            | ClosePhase::Idle
-            | ClosePhase::Failed(_)
-            | ClosePhase::Completed => Ok(()),
-            ClosePhase::Running(_) => Err(AppRootError::TerminalCloseState),
-        }
-    }
-
-    fn drive_batch_close_persisted(
-        &mut self,
-        batch_id: Uuid,
-        cx: &mut Context<'_, Self>,
-    ) -> Result<(), AppRootError> {
-        let Some(close) = self.terminal_close_batches.get(&batch_id) else {
-            return Ok(());
-        };
-        match close.coordinator.phase() {
-            ClosePhase::Running(CloseStage::StopPty) => {
-                if close.stop_observations.len() == close.members.len() {
-                    self.start_batch_advance(batch_id, CloseCommitStatus::PtyStopped, cx);
-                } else if close.stop_observations.is_empty() {
-                    self.start_batch_stop(batch_id, cx);
-                } else {
-                    return Err(AppRootError::TerminalCloseState);
-                }
-                Ok(())
-            }
-            ClosePhase::Running(CloseStage::Cleanup) => {
-                let status = close
-                    .persisted
-                    .as_ref()
-                    .map(|persisted| persisted.commit_status)
-                    .ok_or(AppRootError::TerminalCloseState)?;
-                match status {
-                    CloseCommitStatus::PtyStopped => {
-                        self.start_batch_advance(batch_id, CloseCommitStatus::CleanupCommitted, cx);
-                        Ok(())
-                    }
-                    CloseCommitStatus::CleanupCommitted => {
-                        self.start_batch_advance(batch_id, CloseCommitStatus::Completed, cx);
-                        Ok(())
-                    }
-                    _ => Err(AppRootError::TerminalCloseState),
-                }
-            }
-            ClosePhase::Running(CloseStage::Save) => {
-                self.start_batch_save(batch_id, cx);
-                Ok(())
-            }
-            ClosePhase::Running(CloseStage::CommitState)
-            | ClosePhase::Idle
-            | ClosePhase::Failed(_)
-            | ClosePhase::Completed => Ok(()),
-            ClosePhase::Running(_) => Err(AppRootError::TerminalCloseState),
-        }
-    }
-
-    /// 全部 session 在后台依次 join；每个成员的已消费事实只由显式重试复用。
-    fn start_batch_stop(&mut self, batch_id: Uuid, cx: &mut Context<'_, Self>) {
-        let Some(close) = self.terminal_close_batches.get(&batch_id) else {
-            return;
-        };
-        let Some(attempt) = close.coordinator.current_attempt() else {
-            return;
-        };
-        let terminals = close.members.keys().copied().collect::<Vec<_>>();
-        let registry = std::rc::Rc::clone(&self.terminals);
-        let executor = cx.background_executor().clone();
-        let registration =
-            self.tasks
-                .register_with_new(TaskId::TerminalCloseBatch(batch_id), move || {
-                    let sessions = terminals
-                        .into_iter()
-                        .map(|terminal_id| {
-                            let session =
-                                super::commands::take_terminal_worker(&registry, terminal_id);
-                            (terminal_id, session)
-                        })
-                        .collect::<Vec<_>>();
-                    let stop = executor.spawn(async move {
-                        sessions
-                            .into_iter()
-                            .map(|(terminal_id, session)| {
-                                let result = match session {
-                                    Some(session) => session.shutdown(),
-                                    None => Ok(()),
-                                };
-                                (terminal_id, result)
-                            })
-                            .collect::<Vec<_>>()
-                    });
-                    cx.spawn(async move |this, cx| {
-                        let result = stop.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_batch_stop(batch_id, attempt, result, cx);
-                        });
-                    })
-                });
-        if registration.is_err() {
-            log::debug!("batch terminal stop already scheduled");
-        }
-    }
-
-    fn finish_batch_stop(
-        &mut self,
-        batch_id: Uuid,
-        attempt: CloseAttempt,
-        result: Vec<(TerminalId, std::thread::Result<()>)>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(close) = self.terminal_close_batches.get(&batch_id) else {
-            return;
-        };
-        if close.coordinator.current_attempt() != Some(attempt) {
-            return;
-        }
-        let expected = close.members.keys().copied().collect::<BTreeSet<_>>();
-        let actual = result
-            .iter()
-            .map(|(terminal_id, _)| *terminal_id)
-            .collect::<BTreeSet<_>>();
-        if actual != expected || result.len() != expected.len() {
-            self.tasks.complete(TaskId::TerminalCloseBatch(batch_id));
-            self.fail_batch_close_outcome_unknown(batch_id, attempt);
-            log::warn!("batch terminal stop receipt has an invalid member set");
-            cx.notify();
-            return;
-        }
-        self.tasks.complete(TaskId::TerminalCloseBatch(batch_id));
-        let close = self
-            .terminal_close_batches
-            .get_mut(&batch_id)
-            .expect("批量关闭刚读取必须仍存在");
-        let mut failed = false;
-        for (terminal_id, observation) in result {
-            if !close.members.contains_key(&terminal_id) {
-                failed = true;
-                continue;
-            }
-            close.stop_observations.insert(
-                terminal_id,
-                match observation {
-                    Ok(()) => PtyStopObservation::Stopped,
-                    Err(_) => {
-                        failed = true;
-                        PtyStopObservation::Panicked
-                    }
-                },
+            super::events::notify_document_save_error(
+                &crate::text_document::SaveError::Io(std::io::Error::other(
+                    "批量关闭前的文档保存失败",
+                )),
+                cx,
             );
-        }
-        if close.stop_observations.len() != close.members.len() {
-            failed = true;
-        }
-        if failed {
-            close.unresolved_failure = true;
-            let _ = close.coordinator.fail(attempt);
-            log::warn!("batch terminal PTY worker terminated abnormally");
             cx.notify();
             return;
         }
-        let _ = self.drive_batch_close(batch_id, cx);
-    }
-
-    fn start_batch_advance(
-        &mut self,
-        batch_id: Uuid,
-        next: CloseCommitStatus,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let (writer, current, attempt) = {
-            let Some(close) = self.terminal_close_batches.get(&batch_id) else {
-                return;
-            };
-            let Some(attempt) = close.coordinator.current_attempt() else {
-                return;
-            };
-            let Some(current) = close.persisted.clone() else {
-                return;
-            };
-            let Some(writer) = self.project_writer.clone() else {
-                return;
-            };
-            (writer, current, attempt)
-        };
-        let response = match writer.advance_close_intent(&current, next) {
-            Ok(response) => response,
-            Err(error) => {
-                if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
-                    close.unresolved_failure = true;
-                    let _ = close.coordinator.fail(attempt);
-                }
-                log::warn!("batch close advance request failed: {error}");
-                super::events::notify_workspace_write_failed(cx);
-                cx.notify();
-                return;
-            }
-        };
-        let executor = cx.background_executor().clone();
-        let registration =
-            self.tasks
-                .register_with_new(TaskId::TerminalCloseBatch(batch_id), move || {
-                    let advance = executor.spawn(async move { response.recv() });
-                    cx.spawn(async move |this, cx| {
-                        let result = advance.await;
-                        let _ = this.update(cx, |root, cx| {
-                            root.finish_batch_advance(batch_id, attempt, next, result, cx);
-                        });
-                    })
-                });
-        if registration.is_err() {
-            self.fail_batch_close_outcome_unknown(batch_id, attempt);
-        }
-    }
-
-    fn finish_batch_advance(
-        &mut self,
-        batch_id: Uuid,
-        attempt: CloseAttempt,
-        next: CloseCommitStatus,
-        result: Result<Result<PersistedCloseIntent, CloseStoreError>, std::sync::mpsc::RecvError>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(close) = self.terminal_close_batches.get(&batch_id) else {
-            return;
-        };
-        if close.coordinator.current_attempt() != Some(attempt) {
-            return;
-        }
-        let stage_matches = matches!(
-            (next, close.coordinator.phase()),
-            (
-                CloseCommitStatus::PtyStopped,
-                ClosePhase::Running(CloseStage::StopPty)
-            ) | (
-                CloseCommitStatus::CleanupCommitted | CloseCommitStatus::Completed,
-                ClosePhase::Running(CloseStage::Cleanup)
-            )
-        );
-        if !stage_matches {
-            return;
-        }
-        let Some(current) = &close.persisted else {
-            return;
-        };
-        let expected_previous = match next {
-            CloseCommitStatus::PtyStopped => CloseCommitStatus::StateCommitted,
-            CloseCommitStatus::CleanupCommitted => CloseCommitStatus::PtyStopped,
-            CloseCommitStatus::Completed => CloseCommitStatus::CleanupCommitted,
-            _ => return,
-        };
-        if current.commit_status != expected_previous {
-            return;
-        }
-        if let Ok(Ok(updated)) = &result
-            && (updated.commit_status != next || !same_close_fact(current, updated))
-        {
-            return;
-        }
-        self.tasks.complete(TaskId::TerminalCloseBatch(batch_id));
-        match result {
-            Ok(Ok(updated)) if updated.commit_status == next => {
-                let close = self
-                    .terminal_close_batches
-                    .get_mut(&batch_id)
-                    .expect("批量关闭刚读取必须仍存在");
-                close.persisted = Some(updated);
-                match next {
-                    CloseCommitStatus::PtyStopped => {
-                        if close.coordinator.pty_stopped(attempt).is_err() {
-                            self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                            return;
-                        }
-                    }
-                    CloseCommitStatus::CleanupCommitted => {}
-                    CloseCommitStatus::Completed => {
-                        if close.coordinator.recovery_cleaned(attempt).is_err() {
-                            self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                            return;
-                        }
-                        self.destroy_closed_batch(batch_id, cx);
-                        return;
-                    }
-                    _ => {
-                        self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                        return;
-                    }
-                }
-                let _ = self.drive_batch_close_persisted(batch_id, cx);
-            }
-            Ok(Ok(_)) => self.fail_batch_close_outcome_unknown(batch_id, attempt),
-            Ok(Err(error)) => {
-                if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
-                    close.unresolved_failure = true;
-                    let _ = close.coordinator.fail(attempt);
-                }
-                log::warn!("batch close advancement failed: {error}");
-                super::events::notify_workspace_write_failed(cx);
-                cx.notify();
-            }
-            Err(_) => {
-                log::warn!("batch close advancement outcome is unknown");
-                self.fail_batch_close_outcome_unknown(batch_id, attempt);
-                super::events::notify_workspace_write_failed(cx);
-            }
-        }
-    }
-
-    fn fail_batch_close_outcome_unknown(&mut self, batch_id: Uuid, attempt: CloseAttempt) {
+        let window = close.window;
         if let Some(close) = self.terminal_close_batches.get_mut(&batch_id) {
-            close.outcome_unknown = true;
-            close.unresolved_failure = true;
-            let _ = close.coordinator.fail(attempt);
+            close.phase = CloseOperationPhase::Committing;
         }
-    }
-
-    fn detach_batch_terminals(
-        &mut self,
-        batch_id: Uuid,
-        preferred_panel: Option<PanelId>,
-        divider_focus_removed: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        let Some(close) = self.terminal_close_batches.get(&batch_id) else {
-            return;
-        };
-        let panels = close
-            .panels
-            .iter()
-            .map(|(_, panel)| *panel)
-            .collect::<Vec<_>>();
-        self.detach_panels(
-            close.project_id,
-            &panels,
-            preferred_panel,
-            divider_focus_removed,
-            window,
-            cx,
-        );
-    }
-
-    fn destroy_closed_batch(&mut self, batch_id: Uuid, cx: &mut Context<'_, Self>) {
-        let Some(close) = self.remove_batch_registration(batch_id) else {
-            return;
-        };
-        let panel_ids = close
-            .panels
-            .iter()
-            .map(|(_, panel)| *panel)
-            .collect::<BTreeSet<_>>();
-        if let Some(project) = self.projects.get(&close.project_id) {
-            project.update(cx, |project, _| {
-                project
-                    .panels
-                    .retain(|panel_id, _| !panel_ids.contains(panel_id));
-                if project
-                    .focused_panel
-                    .is_some_and(|panel_id| panel_ids.contains(&panel_id))
-                {
-                    project.focused_panel = None;
-                }
+        if self.project_writer.is_some() {
+            if let Err(error) = self.start_batch_commit(batch_id, cx) {
+                log::warn!("batch close commit after save failed: {error}");
+            }
+        } else {
+            let result = window.update(cx, |_, window, cx_app| {
+                self.complete_batch_close_memory_cleanup(batch_id, window, cx_app)
             });
-        }
-        // 面板销毁同时释放 Hooks 草稿、文档、AgentHub 关联与任务栏进度。
-        for panel_id in &panel_ids {
-            self.forget_panel_runtime(*panel_id, cx);
-            self.discard_panel_hooks_for_close(*panel_id, cx);
+            if let Ok(Some(cleanup)) = result {
+                self.finish_batch_cleanup_panels(cleanup, batch_id, cx);
+            }
         }
         cx.notify();
+    }
+
+    pub(super) fn document_close_grants(
+        &self,
+        entries: &[DocumentCloseEntry],
+    ) -> BTreeMap<DocumentId, Vec<slterm_path::PathGrant>> {
+        entries
+            .iter()
+            .filter(|entry| entry.decision == CloseDecision::Save)
+            .map(|entry| (entry.document_id, self.document_grants(entry.document_id)))
+            .collect()
     }
 }

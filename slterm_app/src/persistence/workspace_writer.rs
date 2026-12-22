@@ -1,6 +1,6 @@
-//! `workspace.db` 的专用写线程、ViewState 与项目聚合去抖调度。
+//! 工作区状态文件的专用写线程、ViewState 与项目聚合去抖调度。
 //!
-//! 前台只提交不可变状态；SQLite 连接、失败待写副本与退出冲刷均由写线程独占。
+//! 前台只提交不可变状态；存储连接、失败待写副本与退出冲刷均由写线程独占。
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -12,14 +12,10 @@ use std::time::{Duration, Instant};
 use slterm_path::AppPaths;
 use slterm_sidebar::SidebarState;
 use slterm_workspace::{
-    CloseScope, ProjectId, ProjectSnapshot, SideViewId, ViewKey, ViewKeyError, ViewState,
-    ViewStateError, ViewStateRegistry,
+    ProjectId, ProjectSnapshot, SideViewId, ViewKey, ViewKeyError, ViewState, ViewStateError,
+    ViewStateRegistry,
 };
 
-use super::close::{
-    CloseCommitError, CloseCommitStatus, CloseStoreError, PersistedCloseIntent,
-    ProjectCleanupError, StartupCloseAdvanceError, StartupCloseAdvanceOutcome,
-};
 use super::database::DatabaseError;
 use super::journal::{
     JournalError, JournalRegistration, JournalStatus, JournalStep, ManagedJournal,
@@ -28,7 +24,7 @@ use super::metadata::MetadataError;
 use super::project::ProjectStoreError;
 use super::sidebar::SidebarStateStoreError;
 use super::startup::abandon::AbandonError;
-use super::startup::{ForceExitOutcome, MaintenanceError, MaintenanceStage};
+use super::startup::{MaintenanceError, MaintenanceStage};
 use super::view_state::{ViewStateStoreError, remove_project_from_side_view_state};
 use super::window_geometry::WindowGeometryStoreError;
 use super::workspace::WorkspaceDatabase;
@@ -102,7 +98,6 @@ impl fmt::Display for WorkspaceWriterError {
             Self::MaintenanceNeedsAttention(stage) => {
                 let stage = match stage {
                     MaintenanceStage::Journal => "Journal",
-                    MaintenanceStage::CloseIntents => "关闭意图",
                 };
                 write!(formatter, "工作区启动维护需要人工处理：{stage}")
             }
@@ -126,10 +121,6 @@ impl fmt::Display for WorkspaceWriterError {
 impl std::error::Error for WorkspaceWriterError {}
 
 enum Command {
-    AdvanceStartupCloseFacts {
-        registry: Arc<ViewStateRegistry>,
-        response: SyncSender<Result<StartupCloseAdvanceOutcome, StartupCloseAdvanceError>>,
-    },
     SaveViewState {
         key_json: String,
         key: ViewKey,
@@ -140,7 +131,7 @@ enum Command {
         response: SyncSender<Result<bool, ViewStateStoreError>>,
     },
     PrepareForceExit {
-        response: SyncSender<Result<ForceExitOutcome, AbandonError>>,
+        response: SyncSender<Result<(), AbandonError>>,
     },
     ShutdownDiscard {
         response: SyncSender<Result<(), WorkspaceWriterError>>,
@@ -152,25 +143,11 @@ enum Command {
         snapshot: Box<ProjectSnapshot>,
         response: SyncSender<Result<(), ProjectStoreError>>,
     },
-    CommitCloseIntent {
+    CommitProjectRemoval {
         snapshot: Box<ProjectSnapshot>,
-        registration: Box<PersistedCloseIntent>,
-        response: SyncSender<Result<PersistedCloseIntent, CloseCommitError>>,
-    },
-    CommitProjectCloseIntent {
-        snapshot: Box<ProjectSnapshot>,
-        registration: Box<PersistedCloseIntent>,
-        response: SyncSender<Result<PersistedCloseIntent, CloseCommitError>>,
-    },
-    CleanupProjectClose {
-        current: Box<PersistedCloseIntent>,
+        project_id: ProjectId,
         registry: Arc<ViewStateRegistry>,
-        response: SyncSender<Result<PersistedCloseIntent, ProjectCleanupError>>,
-    },
-    AdvanceCloseIntent {
-        current: Box<PersistedCloseIntent>,
-        next: CloseCommitStatus,
-        response: SyncSender<Result<PersistedCloseIntent, CloseStoreError>>,
+        response: SyncSender<Result<(), ProjectStoreError>>,
     },
     RegisterJournal {
         registration: Box<JournalRegistration>,
@@ -233,17 +210,6 @@ impl WorkspaceWriterClient {
         Ok(result)
     }
 
-    /// 启动后非阻塞请求唯一写线程推进可安全关闭事实。
-    pub(crate) fn advance_startup_close_facts(
-        &self,
-        registry: Arc<ViewStateRegistry>,
-    ) -> Result<
-        Receiver<Result<StartupCloseAdvanceOutcome, StartupCloseAdvanceError>>,
-        WorkspaceWriterError,
-    > {
-        self.request(|response| Command::AdvanceStartupCloseFacts { registry, response })
-    }
-
     /// 非阻塞提交最新 ViewState；调用方保留自己的内存状态，队列满时可稍后重试。
     pub(crate) fn save_view_state(
         &self,
@@ -254,10 +220,10 @@ impl WorkspaceWriterClient {
         self.send_command(command)
     }
 
-    /// 强制退出准备：归档成功后才清理未完成关闭事实。
+    /// 强制退出准备：先归档整库，再保持未正常退出标记。
     pub(crate) fn prepare_force_exit(
         &self,
-    ) -> Result<Receiver<Result<ForceExitOutcome, AbandonError>>, WorkspaceWriterError> {
+    ) -> Result<Receiver<Result<(), AbandonError>>, WorkspaceWriterError> {
         self.request(|response| Command::PrepareForceExit { response })
     }
 
@@ -282,7 +248,7 @@ impl WorkspaceWriterClient {
 
     /// 非阻塞请求立即提交项目快照；事务结果经容量 1 回执返回。
     ///
-    /// 供项目重定位等需要真实提交结果的路径使用；普通 UI 修改仍走
+    /// 供项目重定位与关闭提交等需要真实提交结果的路径使用；普通 UI 修改仍走
     /// [`Self::save_project_snapshot`] 的 2 秒去抖。
     pub(crate) fn commit_project_snapshot(
         &self,
@@ -294,57 +260,17 @@ impl WorkspaceWriterClient {
         })
     }
 
-    /// 非阻塞提交项目快照与关闭意图的原子组合事务，实际结果只经独立回执返回。
-    pub(crate) fn commit_close_intent(
+    /// 非阻塞原子移除项目：同一事务保存候选快照并清理项目视图与侧栏分区。
+    pub(crate) fn commit_project_removal(
         &self,
         snapshot: &ProjectSnapshot,
-        registration: &PersistedCloseIntent,
-    ) -> Result<Receiver<Result<PersistedCloseIntent, CloseCommitError>>, WorkspaceWriterError>
-    {
-        self.request(|response| Command::CommitCloseIntent {
-            snapshot: Box::new(snapshot.clone()),
-            registration: Box::new(registration.clone()),
-            response,
-        })
-    }
-
-    /// 非阻塞提交项目关闭初始事务，实际结果只经独立回执返回。
-    pub(crate) fn commit_project_close_intent(
-        &self,
-        snapshot: &ProjectSnapshot,
-        registration: &PersistedCloseIntent,
-    ) -> Result<Receiver<Result<PersistedCloseIntent, CloseCommitError>>, WorkspaceWriterError>
-    {
-        self.request(|response| Command::CommitProjectCloseIntent {
-            snapshot: Box::new(snapshot.clone()),
-            registration: Box::new(registration.clone()),
-            response,
-        })
-    }
-
-    /// 非阻塞清理项目关闭事实；ViewState schema 注册表随命令移交唯一写线程。
-    pub(crate) fn cleanup_project_close(
-        &self,
-        current: &PersistedCloseIntent,
+        project_id: ProjectId,
         registry: Arc<ViewStateRegistry>,
-    ) -> Result<Receiver<Result<PersistedCloseIntent, ProjectCleanupError>>, WorkspaceWriterError>
-    {
-        self.request(|response| Command::CleanupProjectClose {
-            current: Box::new(current.clone()),
+    ) -> Result<Receiver<Result<(), ProjectStoreError>>, WorkspaceWriterError> {
+        self.request(|response| Command::CommitProjectRemoval {
+            snapshot: Box::new(snapshot.clone()),
+            project_id,
             registry,
-            response,
-        })
-    }
-
-    /// 非阻塞推进关闭头状态；旧状态、指纹与当前世代由唯一写线程复核。
-    pub(crate) fn advance_close_intent(
-        &self,
-        current: &PersistedCloseIntent,
-        next: CloseCommitStatus,
-    ) -> Result<Receiver<Result<PersistedCloseIntent, CloseStoreError>>, WorkspaceWriterError> {
-        self.request(|response| Command::AdvanceCloseIntent {
-            current: Box::new(current.clone()),
-            next,
             response,
         })
     }
@@ -678,12 +604,12 @@ struct PendingWrites {
 }
 
 #[derive(Default)]
-struct PendingProjectCleanup {
+struct PendingProjectRemoval {
     discarded_view_keys: Vec<String>,
     changed_side_views: Vec<(String, ViewState)>,
 }
 
-impl PendingProjectCleanup {
+impl PendingProjectRemoval {
     fn apply(self, pending: &mut PendingWrites) {
         pending.project_snapshot = None;
         for key_json in self.discarded_view_keys {
@@ -698,15 +624,15 @@ impl PendingProjectCleanup {
 }
 
 /// 预先计算待写副本清理，确保数据库提交后不再发生可能失败的转换。
-fn prepare_pending_project_cleanup(
+fn prepare_pending_project_removal(
     pending: &PendingWrites,
     project_id: ProjectId,
     registry: &ViewStateRegistry,
-) -> Result<PendingProjectCleanup, ProjectCleanupError> {
-    let mut cleanup = PendingProjectCleanup::default();
+) -> Result<PendingProjectRemoval, ProjectStoreError> {
+    let mut removal = PendingProjectRemoval::default();
     for (key_json, pending_view) in &pending.view_states {
         if pending_view.key.project_id() == Some(project_id) {
-            cleanup.discarded_view_keys.push(key_json.clone());
+            removal.discarded_view_keys.push(key_json.clone());
             continue;
         }
         let ViewKey::SideView { side_view_id } = &pending_view.key else {
@@ -724,12 +650,22 @@ fn prepare_pending_project_cleanup(
             project_id,
             registry,
         )
-        .map_err(ProjectCleanupError::ViewState)?
+        .map_err(ProjectStoreError::ViewState)?
         {
-            cleanup.changed_side_views.push((key_json.clone(), state));
+            removal.changed_side_views.push((key_json.clone(), state));
         }
     }
-    Ok(cleanup)
+    Ok(removal)
+}
+
+fn injected_close_commit_failure() -> Option<ProjectStoreError> {
+    #[cfg(test)]
+    if super::workspace::test_faults::take_close_commit_failure() {
+        return Some(ProjectStoreError::Database(DatabaseError::Io(
+            std::io::Error::other("injected close commit failure"),
+        )));
+    }
+    None
 }
 
 fn run(
@@ -774,11 +710,6 @@ fn run(
             continue;
         };
         match command {
-            Command::AdvanceStartupCloseFacts { registry, response } => {
-                let archive_dir = paths.local_root().join("recovery-abandon");
-                let result = store.advance_startup_close_facts(&archive_dir, &registry);
-                let _ = response.send(result);
-            }
             Command::SaveViewState {
                 key_json,
                 key,
@@ -832,81 +763,45 @@ fn run(
                 });
             }
             Command::CommitProjectSnapshot { snapshot, response } => {
-                // 立即事务仅在成功后清除同代去抖副本；失败保留旧副本供重试。
-                let result = store.save_project_snapshot(&snapshot);
-                if result.is_ok() {
-                    pending.project_snapshot = None;
-                }
-                let _ = response.send(result);
-            }
-            Command::CommitCloseIntent {
-                snapshot,
-                registration,
-                response,
-            } => {
+                // 立即提交前先排空终态，避免旧终态副本在提交后反写覆盖。
                 drain_final_states(&final_states, &mut pending);
-                let result = store.commit_close_intent(&snapshot, &registration);
+                let result = match injected_close_commit_failure() {
+                    Some(error) => Err(error),
+                    None => store.save_project_snapshot(&snapshot),
+                };
                 if result.is_ok() {
-                    // 关闭快照已成为最新事实，旧普通与终态副本不得随后反写。
                     pending.project_snapshot = None;
                 }
                 let _ = response.send(result);
             }
-            Command::CommitProjectCloseIntent {
+            Command::CommitProjectRemoval {
                 snapshot,
-                registration,
-                response,
-            } => {
-                drain_final_states(&final_states, &mut pending);
-                let result = store.commit_project_close_intent(&snapshot, &registration);
-                if result.is_ok() {
-                    // 中间保留事实同样不能被旧项目快照覆盖。
-                    pending.project_snapshot = None;
-                }
-                let _ = response.send(result);
-            }
-            Command::CleanupProjectClose {
-                current,
+                project_id,
                 registry,
                 response,
             } => {
                 drain_final_states(&final_states, &mut pending);
-                let prepared = match current.scope {
-                    CloseScope::Project { project_id } => {
-                        prepare_pending_project_cleanup(&pending, project_id, &registry)
-                    }
-                    _ => Ok(PendingProjectCleanup::default()),
-                };
+                let prepared = prepare_pending_project_removal(&pending, project_id, &registry);
                 let result = match prepared {
-                    Ok(prepared) => {
-                        let archive_dir = paths.local_root().join("recovery-abandon");
-                        let result = store.cleanup_project_close_with_archive(
-                            &current,
-                            &registry,
-                            Some(&archive_dir),
-                        );
-                        if result.is_ok() {
-                            // 磁盘与待写副本同步删除，旧 SideView 分区不得复活。
-                            prepared.apply(&mut pending);
+                    Ok(prepared) => match injected_close_commit_failure() {
+                        Some(error) => Err(error),
+                        None => {
+                            let archive_dir = paths.local_root().join("recovery-abandon");
+                            let result = store.commit_project_removal(
+                                &snapshot,
+                                project_id,
+                                &registry,
+                                Some(&archive_dir),
+                            );
+                            if result.is_ok() {
+                                // 磁盘与待写副本同步删除，旧 SideView 分区不得复活。
+                                prepared.apply(&mut pending);
+                            }
+                            result
                         }
-                        result
-                    }
+                    },
                     Err(error) => Err(error),
                 };
-                let _ = response.send(result);
-            }
-            Command::AdvanceCloseIntent {
-                current,
-                next,
-                response,
-            } => {
-                let result = store.advance_close_intent(
-                    &current.close_id,
-                    current.commit_status,
-                    next,
-                    current.intent.fingerprint(),
-                    &current.store_epoch,
-                );
                 let _ = response.send(result);
             }
             Command::RegisterJournal {

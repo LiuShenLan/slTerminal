@@ -14,6 +14,7 @@ mod build_directory_notice;
 pub(crate) mod close_coordinator;
 mod close_decision;
 mod close_failure;
+pub(crate) use close_failure::CloseFailureStage;
 pub(crate) mod command_registry;
 mod commands;
 mod commit;
@@ -81,7 +82,6 @@ mod settings_tasks_page;
 mod settings_unfinished;
 mod side_view;
 mod sidebar_drag;
-mod startup_maintenance;
 pub(crate) use side_view::workspace_view_state_registry;
 mod side_view_host;
 mod side_view_reset;
@@ -376,8 +376,6 @@ pub(crate) struct AppRootServices {
     pub(crate) shell_events: std::sync::mpsc::SyncSender<crate::app_shell::SltermShellEvent>,
     /// 退出卸载端口；窗口关闭前停止自愈 watcher 并移除自有 CLI hooks。
     pub(crate) hooks_exit: Option<std::sync::Arc<dyn crate::ai_hook::HookExitPort>>,
-    /// 启动维护对未完成关闭事实的分类计数。
-    pub(crate) startup_close_report: crate::persistence::startup::CloseIntentReport,
     /// 启动期唯一一次解析得到的原始设置，设置状态不得再触盘分叉。
     pub(crate) raw_settings: slterm_settings::RawSettings,
 }
@@ -463,15 +461,6 @@ pub(crate) struct AppRoot {
     pub(crate) titlebar_system_menu_requests: usize,
     side_view_roots_generation: Option<u64>,
     project_writer: Option<WorkspaceWriterClient>,
-    startup_close_report: crate::persistence::startup::CloseIntentReport,
-    startup_close_advance: Option<
-        std::sync::mpsc::Receiver<
-            Result<
-                crate::persistence::close::StartupCloseAdvanceOutcome,
-                crate::persistence::close::StartupCloseAdvanceError,
-            >,
-        >,
-    >,
     snapshot_client: Option<crate::persistence::document_snapshot::writer::DocumentSnapshotClient>,
     snapshot_run_id: String,
     store_epoch: Option<String>,
@@ -485,7 +474,6 @@ pub(crate) struct AppRoot {
     global_close: Option<GlobalCloseClient>,
     terminal_closes: BTreeMap<slterm_workspace::TerminalId, terminal_close::LocalTerminalClose>,
     terminal_close_batches: BTreeMap<uuid::Uuid, batch_close::LocalTerminalBatchClose>,
-    pending_batch_commits: std::collections::BTreeSet<uuid::Uuid>,
     terminal_close_batch_members: BTreeMap<slterm_workspace::TerminalId, uuid::Uuid>,
     next_terminal_close_sequence: u64,
     project_closes: BTreeMap<ProjectId, project_close::LocalProjectClose>,
@@ -817,7 +805,6 @@ impl AppRoot {
         let snapshot_client = services.snapshot_client.clone();
         let snapshot_run_id = services.snapshot_run_id.clone();
         let shell_events = services.shell_events.clone();
-        let startup_close_report = services.startup_close_report;
         let mut root = Self::with_launcher(
             panel_ids,
             shell,
@@ -850,8 +837,6 @@ impl AppRoot {
         }
         // 别名识别不依赖 Agent 页面首次打开：启动后即后台装载 agent_files 段。
         root.ensure_agent_files_config_loading(cx);
-        root.startup_close_report = startup_close_report;
-        root.request_startup_close_advance(cx);
         root
     }
 
@@ -1040,8 +1025,6 @@ impl AppRoot {
             titlebar_system_menu_requests: 0,
             side_view_roots_generation: None,
             project_writer,
-            startup_close_report: Default::default(),
-            startup_close_advance: None,
             snapshot_client: None,
             snapshot_run_id: String::new(),
             store_epoch,
@@ -1055,7 +1038,6 @@ impl AppRoot {
             global_close,
             terminal_closes: BTreeMap::new(),
             terminal_close_batches: BTreeMap::new(),
-            pending_batch_commits: std::collections::BTreeSet::new(),
             terminal_close_batch_members: BTreeMap::new(),
             next_terminal_close_sequence: 0,
             project_closes: BTreeMap::new(),

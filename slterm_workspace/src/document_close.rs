@@ -1,20 +1,16 @@
-//! 从统一工作区快照收集 Document 关闭对象与内容决定。
+//! 从统一工作区快照收集 Document 关闭决定。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use slterm_document::{DocumentId, DocumentRegistry};
 
-use crate::{
-    CloseDecision, CloseObject, CloseTarget, ClosedViews, ProjectCommandError, ProjectSnapshot,
-    ViewKey,
-};
+use crate::{CloseDecision, ProjectSnapshot, ViewKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentCloseError {
     DuplicateView,
     ViewNotFound,
-    MissingDocument(DocumentId),
     MissingDecision(DocumentId),
     ExternalReference(DocumentId),
     UnexpectedDecision(DocumentId),
@@ -25,7 +21,6 @@ impl fmt::Display for DocumentCloseError {
         match self {
             Self::DuplicateView => formatter.write_str("关闭集合包含重复视图"),
             Self::ViewNotFound => formatter.write_str("关闭视图不在当前工作区快照中"),
-            Self::MissingDocument(_) => formatter.write_str("关闭视图缺少运行 Document"),
             Self::MissingDecision(_) => {
                 formatter.write_str("最后引用的脏 Document 缺少保存或丢弃决定")
             }
@@ -38,6 +33,14 @@ impl fmt::Display for DocumentCloseError {
 }
 
 impl std::error::Error for DocumentCloseError {}
+
+/// 一个在关闭集合内被引用且存在运行会话的 Document 的最终处置与输入代次。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DocumentCloseEntry {
+    pub document_id: DocumentId,
+    pub generation: u64,
+    pub decision: CloseDecision,
+}
 
 struct ClosingScope {
     unique: Vec<ViewKey>,
@@ -105,13 +108,13 @@ pub fn last_reference_dirty_documents(
     Ok(required)
 }
 
-/// 按 Document 去重收集；返回对象直接进入统一 CloseIntent<CloseTarget>。
+/// 按 Document 去重收集最终处置；返回对象只供应用执行保存、代次校验与关闭提交。
 pub fn collect_document_close(
     snapshot: &ProjectSnapshot,
     registry: &DocumentRegistry,
     closing: &[ViewKey],
     decisions: &BTreeMap<DocumentId, CloseDecision>,
-) -> Result<Vec<CloseObject<CloseTarget>>, DocumentCloseError> {
+) -> Result<Vec<DocumentCloseEntry>, DocumentCloseError> {
     let scope = closing_scope(snapshot, closing)?;
     let required: BTreeSet<DocumentId> = scope
         .documents
@@ -138,19 +141,14 @@ pub fn collect_document_close(
             return Err(DocumentCloseError::UnexpectedDecision(*id));
         }
     }
-    let unique = &scope.unique;
-    let all_views = &scope.all_views;
-
-    let mut objects = Vec::new();
-    for id in scope.documents {
+    let mut entries = Vec::new();
+    for id in &scope.documents {
+        let id = *id;
         // 无 Registry Session 的恢复占位随布局关闭，不参与关闭决定。
         let Some(session) = registry.session(id) else {
             continue;
         };
-        let has_external_reference = all_views
-            .iter()
-            .any(|view| view_document(view) == Some(id) && !unique.contains(view));
-        let decision = if has_external_reference {
+        let decision = if has_external_reference(&scope, id) {
             CloseDecision::NotRequired
         } else if session.is_dirty() {
             match decisions.get(&id).copied() {
@@ -162,59 +160,17 @@ pub fn collect_document_close(
         } else {
             CloseDecision::NotRequired
         };
-        objects.push(CloseObject {
-            id: CloseTarget::Document(id),
+        entries.push(DocumentCloseEntry {
+            document_id: id,
             generation: session.mutation_generation(),
             decision,
         });
     }
-    Ok(objects)
-}
-
-/// 同一关闭提交的收集与移除绑定：既返回实际移除的 [`ClosedViews`]，也返回
-/// 以同一 `closing` 集合收集的关闭对象，二者不可能因调用方传参分叉。
-pub fn close_views_and_collect(
-    snapshot: &ProjectSnapshot,
-    registry: &DocumentRegistry,
-    closing: &[ViewKey],
-    decisions: &BTreeMap<DocumentId, CloseDecision>,
-) -> Result<(ProjectSnapshot, ClosedViews, Vec<CloseObject<CloseTarget>>), CloseViewsError> {
-    let objects = collect_document_close(snapshot, registry, closing, decisions)?;
-    let (candidate, closed) = snapshot.without_views(closing)?;
-    Ok((candidate, closed, objects))
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CloseViewsError {
-    Document(DocumentCloseError),
-    Snapshot(ProjectCommandError),
-}
-
-impl fmt::Display for CloseViewsError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Document(error) => error.fmt(formatter),
-            Self::Snapshot(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl std::error::Error for CloseViewsError {}
-
-impl From<DocumentCloseError> for CloseViewsError {
-    fn from(error: DocumentCloseError) -> Self {
-        Self::Document(error)
-    }
-}
-
-impl From<ProjectCommandError> for CloseViewsError {
-    fn from(error: ProjectCommandError) -> Self {
-        Self::Snapshot(error)
-    }
+    Ok(entries)
 }
 
 /// 关闭集合内视图引用的全部 Document；与收集器共用同一视图映射。
-pub fn documents_in_views(views: &[ViewKey]) -> std::collections::BTreeSet<DocumentId> {
+pub fn documents_in_views(views: &[ViewKey]) -> BTreeSet<DocumentId> {
     views.iter().filter_map(view_document).collect()
 }
 
@@ -244,7 +200,7 @@ mod tests {
     };
     use slterm_path::{CanonicalPath, ResolvedPath};
 
-    use super::{CloseTarget, collect_document_close};
+    use super::{DocumentCloseEntry, collect_document_close};
 
     const DOCUMENT: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
     const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b";
@@ -311,7 +267,7 @@ mod tests {
         registry: &DocumentRegistry,
         closing: &[ViewKey],
         decisions: &[(DocumentId, CloseDecision)],
-    ) -> Result<Vec<crate::CloseObject<CloseTarget>>, super::DocumentCloseError> {
+    ) -> Result<Vec<DocumentCloseEntry>, super::DocumentCloseError> {
         let decisions = decisions.iter().copied().collect::<BTreeMap<_, _>>();
         collect_document_close(snapshot, registry, closing, &decisions)
     }
@@ -357,7 +313,7 @@ mod tests {
 
         let partial = collect(&snapshot, &registry, std::slice::from_ref(&editor), &[]).unwrap();
         assert_eq!(partial.len(), 1);
-        assert_eq!(partial[0].id, CloseTarget::Document(id));
+        assert_eq!(partial[0].document_id, id);
         assert_eq!(partial[0].decision, CloseDecision::NotRequired);
 
         let all = collect(
@@ -369,6 +325,10 @@ mod tests {
         .unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].decision, CloseDecision::Save);
+        assert_eq!(
+            all[0].generation,
+            registry.session(id).unwrap().mutation_generation()
+        );
 
         let clean = documents(false);
         let (editor, markdown) = views();

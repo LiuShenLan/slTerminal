@@ -11,16 +11,12 @@ use slterm_document::{
     TextEdit, TextStateId,
 };
 use slterm_path::{CanonicalPath, ResolvedPath};
-use slterm_workspace::{
-    CloseDecision, CloseIntent, CloseObject, CloseScope, CloseTarget, ProjectRegistry,
-    ProjectSnapshot,
-};
+use slterm_workspace::{ProjectRegistry, ProjectSnapshot};
 
 use super::envelope::{DocumentSnapshot, SnapshotStoreError};
 use super::recovery::DocumentSnapshotRecoverer;
 use super::store::DocumentSnapshotStore;
 use super::writer::{DocumentSnapshotClient, SnapshotFlushReport};
-use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
 use crate::persistence::startup::recovery::SnapshotRecoverer;
 use crate::persistence::test_support::app_paths;
 use crate::platform::document_paths::DocumentPathResolver;
@@ -179,25 +175,6 @@ fn reauthorize(
     (location, registry)
 }
 
-fn close(id: DocumentId, status: CloseCommitStatus) -> PersistedCloseIntent {
-    PersistedCloseIntent {
-        save_completed: false,
-        close_id: "close-snapshot".to_owned(),
-        scope: CloseScope::ApplicationExit,
-        store_epoch: "epoch-test".to_owned(),
-        intent: CloseIntent::new(
-            vec![CloseObject {
-                id: CloseTarget::Document(id),
-                generation: 0,
-                decision: CloseDecision::Discard,
-            }],
-            [7; 32],
-        )
-        .unwrap(),
-        commit_status: status,
-    }
-}
-
 #[test]
 fn snapshot_envelope_round_trip_and_rejects_damage() {
     let (_registry, snapshot) = snapshot('a', "中文\ndraft\n");
@@ -229,10 +206,7 @@ fn corrupt_snapshot_is_preserved_for_quarantine() {
     *bytes.last_mut().unwrap() ^= 1;
     std::fs::write(&path, bytes).unwrap();
 
-    assert_eq!(
-        store.delete_closed(id, &close(id, CloseCommitStatus::StateCommitted)),
-        Err(SnapshotStoreError::Corrupt)
-    );
+    assert_eq!(store.delete_document(id), Err(SnapshotStoreError::Corrupt));
     assert!(path.exists());
 }
 

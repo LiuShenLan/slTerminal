@@ -31,7 +31,6 @@ pub(crate) enum SnapshotStoreError {
     Io(io::ErrorKind),
     Corrupt,
     QuotaExceeded,
-    CloseNotCommitted,
 }
 
 impl fmt::Display for SnapshotStoreError {
@@ -40,7 +39,6 @@ impl fmt::Display for SnapshotStoreError {
             Self::Io(_) => "快照文件读写失败",
             Self::Corrupt => "快照文件损坏或身份不一致",
             Self::QuotaExceeded => "快照配额不足，编辑现场仍保留在内存中",
-            Self::CloseNotCommitted => "关闭意图尚未提交，快照必须保留",
         })
     }
 }

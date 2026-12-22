@@ -1,6 +1,5 @@
-//! SQLite 持久化适配；生产调用只经专用后台所有者。
+//! 工作区状态持久化适配；生产调用只经专用后台所有者。
 
-pub(crate) mod close;
 pub(crate) mod database;
 pub(crate) mod document_snapshot;
 pub(crate) mod journal;

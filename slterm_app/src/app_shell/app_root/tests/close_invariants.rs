@@ -184,3 +184,45 @@ fn update_install_guard_is_cancelled_when_close_commit_fails(cx: &mut TestAppCon
     assert!(!updates.join("install-next.json").exists());
     fixture.shutdown(cx);
 }
+
+/// 强制退出归档整份工作区并保持未正常退出，随后停止 PTY 并拆窗。
+#[gpui::test]
+fn force_exit_archives_workspace_and_keeps_unclean_shutdown(cx: &mut TestAppContext) {
+    let (_temp, paths) = temp_paths();
+    let (root, mut window, state, runtime, panel) = open_local_close_root(cx, &paths);
+    window
+        .update(|window, cx| {
+            root.update(cx, |root, cx| {
+                root.open_close_failure(CloseFailureMode::Application, window, cx)
+            })
+        })
+        .unwrap();
+    request_force_exit(&root, &mut window);
+    wait_until(&mut window, cx, |_, cx| {
+        root.read_with(cx, |root, _| {
+            root.force_exit_prompt == ForceExitPrompt::Exiting
+        })
+    });
+    let archive_dir = paths.local_root().join("recovery-abandon");
+    let archived: Vec<_> = std::fs::read_dir(&archive_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    assert!(!archived.is_empty(), "强制退出必须先归档整份工作区");
+    assert!(!stored_clean_shutdown(&paths), "强制退出不得写正常退出事实");
+    wait_until(&mut window, cx, |_, _| {
+        matches!(
+            state
+                .borrow_mut()
+                .sessions
+                .get_mut(&panel.sequence())
+                .unwrap()
+                .try_recv(),
+            Ok(Msg::Shutdown)
+        )
+    });
+    drop(root);
+    window.run_until_parked();
+    runtime.force_shutdown().unwrap();
+}

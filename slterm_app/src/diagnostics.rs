@@ -31,8 +31,7 @@ impl DiagnosticSection {
 /// 封闭降级来源：健康与最后错误只从这里派生，不由调用方猜测。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiagnosticDegradation {
-    ApplicationClose(slterm_workspace::CloseStage),
-    ApplicationCloseOutcomeUnknown,
+    ApplicationClose(crate::app_shell::app_root::CloseFailureStage),
     StartupMaintenance(crate::persistence::startup::maintenance::MaintenanceStage),
     StartupWriterOpen,
     StartupWriterRecovery,
@@ -61,23 +60,20 @@ impl DiagnosticDegradation {
     pub(crate) const fn code(self) -> &'static str {
         match self {
             Self::ApplicationClose(stage) => match stage {
-                slterm_workspace::CloseStage::Collect => "application_close_collect",
-                slterm_workspace::CloseStage::Save => "application_close_save",
-                slterm_workspace::CloseStage::CommitState => "application_close_commit_state",
-                slterm_workspace::CloseStage::StopPty => "application_close_stop_pty",
-                slterm_workspace::CloseStage::Cleanup => "application_close_cleanup",
-                slterm_workspace::CloseStage::StopServices => "application_close_stop_services",
-                slterm_workspace::CloseStage::CommitCleanShutdown => {
+                crate::app_shell::app_root::CloseFailureStage::Save => "application_close_save",
+                crate::app_shell::app_root::CloseFailureStage::CommitState => {
+                    "application_close_commit_state"
+                }
+                crate::app_shell::app_root::CloseFailureStage::StopServices => {
+                    "application_close_stop_services"
+                }
+                crate::app_shell::app_root::CloseFailureStage::CommitCleanShutdown => {
                     "application_close_commit_clean_shutdown"
                 }
             },
-            Self::ApplicationCloseOutcomeUnknown => "application_close_outcome_unknown",
             Self::StartupMaintenance(stage) => match stage {
                 crate::persistence::startup::maintenance::MaintenanceStage::Journal => {
                     "startup_maintenance_journal"
-                }
-                crate::persistence::startup::maintenance::MaintenanceStage::CloseIntents => {
-                    "startup_maintenance_close_intents"
                 }
             },
             Self::StartupWriterOpen => "startup_writer_open",
@@ -107,7 +103,6 @@ impl DiagnosticDegradation {
     const fn priority(self) -> u8 {
         match self {
             Self::ApplicationClose(_) => 0,
-            Self::ApplicationCloseOutcomeUnknown => 1,
             Self::StartupMaintenance(_)
             | Self::StartupWriterOpen
             | Self::StartupWriterRecovery

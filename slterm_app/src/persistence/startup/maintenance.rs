@@ -3,20 +3,15 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use slterm_workspace::CloseScope;
-
-use crate::persistence::close::{CloseCommitStatus, CloseStoreError};
 use crate::persistence::database::DatabaseError;
 use crate::persistence::journal::{JournalError, JournalStatus, ManagedJournal};
 use crate::persistence::metadata::MetadataError;
-use crate::persistence::project::decode_snapshot;
 use crate::persistence::workspace::WorkspaceDatabase;
 
 /// 启动维护阶段；顺序即对账顺序。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MaintenanceStage {
     Journal,
-    CloseIntents,
 }
 
 /// 全部事实安全才放行；任一阶段需人工处理即停止。
@@ -26,19 +21,10 @@ pub(crate) enum MaintenanceOutcome {
     NeedsAttention { stage: MaintenanceStage },
 }
 
-/// 未完成关闭事实的启动分类计数；不进入硬阻断，writer 就绪后由 AppRoot 推进。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CloseIntentReport {
-    pub(crate) discard_before_commit: usize,
-    pub(crate) auto_advance: usize,
-    pub(crate) pending: usize,
-}
-
 /// 启动维护错误保留来源分类，展示不携带持久事实细节。
 #[derive(Debug)]
 pub(crate) enum MaintenanceError {
     Journal(JournalError),
-    Close(CloseStoreError),
     Database(DatabaseError),
     Metadata(MetadataError),
 }
@@ -47,7 +33,6 @@ impl fmt::Display for MaintenanceError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Journal(_) => "启动 Journal 对账失败",
-            Self::Close(_) => "启动关闭意图检查失败",
             Self::Database(_) => "启动维护存储检查失败",
             Self::Metadata(_) => "启动运行世代检查失败",
         })
@@ -58,7 +43,6 @@ impl std::error::Error for MaintenanceError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Journal(error) => Some(error),
-            Self::Close(error) => Some(error),
             Self::Database(error) => Some(error),
             Self::Metadata(error) => Some(error),
         }
@@ -68,12 +52,6 @@ impl std::error::Error for MaintenanceError {
 impl From<JournalError> for MaintenanceError {
     fn from(error: JournalError) -> Self {
         Self::Journal(error)
-    }
-}
-
-impl From<CloseStoreError> for MaintenanceError {
-    fn from(error: CloseStoreError) -> Self {
-        Self::Close(error)
     }
 }
 
@@ -118,7 +96,6 @@ pub(crate) struct MaintenanceRunner<'a> {
     store: &'a mut WorkspaceDatabase,
     store_epoch: String,
     recoverers: &'a JournalRecovererRegistry<'a>,
-    close_intents: CloseIntentReport,
 }
 
 impl<'a> MaintenanceRunner<'a> {
@@ -131,51 +108,11 @@ impl<'a> MaintenanceRunner<'a> {
             store,
             store_epoch: store_epoch.to_owned(),
             recoverers,
-            close_intents: CloseIntentReport::default(),
         }
-    }
-
-    /// 本次维护期对未完成关闭事实的分类结果。
-    pub(crate) const fn close_intent_report(&self) -> CloseIntentReport {
-        self.close_intents
     }
 
     pub(crate) fn run(&mut self) -> Result<MaintenanceOutcome, MaintenanceError> {
-        let journal = self.reconcile_journals()?;
-        if journal != MaintenanceOutcome::Ready {
-            return Ok(journal);
-        }
-        // 关闭事实只分类不清理；writer 就绪后由 AppRoot 经唯一写线程推进。
-        self.close_intents = self.classify_close_intents()?;
-        Ok(MaintenanceOutcome::Ready)
-    }
-
-    fn classify_close_intents(&mut self) -> Result<CloseIntentReport, MaintenanceError> {
-        let intents = self.store.unfinished_close_intents()?;
-        let mut report = CloseIntentReport::default();
-        for intent in intents {
-            match (intent.scope, intent.commit_status) {
-                (CloseScope::Project { project_id }, CloseCommitStatus::Collected) => {
-                    let exists = decode_snapshot(self.store.state.snapshot_json.as_deref())
-                        .map(|snapshot| snapshot.registry().project(project_id).is_some())
-                        .unwrap_or(false);
-                    if exists {
-                        report.discard_before_commit += 1;
-                    } else {
-                        report.pending += 1;
-                    }
-                }
-                (
-                    CloseScope::Project { .. },
-                    CloseCommitStatus::StateCommitted | CloseCommitStatus::PtyStopped,
-                )
-                | (_, CloseCommitStatus::CleanupCommitted) => {
-                    report.auto_advance += 1;
-                }
-                _ => report.pending += 1,
-            }
-        }
-        Ok(report)
+        self.reconcile_journals()
     }
 
     fn reconcile_journals(&mut self) -> Result<MaintenanceOutcome, MaintenanceError> {
@@ -302,11 +239,10 @@ mod tests {
     }
 
     #[test]
-    fn ready_maintenance_reports_no_close_intents() {
+    fn ready_maintenance_accepts_empty_journal_set() {
         let (_temp, mut store) = started_store();
         let recoverers = JournalRecovererRegistry::default();
         let mut runner = MaintenanceRunner::new(&mut store, EPOCH, &recoverers);
         assert_eq!(runner.run().unwrap(), MaintenanceOutcome::Ready);
-        assert_eq!(runner.close_intent_report(), CloseIntentReport::default());
     }
 }

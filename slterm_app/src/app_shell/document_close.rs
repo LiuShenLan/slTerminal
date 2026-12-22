@@ -6,7 +6,7 @@ use slterm_document::{
     DocumentId, DocumentRegistry, DocumentSaveReceipt, DocumentSaveRequest, SaveTransactionError,
 };
 use slterm_path::PathGrant;
-use slterm_workspace::{CloseDecision, CloseIntent, CloseTarget};
+use slterm_workspace::{CloseDecision, DocumentCloseEntry};
 
 use super::documents::DocumentSaveService;
 use crate::text_document::SaveError;
@@ -51,22 +51,20 @@ pub(crate) struct DocumentSaveWriteOutcome {
 /// 前台捕获不可变保存请求；Registry 从不移交后台。
 pub(crate) fn prepare_document_save_stage(
     registry: &mut DocumentRegistry,
-    intent: &CloseIntent<CloseTarget>,
+    decisions: &[DocumentCloseEntry],
     grants: &BTreeMap<DocumentId, Vec<PathGrant>>,
     current_authorization_generation: u64,
 ) -> PreparedDocumentSaveStage {
     let mut requests = Vec::new();
     let mut failures = Vec::new();
-    for object in intent.objects() {
-        let CloseTarget::Document(id) = object.id else {
-            continue;
-        };
-        if object.decision != CloseDecision::Save {
+    for entry in decisions {
+        if entry.decision != CloseDecision::Save {
             continue;
         }
+        let id = entry.document_id;
         if registry
             .session(id)
-            .is_none_or(|session| session.mutation_generation() != object.generation)
+            .is_none_or(|session| session.mutation_generation() != entry.generation)
         {
             failures.push(DocumentSaveFailure {
                 document_id: id,
@@ -154,17 +152,15 @@ pub(crate) fn complete_document_save_stage(
 /// 所有待提交关闭（包括 Discard）都不得越过已经变化的 Document 代次。
 pub(crate) fn validate_document_close_generations(
     registry: &DocumentRegistry,
-    intent: &CloseIntent<CloseTarget>,
+    decisions: &[DocumentCloseEntry],
 ) -> Result<(), Vec<DocumentSaveFailure>> {
-    let failures = intent
-        .objects()
-        .filter_map(|object| {
-            let CloseTarget::Document(id) = object.id else {
-                return None;
-            };
+    let failures = decisions
+        .iter()
+        .filter_map(|entry| {
+            let id = entry.document_id;
             registry
                 .session(id)
-                .is_none_or(|session| session.mutation_generation() != object.generation)
+                .is_none_or(|session| session.mutation_generation() != entry.generation)
                 .then_some(DocumentSaveFailure {
                     document_id: id,
                     kind: DocumentSaveFailureKind::RevisionMismatch,
@@ -181,12 +177,16 @@ pub(crate) fn validate_document_close_generations(
 #[cfg(test)]
 pub(crate) fn execute_document_save_stage(
     registry: &mut DocumentRegistry,
-    intent: &CloseIntent<CloseTarget>,
+    decisions: &[DocumentCloseEntry],
     grants: &BTreeMap<DocumentId, Vec<PathGrant>>,
     current_authorization_generation: u64,
 ) -> Result<(), Vec<DocumentSaveFailure>> {
-    let prepared =
-        prepare_document_save_stage(registry, intent, grants, current_authorization_generation);
+    let prepared = prepare_document_save_stage(
+        registry,
+        decisions,
+        grants,
+        current_authorization_generation,
+    );
     let writes =
         execute_document_save_writes(prepared.requests, grants, current_authorization_generation);
     complete_document_save_stage(registry, prepared.failures, writes)
@@ -202,10 +202,7 @@ mod tests {
         TextStateId,
     };
     use slterm_path::{CanonicalPath, PathGrant};
-    use slterm_workspace::{
-        CloseCoordinator, CloseDecision, CloseEffect, CloseIntent, CloseObject, CloseOutcome,
-        CloseScope, CloseTarget,
-    };
+    use slterm_workspace::{CloseDecision, DocumentCloseEntry};
     use uuid::Uuid;
 
     use super::{DocumentSaveFailureKind, execute_document_save_stage};
@@ -252,32 +249,21 @@ mod tests {
         edit(&mut registry, second_open.id, "second local");
         // 第二项真实外部修改必须在条件保存时失败，而不是被批量覆盖。
         std::fs::write(&second, "second external").unwrap();
-        let objects = [first_open.id, second_open.id]
+        let decisions = [first_open.id, second_open.id]
             .into_iter()
-            .map(|id| CloseObject {
-                id: CloseTarget::Document(id),
+            .map(|id| DocumentCloseEntry {
+                document_id: id,
                 generation: registry.session(id).unwrap().mutation_generation(),
                 decision: CloseDecision::Save,
             })
             .collect::<Vec<_>>();
-        let intent = CloseIntent::new(objects, [3; 32]).unwrap();
-        let mut coordinator = CloseCoordinator::new();
-        let attempt = coordinator
-            .begin(CloseScope::ApplicationExit)
-            .unwrap()
-            .attempt()
-            .unwrap();
-        let CloseEffect::Save { attempt, .. } =
-            coordinator.collected(attempt, intent.clone()).unwrap()
-        else {
-            panic!("保存决定必须进入 Save 阶段");
-        };
         let grants = BTreeMap::from([
             (first_open.id, vec![PathGrant::project_root(root.clone())]),
             (second_open.id, vec![PathGrant::project_root(root)]),
         ]);
 
-        let failures = execute_document_save_stage(&mut registry, &intent, &grants, 0).unwrap_err();
+        let failures =
+            execute_document_save_stage(&mut registry, &decisions, &grants, 0).unwrap_err();
 
         assert_eq!(failures.len(), 1);
         assert_eq!(failures[0].document_id(), second_open.id);
@@ -294,9 +280,6 @@ mod tests {
                 .to_string(),
             "second local"
         );
-        coordinator.fail(attempt).unwrap();
-        coordinator.cancel().unwrap();
-        assert_eq!(coordinator.outcome(), Some(CloseOutcome::Cancelled));
     }
 
     #[test]
@@ -310,18 +293,14 @@ mod tests {
             .open(&mut registry, &root, &CanonicalPath::new(&path).unwrap())
             .unwrap();
         edit(&mut registry, opened.id, "after");
-        let intent = CloseIntent::new(
-            vec![CloseObject {
-                id: CloseTarget::Document(opened.id),
-                generation: registry.session(opened.id).unwrap().mutation_generation(),
-                decision: CloseDecision::Save,
-            }],
-            [4; 32],
-        )
-        .unwrap();
+        let decisions = [DocumentCloseEntry {
+            document_id: opened.id,
+            generation: registry.session(opened.id).unwrap().mutation_generation(),
+            decision: CloseDecision::Save,
+        }];
         let grants = BTreeMap::from([(opened.id, vec![PathGrant::project_root(root)])]);
 
-        execute_document_save_stage(&mut registry, &intent, &grants, 0).unwrap();
+        execute_document_save_stage(&mut registry, &decisions, &grants, 0).unwrap();
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "after");
         assert!(!registry.session(opened.id).unwrap().is_dirty());
@@ -345,28 +324,32 @@ mod tests {
             })
             .collect::<Vec<_>>();
         opened.sort_by_key(|(id, _)| *id);
-        // 按 CloseIntent 的 DocumentId 顺序让首项先发生真实磁盘冲突。
+        // 按关闭集合的 DocumentId 顺序让首项先发生真实磁盘冲突。
         std::fs::write(&opened[0].1, "external").unwrap();
-        let objects = opened
+        let decisions = opened
             .iter()
             .enumerate()
             .map(|(index, (id, _))| {
-                let revision = registry.session(*id).unwrap().text_revision();
-                CloseObject {
-                    id: CloseTarget::Document(*id),
-                    generation: if index == 2 { revision - 1 } else { revision },
+                let generation = registry.session(*id).unwrap().mutation_generation();
+                DocumentCloseEntry {
+                    document_id: *id,
+                    generation: if index == 2 {
+                        generation - 1
+                    } else {
+                        generation
+                    },
                     decision: CloseDecision::Save,
                 }
             })
-            .collect();
-        let intent = CloseIntent::new(objects, [5; 32]).unwrap();
+            .collect::<Vec<_>>();
         // 末项缺少写授权；中间项仍必须在前后失败后成功保存。
         let grants = opened[..3]
             .iter()
             .map(|(id, _)| (*id, vec![PathGrant::project_root(root.clone())]))
             .collect();
 
-        let failures = execute_document_save_stage(&mut registry, &intent, &grants, 0).unwrap_err();
+        let failures =
+            execute_document_save_stage(&mut registry, &decisions, &grants, 0).unwrap_err();
 
         assert_eq!(failures.len(), 3);
         let failure = |id| {

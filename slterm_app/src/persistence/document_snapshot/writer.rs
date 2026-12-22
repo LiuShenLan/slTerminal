@@ -14,7 +14,6 @@ use slterm_path::AppPaths;
 
 use super::envelope::{DocumentSnapshot, SnapshotStoreError};
 use super::store::DocumentSnapshotStore;
-use crate::persistence::close::PersistedCloseIntent;
 
 const COMMAND_CAPACITY: usize = 64;
 const FAILURE_CAPACITY: usize = 64;
@@ -69,7 +68,6 @@ enum InboxEntry {
         due: Instant,
     },
     Delete {
-        close: Option<Box<PersistedCloseIntent>>,
         due: Instant,
     },
     CancelDelete,
@@ -82,7 +80,6 @@ enum PendingSnapshot {
         due: Option<Instant>,
     },
     Delete {
-        close: Option<Box<PersistedCloseIntent>>,
         due: Option<Instant>,
     },
 }
@@ -165,7 +162,6 @@ impl DocumentSnapshotClient {
             state.inbox.insert(
                 id,
                 InboxEntry::Delete {
-                    close: None,
                     due: Instant::now(),
                 },
             );
@@ -174,16 +170,11 @@ impl DocumentSnapshotClient {
         Ok(())
     }
 
-    pub(crate) fn delete_closed(
-        &self,
-        id: DocumentId,
-        close: &PersistedCloseIntent,
-    ) -> Result<(), SnapshotWriterError> {
+    pub(crate) fn delete_document(&self, id: DocumentId) -> Result<(), SnapshotWriterError> {
         let mut state = lock_running(&self.queue)?;
         state.inbox.insert(
             id,
             InboxEntry::Delete {
-                close: Some(Box::new(close.clone())),
                 due: Instant::now(),
             },
         );
@@ -448,14 +439,8 @@ fn apply_inbox(
                     },
                 );
             }
-            InboxEntry::Delete { close, due } => {
-                pending.insert(
-                    id,
-                    PendingSnapshot::Delete {
-                        close,
-                        due: Some(due),
-                    },
-                );
+            InboxEntry::Delete { due } => {
+                pending.insert(id, PendingSnapshot::Delete { due: Some(due) });
             }
             InboxEntry::CancelDelete => {
                 if matches!(pending.get(&id), Some(PendingSnapshot::Delete { .. })) {
@@ -556,13 +541,9 @@ fn execute_pending(
                 error,
             )),
         },
-        PendingSnapshot::Delete { close, due } => {
-            let result = match &close {
-                Some(close) => store.delete_closed(id, close),
-                None => store.delete_validated(id),
-            };
-            result.map_err(|error| (PendingSnapshot::Delete { close, due }, error))
-        }
+        PendingSnapshot::Delete { due } => store
+            .delete_document(id)
+            .map_err(|error| (PendingSnapshot::Delete { due }, error)),
     }
 }
 

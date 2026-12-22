@@ -116,7 +116,6 @@ pub(crate) struct WorkspaceWriterRuntime {
     paths: slterm_path::AppPaths,
     metadata: crate::persistence::metadata::WorkspaceMetadata,
     previous_run: Option<crate::persistence::metadata::WorkspaceMetadata>,
-    startup_close_report: crate::persistence::startup::CloseIntentReport,
 }
 
 impl WorkspaceWriterRuntime {
@@ -213,7 +212,6 @@ impl WorkspaceWriterRuntime {
         if let MaintenanceOutcome::NeedsAttention { stage } = maintenance {
             return Err(WorkspaceWriterError::MaintenanceNeedsAttention(stage));
         }
-        let startup_close_report = maintenance_runner.close_intent_report();
         hooks_recoverer.cleanup_orphans(&store);
         // 维护可能轮换 store_epoch：运行期元数据必须取自维护后的当前行。
         let metadata = store
@@ -250,7 +248,6 @@ impl WorkspaceWriterRuntime {
             paths: paths.clone(),
             metadata,
             previous_run,
-            startup_close_report,
         })
     }
 
@@ -278,10 +275,6 @@ impl WorkspaceWriterRuntime {
     fn previous_run(&self) -> Option<&crate::persistence::metadata::WorkspaceMetadata> {
         self.previous_run.as_ref()
     }
-
-    const fn startup_close_report(&self) -> crate::persistence::startup::CloseIntentReport {
-        self.startup_close_report
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -305,15 +298,13 @@ fn start_workspace_writer(
         WorkspaceWriterRuntime,
         crate::persistence::workspace_writer::WorkspaceWriterClient,
         Option<crate::persistence::metadata::WorkspaceMetadata>,
-        crate::persistence::startup::CloseIntentReport,
     ),
     crate::persistence::workspace_writer::WorkspaceWriterError,
 > {
     let runtime = WorkspaceWriterRuntime::start_at(paths, events)?;
     let client = runtime.client();
     let previous_run = runtime.previous_run().cloned();
-    let startup_close_report = runtime.startup_close_report();
-    Ok((runtime, client, previous_run, startup_close_report))
+    Ok((runtime, client, previous_run))
 }
 
 /// 单实例移交服务启动失败只降级移交，不阻断 GUI 启动。
@@ -545,7 +536,7 @@ fn run_shell_once(
     let (shell_tx, shell_rx) = shell_event_channel();
     // writer owner 与转发线程留在 GPUI 外；项目快照 client 由持久化协调接入。
     let app_paths = crate::platform::dirs::app_paths();
-    let (workspace_writer, workspace_writer_client, previous_run, startup_close_report) =
+    let (workspace_writer, workspace_writer_client, previous_run) =
         match start_workspace_writer(app_paths, shell_tx.clone()) {
             Ok(started) => started,
             Err(error) => {
@@ -675,7 +666,6 @@ fn run_shell_once(
                     snapshot_client,
                     snapshot_run_id,
                     shell_events: app_root_shell_events,
-                    startup_close_report,
                     hooks_exit: Some(hooks_exit),
                     raw_settings: startup_raw,
                 },
@@ -784,7 +774,6 @@ mod shell_event_tests {
     use crate::persistence::database::DatabaseError;
 
     use crate::persistence::metadata::RunMarker;
-    use crate::persistence::startup::CloseIntentReport;
     use crate::persistence::workspace::WorkspaceDatabase;
     use crate::persistence::workspace_writer::{WorkspaceWriter, WorkspaceWriterError};
 

@@ -3,15 +3,12 @@ use std::{str::FromStr, time::Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use slterm_workspace::{
-    CloseIntent, CloseScope, PanelGroup, PanelGroupId, ProjectId, ProjectSnapshot, RunIntent,
-    SideViewId, TerminalId, TerminalMetadata, TerminalRecord, ViewKeyKind, ViewStateRegistry,
-    ViewStateSchema,
+    PanelGroup, PanelGroupId, ProjectId, ProjectSnapshot, RunIntent, SideViewId, TerminalId,
+    TerminalMetadata, TerminalRecord, ViewKeyKind, ViewStateRegistry, ViewStateSchema,
 };
 use tempfile::TempDir;
 
 use super::*;
-use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
-use crate::persistence::metadata::RunMarker;
 use crate::persistence::workspace::WorkspaceDatabase;
 
 #[derive(Serialize, Deserialize)]
@@ -62,14 +59,6 @@ fn open_writer(temp: &TempDir) -> (AppPaths, WorkspaceDatabase, WorkspaceWriter)
     (paths, observer, writer)
 }
 
-fn open_closed_writer(temp: &TempDir) -> (AppPaths, WorkspaceDatabase, WorkspaceWriter) {
-    let paths = fixture(temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    begin_close_run(&mut observer);
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    (paths, observer, writer)
-}
-
 fn observer_fixture(temp: &TempDir) -> (AppPaths, WorkspaceDatabase) {
     let paths = fixture(temp);
     let observer = WorkspaceDatabase::open(&paths).unwrap();
@@ -109,30 +98,6 @@ pub(super) fn project_snapshot(name: &str) -> ProjectSnapshot {
         .unwrap();
     registry.rename_project(project_id, name).unwrap();
     ProjectSnapshot::restore(registry, Vec::new()).unwrap()
-}
-
-pub(super) fn close_registration(close_id: &str) -> PersistedCloseIntent {
-    PersistedCloseIntent {
-        save_completed: false,
-        close_id: close_id.to_owned(),
-        scope: CloseScope::ApplicationExit,
-        store_epoch: "epoch-writer-close".to_owned(),
-        intent: CloseIntent::new(Vec::new(), [9; 32]).unwrap(),
-        commit_status: CloseCommitStatus::Collected,
-    }
-}
-
-pub(super) fn begin_close_run(store: &mut WorkspaceDatabase) {
-    store
-        .begin_run(
-            "epoch-writer-close",
-            RunMarker {
-                run_id: "run-writer-close".to_owned(),
-                process_id: 23,
-                process_created_at_ms: 789,
-            },
-        )
-        .unwrap();
 }
 
 fn terminal_project_snapshot() -> ProjectSnapshot {
@@ -268,16 +233,18 @@ fn workspace_writer_flush_failure_display_covers_workspace_state() {
 }
 
 #[test]
-fn workspace_writer_close_commit_disconnect_is_rejected() {
+fn workspace_writer_project_removal_disconnect_is_rejected() {
     let temp = tempfile::tempdir().unwrap();
-    let (_paths, _observer, writer) = open_closed_writer(&temp);
+    let (_paths, _observer, writer) = open_writer(&temp);
     let client = writer.client();
     writer.shutdown().unwrap();
+    let project_id = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
 
     assert!(matches!(
-        client.commit_close_intent(
-            &project_snapshot("disconnected-close"),
-            &close_registration("close-disconnected"),
+        client.commit_project_removal(
+            &ProjectSnapshot::default(),
+            project_id,
+            std::sync::Arc::new(registry()),
         ),
         Err(WorkspaceWriterError::Stopped)
     ));

@@ -7,7 +7,8 @@ use crate::persistence::workspace_writer::{
 };
 
 use super::AppRoot;
-use super::application_close::{CloseRejectReason, CloseRequestResult};
+use super::application_close::{ApplicationCloseStage, CloseRejectReason, CloseRequestResult};
+use super::close_failure::CloseFailureStage;
 use super::task_service::{CancellationToken, TaskId};
 
 impl AppRoot {
@@ -54,11 +55,10 @@ impl AppRoot {
         ) {
             Ok(reconcile_required) => reconcile_required,
             Err(error) => {
-                self.close_in_progress = false;
-                self.side_view_persistence
-                    .resume_checkpoint_for_close_retry(&self.side_views, cx);
                 log::warn!("关闭终态移交失败: {error}");
+                self.fail_application_close_stage(CloseFailureStage::StopServices, cx);
                 super::events::notify_workspace_write_failed(cx);
+                cx.notify();
                 return false;
             }
         };
@@ -66,11 +66,10 @@ impl AppRoot {
         let response = match client.flush() {
             Ok(response) => response,
             Err(error) => {
-                self.close_in_progress = false;
-                self.side_view_persistence
-                    .resume_checkpoint_for_close_retry(&self.side_views, cx);
                 log::warn!("关闭冲刷请求失败: {error}");
+                self.fail_application_close_stage(CloseFailureStage::StopServices, cx);
                 super::events::notify_workspace_write_failed(cx);
+                cx.notify();
                 return false;
             }
         };
@@ -88,10 +87,9 @@ impl AppRoot {
             .tasks
             .register(TaskId::CloseFlush, cancellation, completion)
         {
-            self.close_in_progress = false;
-            self.side_view_persistence
-                .resume_checkpoint_for_close_retry(&self.side_views, cx);
             log::warn!("关闭冲刷任务注册失败: {error:?}");
+            self.fail_application_close_stage(CloseFailureStage::StopServices, cx);
+            cx.notify();
         }
         false
     }
@@ -110,7 +108,6 @@ impl AppRoot {
                 if report.failed == 0
                     && (reconcile_required || generation != self.snapshot_generation) =>
             {
-                // 旧终态或旧项目代次已排空，必须重新提交最新状态并再次冲刷。
                 if reconcile_required {
                     self.side_view_persistence
                         .resume_checkpoint_for_close_retry(&self.side_views, cx);
@@ -122,12 +119,10 @@ impl AppRoot {
                 let _ = self.start_close_flush(client, window, cx);
             }
             Ok(report) if report.failed == 0 => {
-                let application_global = self.application_close.as_ref().is_some_and(|close| {
-                    close.coordinator.phase()
-                        == slterm_workspace::ClosePhase::Running(
-                            slterm_workspace::CloseStage::StopServices,
-                        )
-                });
+                let application_global = self
+                    .application_close
+                    .as_ref()
+                    .is_some_and(|close| close.stage == ApplicationCloseStage::StopServices);
                 if self.global_close.is_some() && application_global {
                     self.start_application_global_close(cx);
                 } else {
@@ -138,19 +133,8 @@ impl AppRoot {
                 }
             }
             _ => {
-                if let Some(close) = self.application_close.as_mut()
-                    && let Some(attempt) = close.coordinator.current_attempt()
-                {
-                    let _ = close.coordinator.fail(attempt);
-                }
-                self.close_in_progress = false;
-                self.clear_restart_after_close();
-                self.side_view_persistence
-                    .resume_checkpoint_for_close_retry(&self.side_views, cx);
-                super::events::raise_close_failure_taskbar();
-                let _ = window.update(cx, |_, _, cx| {
-                    super::events::notify_workspace_write_failed(cx)
-                });
+                self.fail_application_close_stage(CloseFailureStage::StopServices, cx);
+                super::events::notify_workspace_write_failed(cx);
             }
         }
         cx.notify();

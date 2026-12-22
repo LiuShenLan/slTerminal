@@ -107,7 +107,6 @@ impl AppRoot {
                                     }
                                 }
                                 if !root.close_completed {
-                                    root.poll_startup_close_advance(cx);
                                     root.poll_close_failure(window, cx);
                                     root.poll_force_exit(window, cx);
                                     root.poll_fs_watch(window, cx);
@@ -968,9 +967,6 @@ pub(crate) fn notify_close_rejected(reason: super::CloseRejectReason, cx: &mut A
         super::CloseRejectReason::WriteFailed => {
             crate::i18n::Message::NotifyCloseRejectedWriteFailed
         }
-        super::CloseRejectReason::StoreEpochUnavailable => {
-            crate::i18n::Message::NotifyCloseRejectedEpoch
-        }
         super::CloseRejectReason::Internal => crate::i18n::Message::NotifyCloseRejectedInternal,
     };
     typed_message_alert(
@@ -979,26 +975,6 @@ pub(crate) fn notify_close_rejected(reason: super::CloseRejectReason, cx: &mut A
         crate::notify::AlertSeverity::Error,
         crate::taskbar::ProcessErrorSource::CloseFailure,
     );
-}
-
-/// 启动期自动推进的关闭事实数量。
-pub(crate) fn notify_startup_close_advanced(count: usize, cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let text = language.format(
-        crate::i18n::Message::NotifyStartupCloseAdvanced,
-        &[("count", &count.to_string())],
-    );
-    startup_alert(cx, text, crate::notify::AlertSeverity::Info);
-}
-
-/// 仍需用户处理的关闭事实数量；进入设置「未完成操作」的提示。
-pub(crate) fn notify_startup_close_pending(count: usize, cx: &mut App) {
-    let language = cx.global::<crate::app_shell::config::Settings>().language;
-    let text = language.format(
-        crate::i18n::Message::NotifyStartupClosePending,
-        &[("count", &count.to_string())],
-    );
-    startup_alert(cx, text, crate::notify::AlertSeverity::Warning);
 }
 
 /// 启动期成功按 schema 最小修复的侧栏状态；不携带视图内容。

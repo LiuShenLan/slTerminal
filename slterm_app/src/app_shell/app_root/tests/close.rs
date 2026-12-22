@@ -1,8 +1,8 @@
 //! 关闭协调与事件泵生命周期测试。
 
 use super::*;
+use crate::app_shell::app_root::application_close::ApplicationCloseStage;
 use crate::persistence::workspace_writer::{WorkspaceWriterClient, WorkspaceWriterError};
-use slterm_workspace::{ClosePhase, CloseStage};
 
 pub(super) fn open_local_close_root(
     cx: &mut TestAppContext,
@@ -181,12 +181,15 @@ fn application_global_close_commits_clean_shutdown_before_window_destroy(cx: &mu
         assert!(
             std::time::Instant::now() < deadline,
             "等待全局关闭完成超时: phase={:?}",
-            root.read_with(cx, |root, _| application_close_phase(root))
+            root.read_with(cx, |root, _| application_close_stage(root))
         );
         std::thread::sleep(Duration::from_millis(10));
     }
     root.read_with(cx, |root, _| {
-        assert_eq!(application_close_phase(root), ClosePhase::Completed);
+        assert_eq!(
+            application_close_stage(root),
+            ApplicationCloseStage::Completed
+        );
     });
     assert_session_shutdown(&state, panel);
     let store = WorkspaceDatabase::open(&paths).unwrap();
@@ -236,10 +239,11 @@ fn application_control_cleanup_failure_keeps_window_and_retries_global_close(
     root.read_with(cx, |root, _| {
         let close = root.application_close.as_ref().unwrap();
         assert_eq!(
-            close.coordinator.phase(),
-            ClosePhase::Failed(CloseStage::StopServices)
+            close.stage,
+            ApplicationCloseStage::Failed(
+                crate::app_shell::app_root::CloseFailureStage::StopServices
+            )
         );
-        assert!(!close.outcome_unknown);
         assert!(!root.close_in_progress);
         assert!(!root.close_completed);
     });
@@ -249,7 +253,10 @@ fn application_control_cleanup_failure_keeps_window_and_retries_global_close(
     window.run_until_parked();
     root.read_with(cx, |root, _| {
         assert!(root.close_completed);
-        assert_eq!(application_close_phase(root), ClosePhase::Completed);
+        assert_eq!(
+            application_close_stage(root),
+            ApplicationCloseStage::Completed
+        );
     });
     assert!(stored_clean_shutdown(&paths));
     assert_eq!(
