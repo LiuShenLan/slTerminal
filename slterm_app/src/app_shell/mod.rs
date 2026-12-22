@@ -163,8 +163,7 @@ impl WorkspaceWriterRuntime {
         CleanupTemp: FnOnce() -> std::io::Result<()>,
     {
         use crate::persistence::startup::{
-            JournalRecoverer, JournalRecovererRegistry, MaintenanceOutcome,
-            MaintenanceRequestRecoverer, MaintenanceRequestRecovererRegistry, MaintenanceRunner,
+            JournalRecoverer, JournalRecovererRegistry, MaintenanceOutcome, MaintenanceRunner,
             open_workspace_with_recovery,
         };
         use crate::persistence::workspace_writer::WorkspaceWriterError;
@@ -206,31 +205,8 @@ impl WorkspaceWriterRuntime {
                 &hooks_recoverer as &dyn JournalRecoverer,
             ),
         ]);
-        let backup_recoverer = crate::encrypted_backup::maintenance::BackupRestoreRecoverer::new(
-            paths.clone(),
-            crate::app_shell::app_root::workspace_view_state_registry(),
-        );
-        let undo_recoverer = crate::encrypted_backup::undo::BackupUndoRecoverer::new(
-            paths.clone(),
-            crate::app_shell::app_root::workspace_view_state_registry(),
-        );
-        let request_recoverers = MaintenanceRequestRecovererRegistry::from([
-            (
-                crate::encrypted_backup::maintenance::BACKUP_RESTORE_KIND,
-                &backup_recoverer as &dyn MaintenanceRequestRecoverer,
-            ),
-            (
-                crate::encrypted_backup::undo::BACKUP_UNDO_KIND,
-                &undo_recoverer as &dyn MaintenanceRequestRecoverer,
-            ),
-        ]);
-        let mut maintenance_runner = MaintenanceRunner::new(
-            &mut store,
-            &started.current.store_epoch,
-            &recoverers,
-            &request_recoverers,
-        )
-        .with_local_root(paths.local_root());
+        let mut maintenance_runner =
+            MaintenanceRunner::new(&mut store, &started.current.store_epoch, &recoverers);
         let maintenance = maintenance_runner
             .run()
             .map_err(WorkspaceWriterError::Maintenance)?;
@@ -1137,9 +1113,7 @@ mod shell_event_tests {
             |writer_paths| {
                 // 故障在维护完成后注入，真实 WorkspaceWriter::start 打开时才发现结构损坏。
                 let fault = rusqlite::Connection::open(writer_paths.workspace_db_path()).unwrap();
-                fault
-                    .execute("DROP TABLE maintenance_requests", [])
-                    .unwrap();
+                fault.execute("DROP TABLE window_geometry", []).unwrap();
                 drop(fault);
                 WorkspaceWriter::start(writer_paths)
             },

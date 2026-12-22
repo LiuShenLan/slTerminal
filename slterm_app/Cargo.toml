@@ -115,10 +115,6 @@ ahash = { version = "0.8.6", features = ["no-rng"] }
 bitflags = "2.4.1"
 # 凭据出域句柄即用即焚(先落消费接口 trait)。
 zeroize = { version = "1", features = ["serde"] }
-# 加密备份:AES-256-GCM 密封 + Argon2id 口令派生。版本与
-# 上游固定基线逐字一致(派生参数组作契约数值随迁)。
-aes-gcm = "0.11"
-argon2 = "0.6.0-rc.8"
 # 盐与 nonce 的系统随机源(0.3 的 `fill` 形态,与上游同族)。
 getrandom = "0.3"
 # 工作区稳定身份的 UUIDv7 随机源只由 application 提供。
@@ -184,8 +180,6 @@ windows = { version = "=0.61.3", features = [
     # 凭据管理器原语:CredReadW/CredWriteW/CredDeleteW/
     # CredFree 与 CREDENTIALW。
     "Win32_Security_Credentials",
-    # 恢复点 DPAPI CurrentUser 加密(CryptProtectData/CryptUnprotectData)。
-    "Win32_Security_Cryptography",
 ] }
 windows-sys = { version = "0.59", features = [
     # AUMID 注册(RegSetKeyValueW)。

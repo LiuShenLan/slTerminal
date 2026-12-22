@@ -514,9 +514,7 @@ mod tests {
     use super::*;
     use crate::persistence::journal::JournalStepRegistration;
     use crate::persistence::metadata::RunMarker;
-    use crate::persistence::startup::{
-        MaintenanceOutcome, MaintenanceRequestRecovererRegistry, MaintenanceRunner,
-    };
+    use crate::persistence::startup::{MaintenanceOutcome, MaintenanceRunner};
     use crate::persistence::workspace_writer::WorkspaceWriter;
 
     const EPOCH: &str = "epoch-hook-journal";
@@ -595,8 +593,7 @@ mod tests {
             (HOOKS_INSTALL_KIND, &recoverer as &dyn JournalRecoverer),
             (HOOKS_UNINSTALL_KIND, &recoverer as &dyn JournalRecoverer),
         ]);
-        let requests = MaintenanceRequestRecovererRegistry::default();
-        MaintenanceRunner::new(store, EPOCH, &recoverers, &requests)
+        MaintenanceRunner::new(store, EPOCH, &recoverers)
             .run()
             .unwrap()
     }

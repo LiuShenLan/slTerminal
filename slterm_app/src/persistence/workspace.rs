@@ -2,18 +2,14 @@
 
 use std::path::Path;
 
-use rusqlite::TransactionBehavior;
 use slterm_path::AppPaths;
-use slterm_sidebar::SidebarState;
-use slterm_workspace::{ProjectSnapshot, ViewKey, ViewState};
 
 use super::database::{Database, DatabaseAccess, DatabaseError, DatabaseSpec, SchemaObject};
-use crate::windowing::geometry::WindowGeometry;
 
 const WORKSPACE_APPLICATION_ID: i32 = 0x534C_544D;
 pub(super) const WORKSPACE_SCHEMA_VERSION: u32 = 5;
 
-static WORKSPACE_OBJECTS: [SchemaObject; 17] = [
+static WORKSPACE_OBJECTS: [SchemaObject; 15] = [
     SchemaObject {
         kind: "table",
         name: "workspace_meta",
@@ -85,16 +81,6 @@ static WORKSPACE_OBJECTS: [SchemaObject; 17] = [
         sql: "CREATE TABLE close_objects (close_id TEXT NOT NULL REFERENCES close_intents(close_id), object_key TEXT NOT NULL, object_generation INTEGER NOT NULL CHECK (object_generation >= 0), decision TEXT NOT NULL, PRIMARY KEY (close_id, object_key))",
     },
     SchemaObject {
-        kind: "table",
-        name: "recovery_points",
-        sql: "CREATE TABLE recovery_points (recovery_point_id TEXT NOT NULL, object_key TEXT NOT NULL, status TEXT NOT NULL, before_fingerprint BLOB, after_fingerprint BLOB, dpapi_path TEXT NOT NULL, PRIMARY KEY (recovery_point_id, object_key))",
-    },
-    SchemaObject {
-        kind: "table",
-        name: "maintenance_requests",
-        sql: "CREATE TABLE maintenance_requests (request_id TEXT NOT NULL PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, staged_fingerprint BLOB NOT NULL, store_epoch TEXT NOT NULL, staged_path TEXT NOT NULL)",
-    },
-    SchemaObject {
         kind: "index",
         name: "view_states_scope",
         sql: "CREATE INDEX view_states_scope ON view_states(scope)",
@@ -113,46 +99,7 @@ pub(crate) struct WorkspaceDatabase {
     pub(super) database: Database,
 }
 
-impl WorkspaceDatabase {
-    /// 单一 Immediate 事务恢复工作区投影：项目快照、侧栏、ViewState 与几何
-    /// 要么同时提交，要么整体回滚，失败不留下部分撤回状态。
-    pub(crate) fn restore_workspace_state(
-        &mut self,
-        snapshot: &ProjectSnapshot,
-        sidebar: Option<&SidebarState>,
-        view_states: &[(ViewKey, ViewState)],
-        geometry: Option<(&str, &WindowGeometry)>,
-    ) -> Result<(), String> {
-        let transaction = self
-            .database
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| format!("开启工作区恢复事务失败: {}", DatabaseError::from(error)))?;
-        Self::save_project_snapshot_in_connection(&transaction, snapshot)
-            .map_err(|error| format!("保存项目快照失败: {error}"))?;
-        if let Some(sidebar) = sidebar {
-            let json = sidebar
-                .to_canonical_json()
-                .map_err(|error| format!("保存侧栏状态失败: {error}"))?;
-            Self::save_sidebar_state_in(&transaction, &json)
-                .map_err(|error| format!("保存侧栏状态失败: {error}"))?;
-        }
-        for (key, state) in view_states {
-            super::view_state::save_view_state_in(&transaction, key, state)
-                .map_err(|error| format!("保存 ViewState 失败: {error}"))?;
-        }
-        if let Some((machine_key, geometry)) = geometry {
-            let json = serde_json::to_string(geometry)
-                .map_err(|error| format!("保存窗口几何失败: {error}"))?;
-            Self::save_window_geometry_in(&transaction, machine_key, &json)
-                .map_err(|error| format!("保存窗口几何失败: {error}"))?;
-        }
-        transaction
-            .commit()
-            .map_err(|error| format!("提交工作区恢复失败: {}", DatabaseError::from(error)))?;
-        Ok(())
-    }
-}
+impl WorkspaceDatabase {}
 
 impl WorkspaceDatabase {
     /// 只从应用数据路径打开工作区库，不读取环境或旧 JSON。
@@ -214,19 +161,17 @@ mod workspace_tests {
 
     use super::*;
 
-    const EXPECTED_TABLES: [&str; 16] = [
+    const EXPECTED_TABLES: [&str; 14] = [
         "app_state",
         "close_intents",
         "close_objects",
         "diff_bindings",
         "documents",
         "journal_steps",
-        "maintenance_requests",
         "managed_journals",
         "panel_groups",
         "project_layouts",
         "projects",
-        "recovery_points",
         "terminals",
         "view_states",
         "window_geometry",
@@ -670,10 +615,6 @@ mod workspace_tests {
                 "close_objects.object_key",
                 "INSERT INTO close_objects (close_id, object_key, object_generation, decision) VALUES ('close', NULL, 0, 'save')",
             ),
-            (
-                "maintenance_requests",
-                "INSERT INTO maintenance_requests (request_id, kind, status, staged_fingerprint, store_epoch, staged_path) VALUES (NULL, 'restore', 'Prepared', x'00', 'epoch', 'staged')",
-            ),
         ];
 
         let accepted = cases
@@ -692,7 +633,7 @@ mod workspace_tests {
         drop(WorkspaceDatabase::open(&paths).unwrap());
         let connection = raw_connection(&paths);
         connection
-            .execute_batch("DROP TABLE maintenance_requests; PRAGMA user_version = 4;")
+            .execute_batch("DROP TABLE window_geometry; PRAGMA user_version = 4;")
             .unwrap();
         drop(connection);
         let before = database_bytes(&paths);

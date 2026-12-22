@@ -80,9 +80,6 @@ impl DiagnosticDegradation {
                 crate::persistence::startup::maintenance::MaintenanceStage::Journal => {
                     "startup_maintenance_journal"
                 }
-                crate::persistence::startup::maintenance::MaintenanceStage::MaintenanceRequests => {
-                    "startup_maintenance_requests"
-                }
                 crate::persistence::startup::maintenance::MaintenanceStage::CloseIntents => {
                     "startup_maintenance_close_intents"
                 }
@@ -587,7 +584,7 @@ mod diagnostics_tests {
         }
     }
 
-    /// 锚：端点、设置、备份和诊断不含裸凭据值。
+    /// 锚：端点、设置和诊断不含裸凭据值。
     #[test]
     fn credential_shape_absent_from_materials() {
         // 凭据真实形态是 64 位小写 hex，不带 `sk-` 前缀。
@@ -652,7 +649,7 @@ mod diagnostics_tests {
         );
         assert!(!redact("Bearer sk-test-bearer").contains("sk-test-bearer"));
         assert_eq!(redact("secret: hunter2"), "secret: [redacted]");
-        // 与备份敏感键表对齐的键名形态。
+        // 凭据敏感键的键名形态。
         assert_eq!(redact("api_key=sk-live-abc"), "api_key=[redacted]");
         assert_eq!(
             redact("Authorization: Basic dXNlcjpwYXNz"),

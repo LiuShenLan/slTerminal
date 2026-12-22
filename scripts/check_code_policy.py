@@ -100,10 +100,6 @@ BLOCK_ALLOWLIST: dict[tuple[str, str], tuple[int, str]] = {
         1,
         "索引内容比对在后台执行体运行",
     ),
-    ("slterm_app/src/app_shell/app_root/settings_backup.rs", "sync-fs"): (
-        2,
-        "备份读取在 executor.spawn 内运行",
-    ),
     ("slterm_app/src/app_shell/app_root/settings_controls.rs", "sync-fs"): (
         1,
         "真实路径校验只允许后台执行体调用",

@@ -16,14 +16,6 @@ pub(crate) enum TaskId {
     SettingsExport,
     /// 普通设置导入：后台选择与预检、确认后写盘。
     SettingsImport,
-    /// 加密备份导出：后台收集、密封、目标选择与原子写。
-    BackupExport,
-    /// 加密备份恢复：后台选择文件、解密预览与维护请求登记。
-    BackupRestore,
-    /// 加密备份撤回：后台列出恢复点与登记撤回请求。
-    BackupUndo,
-    /// 撤销尚未应用的暂存恢复：后台删除维护请求与暂存材料。
-    BackupDiscardStaged,
     /// 诊断导出：后台白名单收集、目标选择与原子写。
     DiagnosticsExport,
     /// 诊断复制：后台白名单收集并写入剪贴板。

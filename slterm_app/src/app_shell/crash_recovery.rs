@@ -12,8 +12,7 @@ mod tests {
     use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::startup::{
-        CloseIntentReport, JournalRecovererRegistry, MaintenanceOutcome,
-        MaintenanceRequestRecovererRegistry, MaintenanceRunner,
+        CloseIntentReport, JournalRecovererRegistry, MaintenanceOutcome, MaintenanceRunner,
     };
     use crate::persistence::workspace::WorkspaceDatabase;
 
@@ -121,10 +120,9 @@ mod tests {
                 )
                 .unwrap();
             assert!(!run.previous.unwrap().clean_shutdown);
-            let requests = MaintenanceRequestRecovererRegistry::default();
             let journals = JournalRecovererRegistry::default();
             let mut runner =
-                MaintenanceRunner::new(&mut store, &run.current.store_epoch, &journals, &requests);
+                MaintenanceRunner::new(&mut store, &run.current.store_epoch, &journals);
             let maintenance = runner.run().unwrap();
             assert_eq!(maintenance, MaintenanceOutcome::Ready);
             let expected = match target {

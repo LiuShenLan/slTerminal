@@ -695,7 +695,8 @@ fn deferred_restart_after_close_is_cleared_when_decision_cancelled(cx: &mut Test
     });
     let mut window = fixture.window.clone();
     entity_update(&mut window, &fixture.root, |root, window, cx| {
-        root.restart_after_backup_stage(window, cx);
+        root.restart_after_close = true;
+        let _ = root.request_close(window, cx);
     });
     fixture.root.read_with(cx, |root, _| {
         assert!(root.pending_application_close.is_some());

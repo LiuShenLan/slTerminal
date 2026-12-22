@@ -39,10 +39,7 @@ fn fingerprint_regular_file(path: &Path) -> std::io::Result<(u64, [u8; 32])> {
 
 fn protected_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower == "diagnostics.json"
-        || lower == "settings.json"
-        || lower.ends_with(".bak")
-        || lower.ends_with(".slterm-recovery")
+    lower == "diagnostics.json" || lower == "settings.json" || lower.ends_with(".bak")
 }
 
 fn allowed_name(category: CleanupCategory, name: &str) -> bool {
@@ -554,12 +551,8 @@ mod cleanup_tests {
         std::fs::create_dir_all(paths.local_root()).unwrap();
         let diagnostics = paths.local_root().join("diagnostics.json");
         let settings = paths.config_root().join("settings.json");
-        let recovery_point = paths
-            .local_root()
-            .join("backup-recovery/point.slterm-recovery");
         write(&diagnostics, b"diag");
         write(&settings, b"settings");
-        write(&recovery_point, b"point");
         let outside = temp.path().join("outside");
         write(&outside.join("outside.log"), b"outside");
         create_junction(&paths.local_root().join("recovery-abandon"), &outside);
@@ -574,13 +567,6 @@ mod cleanup_tests {
                 None,
             ),
             raw_candidate(&paths, &settings, CleanupCategory::OldLogs, "logging", None),
-            raw_candidate(
-                &paths,
-                &recovery_point,
-                CleanupCategory::RecoveryArchives,
-                "recovery_archive",
-                None,
-            ),
             raw_candidate(
                 &paths,
                 &outside_file,
@@ -601,7 +587,6 @@ mod cleanup_tests {
         let report = CleanupService::execute(&forged, &|_| 0, &paths);
         assert!(diagnostics.exists());
         assert!(settings.exists());
-        assert!(recovery_point.exists());
         assert!(outside_file.exists());
         assert_eq!(report.outcomes.len(), forged.len());
         assert!(

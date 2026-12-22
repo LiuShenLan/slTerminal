@@ -4,7 +4,6 @@ pub(crate) mod close;
 pub(crate) mod database;
 pub(crate) mod document_snapshot;
 pub(crate) mod journal;
-pub(crate) mod maintenance_request;
 pub(crate) mod metadata;
 pub(crate) mod project;
 pub(crate) mod sidebar;

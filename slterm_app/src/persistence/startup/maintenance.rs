@@ -1,18 +1,13 @@
 //! 启动维护期的固定顺序对账与安全闸门。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
-use std::io;
-use std::path::Path;
 
 use slterm_workspace::CloseScope;
 
 use crate::persistence::close::{CloseCommitStatus, CloseStoreError};
 use crate::persistence::database::DatabaseError;
 use crate::persistence::journal::{JournalError, JournalStatus, ManagedJournal};
-use crate::persistence::maintenance_request::{
-    MaintenanceRequest, MaintenanceRequestStatus, MaintenanceStoreError,
-};
 use crate::persistence::metadata::MetadataError;
 use crate::persistence::workspace::WorkspaceDatabase;
 
@@ -20,7 +15,6 @@ use crate::persistence::workspace::WorkspaceDatabase;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MaintenanceStage {
     Journal,
-    MaintenanceRequests,
     CloseIntents,
 }
 
@@ -46,10 +40,6 @@ pub(crate) enum MaintenanceError {
     Close(CloseStoreError),
     Database(DatabaseError),
     Metadata(MetadataError),
-    Store(MaintenanceStoreError),
-    Request(MaintenanceRequestError),
-    /// 无主 staged 目录清理失败；保留现场并阻断启动。
-    Staged(io::Error),
 }
 
 impl fmt::Display for MaintenanceError {
@@ -59,9 +49,6 @@ impl fmt::Display for MaintenanceError {
             Self::Close(_) => "启动关闭意图检查失败",
             Self::Database(_) => "启动维护数据库检查失败",
             Self::Metadata(_) => "启动运行世代检查失败",
-            Self::Store(_) => "启动维护请求对账失败",
-            Self::Request(_) => "启动维护请求恢复失败",
-            Self::Staged(_) => "启动维护暂存清理失败",
         })
     }
 }
@@ -73,9 +60,6 @@ impl std::error::Error for MaintenanceError {
             Self::Close(error) => Some(error),
             Self::Database(error) => Some(error),
             Self::Metadata(error) => Some(error),
-            Self::Store(error) => Some(error),
-            Self::Request(error) => Some(error),
-            Self::Staged(error) => Some(error),
         }
     }
 }
@@ -110,39 +94,6 @@ impl From<MetadataError> for MaintenanceError {
     }
 }
 
-impl From<MaintenanceStoreError> for MaintenanceError {
-    fn from(error: MaintenanceStoreError) -> Self {
-        Self::Store(error)
-    }
-}
-
-/// 维护请求恢复器的所有权错误；细节只供诊断，展示不插值。
-#[derive(Debug)]
-pub(crate) struct MaintenanceRequestError {
-    detail: String,
-}
-
-impl MaintenanceRequestError {
-    pub(crate) fn new(detail: impl Into<String>) -> Self {
-        Self {
-            detail: detail.into(),
-        }
-    }
-
-    /// 脱敏诊断文本；绝不包含路径、正文或凭据。
-    pub(crate) fn detail(&self) -> &str {
-        &self.detail
-    }
-}
-
-impl fmt::Display for MaintenanceRequestError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("维护请求恢复失败")
-    }
-}
-
-impl std::error::Error for MaintenanceRequestError {}
-
 /// 所属 kind 的恢复器独占实际转换；协调器不解释 Document 或 Agent 材料。
 pub(crate) trait JournalRecoverer {
     fn recover(
@@ -167,106 +118,11 @@ where
 
 pub(crate) type JournalRecovererRegistry<'a> = BTreeMap<&'a str, &'a dyn JournalRecoverer>;
 
-/// 维护请求 kind 的恢复器独占 staged 材料的应用或回滚；协调器只推动状态。
-pub(crate) trait MaintenanceRequestRecoverer {
-    fn recover(
-        &self,
-        store: &mut WorkspaceDatabase,
-        request: &MaintenanceRequest,
-    ) -> Result<(), MaintenanceRequestError>;
-}
-
-impl<F> MaintenanceRequestRecoverer for F
-where
-    F: Fn(&mut WorkspaceDatabase, &MaintenanceRequest) -> Result<(), MaintenanceRequestError>,
-{
-    fn recover(
-        &self,
-        store: &mut WorkspaceDatabase,
-        request: &MaintenanceRequest,
-    ) -> Result<(), MaintenanceRequestError> {
-        self(store, request)
-    }
-}
-
-pub(crate) type MaintenanceRequestRecovererRegistry<'a> =
-    BTreeMap<&'a str, &'a dyn MaintenanceRequestRecoverer>;
-
-/// staged 根目录名；启动清理只处理其下 UUID 命名的请求目录。
-const STAGED_ROOT: &str = "maintenance";
-
-fn is_reparse(metadata: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = metadata;
-        false
-    }
-}
-
-/// 清理没有维护请求行的 staged 目录。
-///
-/// 只接受 `local_root/maintenance/<uuid>/` 形态：根与候选都必须是普通目录、
-/// 候选父目录恰为维护根；有请求行的目录（含 Prepared／Applying／已终结）
-/// 一律保留。清理失败保留现场并上抛，不继续建立运行写线程。
-pub(crate) fn cleanup_orphan_staged_material(
-    local_root: &Path,
-    request_ids: &BTreeSet<String>,
-) -> Result<usize, io::Error> {
-    let root = local_root.join(STAGED_ROOT);
-    let root_metadata = match std::fs::symlink_metadata(&root) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    };
-    if !root_metadata.is_dir() || is_reparse(&root_metadata) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "维护暂存根不是普通目录",
-        ));
-    }
-    let mut removed = 0usize;
-    for entry in std::fs::read_dir(&root)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if uuid::Uuid::parse_str(name).is_err() || request_ids.contains(name) {
-            continue;
-        }
-        let candidate = entry.path();
-        if candidate.parent() != Some(root.as_path()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "维护暂存路径越界",
-            ));
-        }
-        let metadata = std::fs::symlink_metadata(&candidate)?;
-        if !metadata.is_dir() || is_reparse(&metadata) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "维护暂存目录不是普通目录",
-            ));
-        }
-        std::fs::remove_dir_all(&candidate)?;
-        removed += 1;
-    }
-    Ok(removed)
-}
-
 /// 单一启动维护入口；数据库打开与高版本／损坏分流仍归外层。
 pub(crate) struct MaintenanceRunner<'a> {
     store: &'a mut WorkspaceDatabase,
     store_epoch: String,
     recoverers: &'a JournalRecovererRegistry<'a>,
-    request_recoverers: &'a MaintenanceRequestRecovererRegistry<'a>,
-    local_root: Option<&'a Path>,
     close_intents: CloseIntentReport,
 }
 
@@ -275,14 +131,11 @@ impl<'a> MaintenanceRunner<'a> {
         store: &'a mut WorkspaceDatabase,
         store_epoch: &str,
         recoverers: &'a JournalRecovererRegistry<'a>,
-        request_recoverers: &'a MaintenanceRequestRecovererRegistry<'a>,
     ) -> Self {
         Self {
             store,
             store_epoch: store_epoch.to_owned(),
             recoverers,
-            request_recoverers,
-            local_root: None,
             close_intents: CloseIntentReport::default(),
         }
     }
@@ -292,25 +145,10 @@ impl<'a> MaintenanceRunner<'a> {
         self.close_intents
     }
 
-    /// 注入本地数据根；维护请求终结后清理无主 staged 目录。
-    pub(crate) fn with_local_root(mut self, local_root: &'a Path) -> Self {
-        self.local_root = Some(local_root);
-        self
-    }
-
     pub(crate) fn run(&mut self) -> Result<MaintenanceOutcome, MaintenanceError> {
         let journal = self.reconcile_journals()?;
         if journal != MaintenanceOutcome::Ready {
             return Ok(journal);
-        }
-        let requests = self.reconcile_maintenance_requests()?;
-        if requests != MaintenanceOutcome::Ready {
-            return Ok(requests);
-        }
-        if let Some(local_root) = self.local_root {
-            let reserved = self.store.maintenance_staged_directories()?;
-            cleanup_orphan_staged_material(local_root, &reserved)
-                .map_err(MaintenanceError::Staged)?;
         }
         // 关闭事实只分类不清理；writer 就绪后由 AppRoot 经唯一写线程推进。
         self.close_intents = self.classify_close_intents()?;
@@ -349,70 +187,6 @@ impl<'a> MaintenanceRunner<'a> {
         Ok(report)
     }
 
-    /// 维护请求应用或回滚终结后才放行；恢复点表遗留视为未清理材料。
-    fn reconcile_maintenance_requests(&mut self) -> Result<MaintenanceOutcome, MaintenanceError> {
-        for request in self.store.unfinished_maintenance_requests()? {
-            // 恢复器可轮换世代；每条请求前重读当前世代，旧世代立即阻断。
-            // 清理待重试只删除已终结材料、不写目标，允许跨越应用提交后的世代轮换。
-            self.refresh_epoch()?;
-            if request.store_epoch != self.store_epoch
-                && !matches!(
-                    request.status,
-                    MaintenanceRequestStatus::CleanupPendingApplied
-                        | MaintenanceRequestStatus::CleanupPendingRolledBack
-                )
-            {
-                return Ok(MaintenanceOutcome::NeedsAttention {
-                    stage: MaintenanceStage::MaintenanceRequests,
-                });
-            }
-            let Some(recoverer) = self.request_recoverers.get(request.kind.as_str()) else {
-                if request.status != MaintenanceRequestStatus::NeedsAttention {
-                    let _ = self.store.transition_maintenance_request(
-                        &request.request_id,
-                        request.status,
-                        MaintenanceRequestStatus::NeedsAttention,
-                    )?;
-                }
-                return Ok(MaintenanceOutcome::NeedsAttention {
-                    stage: MaintenanceStage::MaintenanceRequests,
-                });
-            };
-            recoverer
-                .recover(self.store, &request)
-                .map_err(MaintenanceError::Request)?;
-            // Ok 只代表恢复器返回；必须重读持久事实，拒绝假成功。
-            let recovered = self
-                .store
-                .maintenance_request(&request.request_id)?
-                .ok_or(MaintenanceStoreError::InvalidRow)?;
-            if !recovered.status.is_terminal() {
-                return Ok(MaintenanceOutcome::NeedsAttention {
-                    stage: MaintenanceStage::MaintenanceRequests,
-                });
-            }
-        }
-        // 已应用请求的恢复点是可撤回材料，不阻断启动；其余遗留仍阻断。
-        if self.store.has_unresolved_recovery_points()? {
-            return Ok(MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceStage::MaintenanceRequests,
-            });
-        }
-        Ok(MaintenanceOutcome::Ready)
-    }
-
-    fn refresh_epoch(&mut self) -> Result<(), MaintenanceError> {
-        let metadata = self
-            .store
-            .metadata()?
-            .ok_or(MetadataError::InvalidMetadata)?;
-        if metadata.store_epoch.is_empty() {
-            return Err(MetadataError::InvalidMetadata.into());
-        }
-        self.store_epoch = metadata.store_epoch;
-        Ok(())
-    }
-
     fn reconcile_journals(&mut self) -> Result<MaintenanceOutcome, MaintenanceError> {
         for journal in self.store.unfinished_journals()? {
             if journal.store_epoch != self.store_epoch {
@@ -447,32 +221,23 @@ impl<'a> MaintenanceRunner<'a> {
         Ok(MaintenanceOutcome::Ready)
     }
 }
-
 #[cfg(test)]
 mod tests {
-    use rusqlite::types::Value;
-    use serde_json::json;
     use slterm_workspace::{CloseIntent, CloseScope};
     use tempfile::TempDir;
 
     use super::{
         CloseIntentReport, JournalRecovererRegistry, MaintenanceError, MaintenanceOutcome,
-        MaintenanceRequest, MaintenanceRequestError, MaintenanceRequestRecovererRegistry,
         MaintenanceRunner, MaintenanceStage,
     };
-    use crate::persistence::close::{CloseCommitStatus, CloseStoreError, PersistedCloseIntent};
-    use crate::persistence::database::DatabaseError;
+    use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
     use crate::persistence::journal::{
         JournalError, JournalRegistration, JournalStatus, JournalStepRegistration, ManagedJournal,
-    };
-    use crate::persistence::maintenance_request::{
-        MaintenanceRequestStatus, MaintenanceStoreError,
     };
     use crate::persistence::metadata::RunMarker;
     use crate::persistence::test_support::app_paths;
     use crate::persistence::workspace::WorkspaceDatabase;
     use CloseCommitStatus::*;
-    use MaintenanceRequestStatus::*;
     use MaintenanceStage::*;
 
     const EPOCH: &str = "epoch-startup";
@@ -490,6 +255,13 @@ mod tests {
             .unwrap();
     }
 
+    fn started_store() -> (TempDir, WorkspaceDatabase) {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
+        begin_run(&mut store);
+        (temp, store)
+    }
+
     fn registration(journal_id: &str, kind: &str, store_epoch: &str) -> JournalRegistration {
         JournalRegistration {
             journal_id: journal_id.into(),
@@ -499,7 +271,7 @@ mod tests {
             steps: vec![JournalStepRegistration {
                 step_key: "step-a".into(),
                 kind: "replace".into(),
-                target: json!({"version": 1}),
+                target: serde_json::json!({"version": 1}),
                 authorization_generation: 1,
                 before_fingerprint: Some([2; 32]),
             }],
@@ -510,74 +282,37 @@ mod tests {
         store: &mut WorkspaceDatabase,
         recoverers: &JournalRecovererRegistry<'_>,
     ) -> MaintenanceOutcome {
-        let requests = MaintenanceRequestRecovererRegistry::default();
-        MaintenanceRunner::new(store, EPOCH, recoverers, &requests)
+        MaintenanceRunner::new(store, EPOCH, recoverers)
             .run()
             .unwrap()
     }
 
-    fn close_registration() -> PersistedCloseIntent {
-        PersistedCloseIntent {
-            save_completed: false,
-            close_id: "close-startup".into(),
-            scope: CloseScope::ApplicationExit,
-            store_epoch: EPOCH.into(),
-            intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
-            commit_status: Collected,
-        }
-    }
-
-    fn started_store() -> (TempDir, WorkspaceDatabase) {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
-        begin_run(&mut store);
-        (temp, store)
-    }
-
-    fn transition_request(
+    fn run_with_report(
         store: &mut WorkspaceDatabase,
-        request_id: &str,
-        from: MaintenanceRequestStatus,
-        to: MaintenanceRequestStatus,
-    ) {
-        store
-            .transition_maintenance_request(request_id, from, to)
-            .unwrap();
-    }
-
-    fn request_status(store: &WorkspaceDatabase, request_id: &str) -> MaintenanceRequestStatus {
-        store
-            .maintenance_request(request_id)
-            .unwrap()
-            .unwrap()
-            .status
+        recoverers: &JournalRecovererRegistry<'_>,
+    ) -> (MaintenanceOutcome, CloseIntentReport) {
+        let mut runner = MaintenanceRunner::new(store, EPOCH, recoverers);
+        let outcome = runner.run().unwrap();
+        (outcome, runner.close_intent_report())
     }
 
     fn journal_status(store: &WorkspaceDatabase, journal_id: &str) -> JournalStatus {
         store.journal(journal_id).unwrap().unwrap().status
     }
 
-    fn assert_attention(
-        store: &mut WorkspaceDatabase,
-        recoverers: &JournalRecovererRegistry<'_>,
-        stage: MaintenanceStage,
-    ) {
-        assert_eq!(
-            run(store, recoverers),
-            MaintenanceOutcome::NeedsAttention { stage }
-        );
-    }
-
-    fn assert_request_attention(
-        store: &mut WorkspaceDatabase,
-        recoverers: &MaintenanceRequestRecovererRegistry<'_>,
-    ) {
-        assert_eq!(
-            run_requests(store, recoverers),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceRequests
-            }
-        );
+    fn close_registration(
+        close_id: &str,
+        scope: CloseScope,
+        status: CloseCommitStatus,
+    ) -> PersistedCloseIntent {
+        PersistedCloseIntent {
+            save_completed: false,
+            close_id: close_id.into(),
+            scope,
+            store_epoch: EPOCH.into(),
+            intent: CloseIntent::new(Vec::new(), [4; 32]).unwrap(),
+            commit_status: status,
+        }
     }
 
     fn complete_close(store: &mut WorkspaceDatabase, close: &PersistedCloseIntent) {
@@ -595,184 +330,36 @@ mod tests {
         }
     }
 
-    fn material_rows(store: &WorkspaceDatabase) -> Vec<Vec<Vec<Value>>> {
-        const TABLES: [&str; 2] = ["maintenance_requests", "recovery_points"];
-        TABLES
-            .into_iter()
-            .map(|table| {
-                let mut statement = store
-                    .database
-                    .connection
-                    .prepare(&format!("SELECT * FROM {table}"))
-                    .unwrap();
-                let columns = statement.column_count();
-                statement
-                    .query_map([], |row| {
-                        (0..columns)
-                            .map(|index| row.get::<_, Value>(index))
-                            .collect()
-                    })
-                    .unwrap()
-                    .collect::<Result<Vec<_>, _>>()
-                    .unwrap()
-            })
-            .collect()
-    }
-
-    /// 恢复器在 Applying 与 Applied 之间轮换世代后中断：旧世代请求保留待处理。
-    #[test]
-    fn epoch_rotation_before_applied_blocks_and_preserves_facts() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = app_paths(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store);
-        store
-            .register_maintenance_request(&staged_request("request-a", "test.rotate", EPOCH))
-            .unwrap();
-        let recoverer = |store: &mut WorkspaceDatabase, request: &MaintenanceRequest| {
-            transition_request(store, &request.request_id, Prepared, Applying);
-            store
-                .rotate_store_epoch("run-startup", EPOCH, "epoch-next")
-                .unwrap();
-            // 模拟 Applied 提交前进程中断：恢复器返回 Ok 但没有终态。
-            Ok(())
-        };
-        let mut requests = MaintenanceRequestRecovererRegistry::default();
-        requests.insert("test.rotate", &recoverer);
-        let journals = JournalRecovererRegistry::default();
-
-        let outcome = MaintenanceRunner::new(&mut store, EPOCH, &journals, &requests)
-            .run()
-            .unwrap();
-
-        assert_eq!(
-            outcome,
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceRequests
-            }
-        );
-        let request = store.maintenance_request("request-a").unwrap().unwrap();
-        assert_eq!(request.status, Applying);
-        assert_eq!(request.store_epoch, EPOCH);
-        assert_eq!(store.metadata().unwrap().unwrap().store_epoch, "epoch-next");
-
-        // 重开同一库仍保留旧世代请求事实，不自动升级或删除。
-        drop(store);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        assert_eq!(request_status(&store, "request-a"), Applying);
-    }
-
-    /// 无主 staged 目录按 UUID 形状清理；有请求行、非 UUID 与外部链接不得删除。
-    #[test]
-    fn orphan_staged_directories_are_cleaned_within_the_maintenance_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let local = temp.path().join("local");
-        let root = local.join("maintenance");
-        let orphan = root.join("019bfd70-80aa-7000-8000-000000000101");
-        let owned = root.join("019bfd70-80aa-7000-8000-000000000102");
-        let foreign = root.join("not-a-request-id");
-        for directory in [&orphan, &owned, &foreign] {
-            std::fs::create_dir_all(directory).unwrap();
-            std::fs::write(directory.join("staged.restore"), b"material").unwrap();
-        }
-        let request_ids = std::collections::BTreeSet::from([owned
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned()]);
-
-        let removed = super::cleanup_orphan_staged_material(&local, &request_ids).unwrap();
-
-        assert_eq!(removed, 1);
-        assert!(!orphan.exists(), "无请求行的 staged 目录必须清理");
-        assert!(owned.exists(), "有请求行的目录不得删除");
-        assert!(foreign.exists(), "非 UUID 目录不属于 staged 布局");
-        assert!(root.exists(), "维护根本身不得删除");
-    }
-
-    /// UUID 命名的 junction 指向根外时必须拒绝清理并保留目标。
-    #[test]
-    fn orphan_staged_cleanup_rejects_reparse_directories() {
-        let temp = tempfile::tempdir().unwrap();
-        let local = temp.path().join("local");
-        let root = local.join("maintenance");
-        std::fs::create_dir_all(&root).unwrap();
-        let outside = temp.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
-        let junction = root.join("019bfd70-80aa-7000-8000-000000000103");
-        let status = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&junction)
-            .arg(&outside)
-            .status()
-            .unwrap();
-        assert!(
-            status.success(),
-            "目录 junction 不需要特权，测试环境必须真实创建"
-        );
-
-        let result =
-            super::cleanup_orphan_staged_material(&local, &std::collections::BTreeSet::new());
-
-        assert!(result.is_err(), "reparse 目录必须拒绝清理");
-        assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
-    }
-
-    /// 启动维护在请求终结后清理无主 staged 目录，有行目录保持原样。
-    #[test]
-    fn maintenance_cleans_orphan_staged_directories_after_requests_settle() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = app_paths(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store);
-        let root = paths.local_root().join("maintenance");
-        let orphan = root.join("019bfd70-80aa-7000-8000-000000000104");
-        let owned = root.join("019bfd70-80aa-7000-8000-000000000105");
-        for directory in [&orphan, &owned] {
-            std::fs::create_dir_all(directory).unwrap();
-            std::fs::write(directory.join("staged.restore"), b"material").unwrap();
-        }
-        let owned_id = owned.file_name().unwrap().to_string_lossy().into_owned();
+    fn insert_project_rows(store: &WorkspaceDatabase, project: &str) {
         store
             .database
             .connection
-            .execute(
-                "INSERT INTO maintenance_requests \
-                 (request_id, kind, status, staged_fingerprint, store_epoch, staged_path) \
-                 VALUES (?1, 'backup.restore', 'Applied', zeroblob(32), ?2, ?3)",
-                rusqlite::params![
-                    owned_id.as_str(),
-                    EPOCH,
-                    format!("maintenance/{}/staged.restore", owned_id)
-                ],
-            )
+            .execute_batch(&format!(
+                "INSERT INTO projects (project_id, root, display_name, sort_order, root_status) \
+                 VALUES ('{project}', 'D:/work', 'work', 0, 'ready'); \
+                 INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
+                 VALUES ('{project}', 1, '{{}}', 0);"
+            ))
             .unwrap();
-        let recoverers = JournalRecovererRegistry::default();
-        let requests = MaintenanceRequestRecovererRegistry::default();
+    }
 
-        let outcome = MaintenanceRunner::new(&mut store, EPOCH, &recoverers, &requests)
-            .with_local_root(paths.local_root())
-            .run()
-            .unwrap();
-
-        assert_eq!(outcome, MaintenanceOutcome::Ready);
-        assert!(!orphan.exists(), "无主 staged 目录必须在启动维护期清理");
-        assert!(owned.exists(), "有请求行的 staged 目录不得删除");
+    fn intent_report(
+        discard_before_commit: usize,
+        auto_advance: usize,
+        pending: usize,
+    ) -> CloseIntentReport {
+        CloseIntentReport {
+            discard_before_commit,
+            auto_advance,
+            pending,
+        }
     }
 
     #[test]
     fn empty_database_is_ready() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut store = WorkspaceDatabase::open(&app_paths(&temp)).unwrap();
+        let (_temp, mut store) = started_store();
         let recoverers = JournalRecovererRegistry::default();
-
-        let requests = MaintenanceRequestRecovererRegistry::default();
-        let outcome = MaintenanceRunner::new(&mut store, EPOCH, &recoverers, &requests)
-            .run()
-            .unwrap();
-
-        assert_eq!(outcome, MaintenanceOutcome::Ready);
+        assert_eq!(run(&mut store, &recoverers), MaintenanceOutcome::Ready);
     }
 
     #[test]
@@ -786,13 +373,19 @@ mod tests {
             .unwrap();
         let recoverers = JournalRecovererRegistry::default();
 
-        assert_attention(&mut store, &recoverers, Journal);
+        assert_eq!(
+            run(&mut store, &recoverers),
+            MaintenanceOutcome::NeedsAttention { stage: Journal }
+        );
         assert_eq!(
             journal_status(&store, "journal-current"),
             JournalStatus::NeedsAttention
         );
         let changes = store.database.connection.total_changes();
-        assert_attention(&mut store, &recoverers, Journal);
+        assert_eq!(
+            run(&mut store, &recoverers),
+            MaintenanceOutcome::NeedsAttention { stage: Journal }
+        );
         assert_eq!(store.database.connection.total_changes(), changes);
 
         drop(store);
@@ -815,11 +408,9 @@ mod tests {
         let recoverers = JournalRecovererRegistry::default();
         let changes = store.database.connection.total_changes();
 
-        let requests = MaintenanceRequestRecovererRegistry::default();
-        let outcome = MaintenanceRunner::new(&mut store, "epoch-next", &recoverers, &requests)
+        let outcome = MaintenanceRunner::new(&mut store, "epoch-next", &recoverers)
             .run()
             .unwrap();
-
         assert_eq!(
             outcome,
             MaintenanceOutcome::NeedsAttention { stage: Journal }
@@ -843,8 +434,6 @@ mod tests {
         let _ = store
             .transition_journal("journal-recovery", JournalStatus::Committing, None)
             .unwrap();
-
-        // 模拟提交窗口崩溃：只保留已落盘的 Committing 事实，重开后由注册恢复器完成。
         drop(store);
         let mut store = WorkspaceDatabase::open(&paths).unwrap();
         let recoverer = |store: &mut WorkspaceDatabase, journal: &ManagedJournal| {
@@ -875,16 +464,14 @@ mod tests {
         let _ = store
             .register_journal(registration("journal-fake", "test.fake", EPOCH))
             .unwrap();
-        store
-            .database
-            .connection
-            .execute("DROP TABLE maintenance_requests", [])
-            .unwrap();
         let recoverer = |_: &mut WorkspaceDatabase, _: &ManagedJournal| Ok(());
         let mut recoverers = JournalRecovererRegistry::default();
         recoverers.insert("test.fake", &recoverer);
 
-        assert_attention(&mut store, &recoverers, Journal);
+        assert_eq!(
+            run(&mut store, &recoverers),
+            MaintenanceOutcome::NeedsAttention { stage: Journal }
+        );
         assert_eq!(
             journal_status(&store, "journal-fake"),
             JournalStatus::Prepared
@@ -897,19 +484,12 @@ mod tests {
         let _ = store
             .register_journal(registration("journal-error", "test.error", EPOCH))
             .unwrap();
-        store
-            .database
-            .connection
-            .execute("DROP TABLE maintenance_requests", [])
-            .unwrap();
         let recoverer =
             |_: &mut WorkspaceDatabase, _: &ManagedJournal| Err(JournalError::CorruptRecord);
         let mut recoverers = JournalRecovererRegistry::default();
         recoverers.insert("test.error", &recoverer);
 
-        let requests = MaintenanceRequestRecovererRegistry::default();
-        let result = MaintenanceRunner::new(&mut store, EPOCH, &recoverers, &requests).run();
-
+        let result = MaintenanceRunner::new(&mut store, EPOCH, &recoverers).run();
         assert!(matches!(
             result,
             Err(MaintenanceError::Journal(JournalError::CorruptRecord))
@@ -920,58 +500,17 @@ mod tests {
         );
     }
 
-    fn insert_project_rows(store: &WorkspaceDatabase, project: &str) {
-        store
-            .database
-            .connection
-            .execute_batch(&format!(
-                "INSERT INTO projects \
-                 (project_id, root, display_name, sort_order, root_status) \
-                 VALUES ('{project}', 'D:/work', 'work', 0, 'ready'); \
-                 INSERT INTO project_layouts (project_id, dto_version, layout_json, revision) \
-                 VALUES ('{project}', 1, '{{}}', 0);"
-            ))
-            .unwrap();
-    }
-
-    fn intent_report(
-        discard_before_commit: usize,
-        auto_advance: usize,
-        pending: usize,
-    ) -> CloseIntentReport {
-        CloseIntentReport {
-            discard_before_commit,
-            auto_advance,
-            pending,
-        }
-    }
-
-    fn run_with_report(
-        store: &mut WorkspaceDatabase,
-        recoverers: &JournalRecovererRegistry<'_>,
-    ) -> (MaintenanceOutcome, CloseIntentReport) {
-        let requests = MaintenanceRequestRecovererRegistry::default();
-        let mut runner = MaintenanceRunner::new(store, EPOCH, recoverers, &requests);
-        let outcome = runner.run().unwrap();
-        (outcome, runner.close_intent_report())
-    }
-
     #[test]
     fn unfinished_close_intent_is_classified_without_mutation() {
         let (_temp, mut store) = started_store();
-        let close = close_registration();
+        let close = close_registration("close-startup", CloseScope::ApplicationExit, Collected);
         store.register_close_intent(&close).unwrap();
         let recoverers = JournalRecovererRegistry::default();
         let changes = store.database.connection.total_changes();
 
         let (outcome, report) = run_with_report(&mut store, &recoverers);
-
         assert_eq!(outcome, MaintenanceOutcome::Ready);
-        assert_eq!(
-            report,
-            intent_report(0, 0, 1),
-            "非项目关闭意图不得在维护期清理"
-        );
+        assert_eq!(report, intent_report(0, 0, 1));
         assert_eq!(store.database.connection.total_changes(), changes);
         assert_eq!(
             store.load_close_intent("close-startup").unwrap(),
@@ -994,47 +533,13 @@ mod tests {
 
     #[test]
     fn project_close_intents_are_classified_by_stage_and_target_presence() {
-        use std::str::FromStr;
-
         use slterm_workspace::ProjectId;
+        use std::str::FromStr;
 
         let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let (outcome, report) = {
-            let (_temp, mut store) = started_store();
-            insert_project_rows(&store, &project.to_string());
-            let close = PersistedCloseIntent {
-                save_completed: false,
-                close_id: "project-close".into(),
-                scope: slterm_workspace::CloseScope::Project {
-                    project_id: project,
-                },
-                store_epoch: EPOCH.into(),
-                intent: CloseIntent::new(Vec::new(), [5; 32]).unwrap(),
-                commit_status: Collected,
-            };
-            store.register_close_intent(&close).unwrap();
-            let recoverers = JournalRecovererRegistry::default();
-            let result = run_with_report(&mut store, &recoverers);
-            assert_eq!(
-                store.load_close_intent("project-close").unwrap(),
-                Some(close),
-                "维护期不得丢弃或推进关闭事实"
-            );
-            result
-        };
-        assert_eq!(outcome, MaintenanceOutcome::Ready);
-        assert_eq!(report, intent_report(1, 0, 0));
-    }
-
-    #[test]
-    fn project_close_classification_covers_missing_target_and_auto_stages() {
-        use std::str::FromStr;
-
-        use slterm_workspace::ProjectId;
-
-        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
         for (status, with_project, expected) in [
             (Collected, false, intent_report(0, 0, 1)),
+            (Collected, true, intent_report(1, 0, 0)),
             (StateCommitted, true, intent_report(0, 1, 0)),
             (PtyStopped, true, intent_report(0, 1, 0)),
             (CleanupCommitted, false, intent_report(0, 1, 0)),
@@ -1043,356 +548,57 @@ mod tests {
             if with_project {
                 insert_project_rows(&store, &project.to_string());
             }
-            store
-                .database
-                .connection
-                .execute(
-                    "INSERT INTO close_intents \
-                     (close_id, scope, project_id, store_epoch, commit_fingerprint, commit_status) \
-                     VALUES ('project-close', 'project', ?1, ?2, zeroblob(32), ?3)",
-                    rusqlite::params![project.to_string(), EPOCH, status_name_for_test(status)],
-                )
-                .unwrap();
-            let recoverers = JournalRecovererRegistry::default();
-
-            let (outcome, report) = run_with_report(&mut store, &recoverers);
-
-            assert_eq!(outcome, MaintenanceOutcome::Ready);
-            assert_eq!(report, expected, "{status:?} 分类不符");
-        }
-    }
-
-    fn status_name_for_test(status: CloseCommitStatus) -> &'static str {
-        match status {
-            Collected => "collected",
-            StateCommitted => "state_committed",
-            PtyStopped => "pty_stopped",
-            CleanupCommitted => "cleanup_committed",
-            Completed => "completed",
-        }
-    }
-
-    #[test]
-    fn every_material_table_blocks_without_modifying_facts() {
-        let cases = [
-            (
-                "maintenance_requests",
-                MaintenanceRequests,
-                "INSERT INTO maintenance_requests \
-                 (request_id, kind, status, staged_fingerprint, store_epoch, staged_path) \
-                 VALUES ('request-a', 'restore', 'NeedsAttention', \
-                 x'0101010101010101010101010101010101010101010101010101010101010101', \
-                 'epoch-startup', 'staged')",
-            ),
-            (
-                "recovery_points",
-                MaintenanceRequests,
-                "INSERT INTO recovery_points \
-                 (recovery_point_id, object_key, status, dpapi_path) \
-                 VALUES ('recovery-a', 'document:a', 'Prepared', 'dpapi')",
-            ),
-        ];
-        for (name, stage, insert) in cases {
-            let (_temp, mut store) = started_store();
-            store.database.connection.execute_batch(insert).unwrap();
-            let before = material_rows(&store);
-            let recoverers = JournalRecovererRegistry::default();
-
-            assert_eq!(
-                run(&mut store, &recoverers),
-                MaintenanceOutcome::NeedsAttention { stage },
-                "{name} 必须阻止启动"
-            );
-            assert_eq!(material_rows(&store), before, "{name} 不得被修改");
-        }
-    }
-
-    fn staged_request(request_id: &str, kind: &str, epoch: &str) -> MaintenanceRequest {
-        MaintenanceRequest {
-            request_id: request_id.into(),
-            kind: kind.into(),
-            status: Prepared,
-            staged_fingerprint: [7; 32],
-            store_epoch: epoch.into(),
-            staged_path: "maintenance/staged.restore".into(),
-        }
-    }
-
-    fn run_requests(
-        store: &mut WorkspaceDatabase,
-        recoverers: &MaintenanceRequestRecovererRegistry<'_>,
-    ) -> MaintenanceOutcome {
-        let journals = JournalRecovererRegistry::default();
-        MaintenanceRunner::new(store, EPOCH, &journals, recoverers)
-            .run()
-            .unwrap()
-    }
-
-    #[test]
-    fn registered_request_recoverer_completes_and_unblocks_startup() {
-        let (_temp, mut store) = started_store();
-        store
-            .register_maintenance_request(&staged_request("request-a", "test.apply", EPOCH))
-            .unwrap();
-        let recoverer = |store: &mut WorkspaceDatabase, request: &MaintenanceRequest| {
-            transition_request(store, &request.request_id, Prepared, Applying);
-            transition_request(store, &request.request_id, Applying, Applied);
-            Ok(())
-        };
-        let mut requests = MaintenanceRequestRecovererRegistry::default();
-        requests.insert("test.apply", &recoverer);
-
-        assert_eq!(
-            run_requests(&mut store, &requests),
-            MaintenanceOutcome::Ready
-        );
-        assert_eq!(request_status(&store, "request-a"), Applied);
-    }
-
-    #[test]
-    fn request_recoverer_can_rotate_epoch_and_stale_epoch_requests_block() {
-        let (_temp, mut store) = started_store();
-        store
-            .register_maintenance_request(&staged_request("request-a", "test.rotate", EPOCH))
-            .unwrap();
-        store
-            .register_maintenance_request(&staged_request("request-b", "test.apply", EPOCH))
-            .unwrap();
-        let recoverer = |store: &mut WorkspaceDatabase, request: &MaintenanceRequest| {
-            transition_request(store, &request.request_id, Prepared, Applying);
-            store
-                .rotate_store_epoch("run-startup", EPOCH, "epoch-after-restore")
-                .unwrap();
-            transition_request(store, &request.request_id, Applying, Applied);
-            Ok(())
-        };
-        let mut requests = MaintenanceRequestRecovererRegistry::default();
-        requests.insert("test.rotate", &recoverer);
-        let apply_called = std::cell::Cell::new(false);
-        let stale = |_: &mut WorkspaceDatabase, _: &MaintenanceRequest| {
-            apply_called.set(true);
-            Ok(())
-        };
-        requests.insert("test.apply", &stale);
-
-        // 轮换后 request-b 的世代已不是当前世代：保留原记录并阻断，恢复器不得被调用。
-        assert_request_attention(&mut store, &requests);
-        assert!(!apply_called.get(), "旧世代请求不得触发恢复器");
-        assert_eq!(request_status(&store, "request-b"), Prepared);
-        assert_eq!(
-            store.metadata().unwrap().unwrap().store_epoch,
-            "epoch-after-restore"
-        );
-    }
-
-    #[test]
-    fn unknown_request_kind_becomes_needs_attention_idempotently() {
-        let (_temp, mut store) = started_store();
-        store
-            .register_maintenance_request(&staged_request("request-a", "unknown.kind", EPOCH))
-            .unwrap();
-        let requests = MaintenanceRequestRecovererRegistry::default();
-
-        assert_request_attention(&mut store, &requests);
-        assert_eq!(request_status(&store, "request-a"), NeedsAttention);
-        let changes = store.database.connection.total_changes();
-        assert_request_attention(&mut store, &requests);
-        assert_eq!(store.database.connection.total_changes(), changes);
-    }
-
-    #[test]
-    fn recoverer_ok_without_terminal_request_state_is_not_ready() {
-        let (_temp, mut store) = started_store();
-        store
-            .register_maintenance_request(&staged_request("request-a", "test.fake", EPOCH))
-            .unwrap();
-        let recoverer = |_: &mut WorkspaceDatabase, _: &MaintenanceRequest| Ok(());
-        let mut requests = MaintenanceRequestRecovererRegistry::default();
-        requests.insert("test.fake", &recoverer);
-
-        assert_request_attention(&mut store, &requests);
-        assert_eq!(request_status(&store, "request-a"), Prepared);
-    }
-
-    #[test]
-    fn leftover_recovery_point_blocks_after_requests_complete() {
-        let (_temp, mut store) = started_store();
-        store
-            .database
-            .connection
-            .execute(
-                "INSERT INTO recovery_points \
-                 (recovery_point_id, object_key, status, dpapi_path) \
-                 VALUES ('request-a', 'settings.json', 'Prepared', 'dpapi')",
-                [],
-            )
-            .unwrap();
-        let requests = MaintenanceRequestRecovererRegistry::default();
-
-        assert_request_attention(&mut store, &requests);
-    }
-
-    #[test]
-    fn request_recoverer_error_is_propagated_without_continuing() {
-        let (_temp, mut store) = started_store();
-        store
-            .register_maintenance_request(&staged_request("request-a", "test.error", EPOCH))
-            .unwrap();
-        let recoverer = |_: &mut WorkspaceDatabase, _: &MaintenanceRequest| {
-            Err(MaintenanceRequestError::new("test failure"))
-        };
-        let mut requests = MaintenanceRequestRecovererRegistry::default();
-        requests.insert("test.error", &recoverer);
-        let journals = JournalRecovererRegistry::default();
-
-        let result = MaintenanceRunner::new(&mut store, EPOCH, &journals, &requests).run();
-
-        assert!(matches!(result, Err(MaintenanceError::Request(_))));
-        assert_eq!(request_status(&store, "request-a"), Prepared);
-    }
-
-    #[test]
-    fn stage_order_short_circuits_before_querying_later_tables() {
-        let recoverers = JournalRecovererRegistry::default();
-
-        // Journal 未安全时，维护请求表即使已不可查询也不得被触碰。
-        let journal_temp = tempfile::tempdir().unwrap();
-        let mut journal_store = WorkspaceDatabase::open(&app_paths(&journal_temp)).unwrap();
-        begin_run(&mut journal_store);
-        let _ = journal_store
-            .register_journal(registration("journal-block", "unknown.block", EPOCH))
-            .unwrap();
-        journal_store
-            .database
-            .connection
-            .execute("DROP TABLE maintenance_requests", [])
-            .unwrap();
-        assert_eq!(
-            run(&mut journal_store, &recoverers),
-            MaintenanceOutcome::NeedsAttention { stage: Journal }
-        );
-
-        // 维护材料未安全时，不得读取后续关闭意图。
-        let maintenance_temp = tempfile::tempdir().unwrap();
-        let mut maintenance_store = WorkspaceDatabase::open(&app_paths(&maintenance_temp)).unwrap();
-        begin_run(&mut maintenance_store);
-        maintenance_store
-            .database
-            .connection
-            .execute_batch(
-                "INSERT INTO maintenance_requests \
-                 (request_id, kind, status, staged_fingerprint, store_epoch, staged_path) \
-                 VALUES ('request-a', 'restore', 'Prepared', \
-                 x'0101010101010101010101010101010101010101010101010101010101010101', \
-                 'epoch-startup', 'staged'); \
-                 DROP TABLE close_objects; DROP TABLE close_intents;",
-            )
-            .unwrap();
-        assert_eq!(
-            run(&mut maintenance_store, &recoverers),
-            MaintenanceOutcome::NeedsAttention {
-                stage: MaintenanceRequests
-            }
-        );
-
-        // 关闭意图不再是硬阻断；分类后放行并由 writer 后续推进。
-        let close_temp = tempfile::tempdir().unwrap();
-        let mut close_store = WorkspaceDatabase::open(&app_paths(&close_temp)).unwrap();
-        begin_run(&mut close_store);
-        close_store
-            .register_close_intent(&close_registration())
-            .unwrap();
-        assert_eq!(
-            run(&mut close_store, &recoverers),
-            MaintenanceOutcome::Ready
-        );
-    }
-
-    #[test]
-    fn raw_query_errors_keep_database_classification_and_display_is_redacted() {
-        let (_temp, mut store) = started_store();
-        store
-            .database
-            .connection
-            .execute("DROP TABLE maintenance_requests", [])
-            .unwrap();
-        let recoverers = JournalRecovererRegistry::default();
-        let requests = MaintenanceRequestRecovererRegistry::default();
-        let result = MaintenanceRunner::new(&mut store, EPOCH, &recoverers, &requests).run();
-        assert!(matches!(
-            result,
-            Err(MaintenanceError::Store(MaintenanceStoreError::Database(_)))
-        ));
-
-        let marker = "sensitive_object_path_sql_fingerprint";
-        let sqlite_error = || {
-            rusqlite::Connection::open_in_memory()
-                .unwrap()
-                .execute_batch(&format!("SELECT * FROM {marker}"))
-                .unwrap_err()
-        };
-        let errors = [
-            MaintenanceError::Journal(JournalError::Database(DatabaseError::from(sqlite_error()))),
-            MaintenanceError::Close(CloseStoreError::Database(DatabaseError::from(
-                sqlite_error(),
-            ))),
-            MaintenanceError::Database(DatabaseError::from(sqlite_error())),
-            MaintenanceError::Store(MaintenanceStoreError::Database(DatabaseError::from(
-                sqlite_error(),
-            ))),
-            MaintenanceError::Request(MaintenanceRequestError::new(marker)),
-        ];
-        for error in errors {
-            assert!(!error.to_string().contains(marker));
-            assert!(!error.to_string().contains("maintenance_requests"));
-        }
-    }
-}
-
-#[cfg(test)]
-mod staged_ownership_tests {
-    use super::*;
-    use slterm_path::AppPaths;
-
-    #[test]
-    fn staged_path_directory_is_reserved_even_for_non_uuid_request_id() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        let local = paths.local_root();
-        let directory = local.join("maintenance/019bfd70-80aa-7000-8000-000000000201");
-        std::fs::create_dir_all(&directory).unwrap();
-        std::fs::write(directory.join("staged.restore"), b"material").unwrap();
-        store
-            .begin_run(
-                "epoch-staged",
-                crate::persistence::metadata::RunMarker {
-                    run_id: "run-staged".into(),
-                    process_id: 1,
-                    process_created_at_ms: 1,
+            let close = close_registration(
+                "project-close",
+                CloseScope::Project {
+                    project_id: project,
                 },
-            )
-            .unwrap();
+                Collected,
+            );
+            store.register_close_intent(&close).unwrap();
+            if status == Completed {
+                complete_close(&mut store, &close);
+            } else if status != Collected {
+                let status_name = match status {
+                    StateCommitted => "state_committed",
+                    PtyStopped => "pty_stopped",
+                    CleanupCommitted => "cleanup_committed",
+                    _ => unreachable!(),
+                };
+                store
+                    .database
+                    .connection
+                    .execute(
+                        "UPDATE close_intents SET commit_status = ?1 WHERE close_id = 'project-close'",
+                        [status_name],
+                    )
+                    .unwrap();
+            }
+            let recoverers = JournalRecovererRegistry::default();
+            let (outcome, report) = run_with_report(&mut store, &recoverers);
+            assert_eq!(outcome, MaintenanceOutcome::Ready);
+            assert_eq!(report, expected, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn raw_query_errors_are_redacted() {
+        let (_temp, mut store) = started_store();
         store
             .database
             .connection
-            .execute(
-                "INSERT INTO maintenance_requests \
-                 (request_id, kind, status, staged_fingerprint, store_epoch, staged_path) \
-                 VALUES ('request-a', 'backup.restore', 'Applied', zeroblob(32), 'epoch-staged', ?1)",
-                [format!(
-                    "maintenance/{}/staged.restore",
-                    directory.file_name().unwrap().to_string_lossy()
-                )],
-            )
+            .execute("DROP TABLE close_objects", [])
             .unwrap();
-        let reserved = store.maintenance_staged_directories().unwrap();
-        assert!(reserved.contains("019bfd70-80aa-7000-8000-000000000201"));
-        let removed = cleanup_orphan_staged_material(local, &reserved).unwrap();
-        assert_eq!(removed, 0);
-        assert!(
-            directory.exists(),
-            "请求行 staged_path 指向的目录不得被清理"
-        );
+        store
+            .register_close_intent(&close_registration(
+                "close-error",
+                CloseScope::ApplicationExit,
+                Collected,
+            ))
+            .unwrap();
+        let recoverers = JournalRecovererRegistry::default();
+        let mut runner = MaintenanceRunner::new(&mut store, EPOCH, &recoverers);
+        let error = runner.run().unwrap_err();
+        assert!(!error.to_string().contains("close_"));
     }
 }

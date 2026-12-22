@@ -173,7 +173,7 @@ fn terminal_hidden_real_pty_output_advances_and_repaints_on_reveal(cx: &mut Test
 
 /// 跨机恢复：RelocationRequired 项目在重新授权前不启动 PTY、不恢复面板。
 #[gpui::test]
-fn backup_cross_machine_requires_relocation(cx: &mut TestAppContext) {
+fn cross_machine_startup_requires_relocation(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let project_a = temp_project_dir(&temp, "a");
     let mut snapshot = ProjectSnapshot::default();

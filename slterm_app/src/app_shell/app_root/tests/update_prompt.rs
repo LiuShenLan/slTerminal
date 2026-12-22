@@ -279,11 +279,11 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
     crate::update_download::reset_session();
     let version = "9.9.7".to_owned();
     let (root, mut window) = open_settings_page(cx, "settings-page-application");
-    let open = window.debug_bounds("settings-open-backup").unwrap();
+    let open = window.debug_bounds("settings-open-cleanup").unwrap();
     window.simulate_click(open.center(), Modifiers::default());
     draw_frame(&mut window);
     assert!(
-        window.debug_bounds("backup-dialog").is_some(),
+        window.debug_bounds("cleanup-dialog").is_some(),
         "必须先占用一个模态"
     );
 
@@ -303,7 +303,7 @@ fn update_prompt_queues_while_modal_is_active_and_marks_only_after_opening(
 
     window.simulate_keystrokes("escape");
     draw_frame(&mut window);
-    assert!(window.debug_bounds("backup-dialog").is_none());
+    assert!(window.debug_bounds("cleanup-dialog").is_none());
     root_update(&mut window, &root, |root, window, cx| {
         root.retry_pending_update_prompt(window, cx)
     });

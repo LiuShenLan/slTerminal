@@ -846,14 +846,6 @@ pub(crate) fn notify_diagnostics_exported(cx: &mut App) {
     );
 }
 
-pub(crate) fn notify_backup_exported(cx: &mut App) {
-    message_alert(
-        cx,
-        crate::i18n::Message::BackupExported,
-        crate::notify::AlertSeverity::Info,
-    );
-}
-
 /// 历史删除失败：与项目重定位是不同动作，不得复用其文案。
 pub(crate) fn notify_nav_history_delete_failed(cx: &mut App) {
     message_alert(

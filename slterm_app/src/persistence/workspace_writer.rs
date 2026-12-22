@@ -102,7 +102,6 @@ impl fmt::Display for WorkspaceWriterError {
             Self::MaintenanceNeedsAttention(stage) => {
                 let stage = match stage {
                     MaintenanceStage::Journal => "Journal",
-                    MaintenanceStage::MaintenanceRequests => "维护请求／恢复点",
                     MaintenanceStage::CloseIntents => "关闭意图",
                 };
                 write!(formatter, "工作区启动维护需要人工处理：{stage}")
@@ -125,15 +124,6 @@ impl fmt::Display for WorkspaceWriterError {
 }
 
 impl std::error::Error for WorkspaceWriterError {}
-
-/// 工作区备份收集结果：写线程内从持久事实读取，供加密备份逻辑投影。
-#[derive(Clone, Debug)]
-pub(crate) struct WorkspaceBackupParts {
-    pub snapshot: ProjectSnapshot,
-    pub view_states: Vec<(String, String)>,
-    pub sidebar: Option<String>,
-    pub window_geometry: Option<WindowGeometry>,
-}
 
 enum Command {
     AdvanceStartupCloseFacts {
@@ -185,33 +175,6 @@ enum Command {
         current: Box<PersistedCloseIntent>,
         next: CloseCommitStatus,
         response: SyncSender<Result<PersistedCloseIntent, CloseStoreError>>,
-    },
-    /// 工作区备份收集：先冲刷去抖状态，再读取全部持久事实。
-    CollectWorkspaceParts {
-        machine_key: String,
-        response: SyncSender<Result<WorkspaceBackupParts, String>>,
-    },
-    /// 列出可撤回恢复点。
-    ListRecoveryPoints {
-        response: SyncSender<Result<Vec<String>, String>>,
-    },
-    /// 运行期登记撤回请求。
-    StageBackupUndo {
-        point_id: String,
-        response:
-            SyncSender<Result<crate::persistence::maintenance_request::MaintenanceRequest, String>>,
-    },
-    /// 撤销尚未应用的暂存恢复：删除维护请求与暂存材料。
-    DiscardPreparedMaintenanceRequest {
-        request_id: String,
-        response: SyncSender<Result<(), String>>,
-    },
-    /// 运行期登记加密备份恢复：唯一写线程执行暂存与维护请求登记。
-    StageBackupRestore {
-        archive: Box<crate::encrypted_backup::BackupArchive>,
-        selection: crate::encrypted_backup::BackupSelection,
-        response:
-            SyncSender<Result<crate::persistence::maintenance_request::MaintenanceRequest, String>>,
     },
     RegisterJournal {
         registration: Box<JournalRegistration>,
@@ -464,65 +427,6 @@ impl WorkspaceWriterClient {
         self.final_project_snapshot
             .try_send(snapshot.clone())
             .map_err(writer_queue_error)
-    }
-
-    /// 非阻塞请求工作区备份收集；调用方只能在后台等待独立回执。
-    pub(crate) fn collect_workspace_parts(
-        &self,
-        machine_key: &str,
-    ) -> Result<Receiver<Result<WorkspaceBackupParts, String>>, WorkspaceWriterError> {
-        self.request(|response| Command::CollectWorkspaceParts {
-            machine_key: machine_key.to_owned(),
-            response,
-        })
-    }
-
-    /// 非阻塞列出可撤回恢复点；调用方只能在后台等待独立回执。
-    pub(crate) fn list_recovery_points(
-        &self,
-    ) -> Result<Receiver<Result<Vec<String>, String>>, WorkspaceWriterError> {
-        self.request(|response| Command::ListRecoveryPoints { response })
-    }
-
-    /// 非阻塞登记撤回请求；调用方只能在后台等待独立回执。
-    pub(crate) fn stage_backup_undo(
-        &self,
-        point_id: &str,
-    ) -> Result<
-        Receiver<Result<crate::persistence::maintenance_request::MaintenanceRequest, String>>,
-        WorkspaceWriterError,
-    > {
-        self.request(|response| Command::StageBackupUndo {
-            point_id: point_id.to_owned(),
-            response,
-        })
-    }
-
-    /// 非阻塞撤销尚未应用的暂存恢复；调用方在后台等待回执。
-    pub(crate) fn discard_prepared_maintenance_request(
-        &self,
-        request_id: &str,
-    ) -> Result<Receiver<Result<(), String>>, WorkspaceWriterError> {
-        self.request(|response| Command::DiscardPreparedMaintenanceRequest {
-            request_id: request_id.to_owned(),
-            response,
-        })
-    }
-
-    /// 非阻塞登记备份恢复维护请求；调用方只能在后台等待独立回执。
-    pub(crate) fn stage_backup_restore(
-        &self,
-        archive: &crate::encrypted_backup::BackupArchive,
-        selection: crate::encrypted_backup::BackupSelection,
-    ) -> Result<
-        Receiver<Result<crate::persistence::maintenance_request::MaintenanceRequest, String>>,
-        WorkspaceWriterError,
-    > {
-        self.request(|response| Command::StageBackupRestore {
-            archive: Box::new(archive.clone()),
-            selection,
-            response,
-        })
     }
 
     /// 非阻塞请求一次实际冲刷；结果由后台线程等待，失败可重试。
@@ -928,63 +832,6 @@ fn run(
                 let _ = response.send(Ok(()));
                 return;
             }
-            Command::CollectWorkspaceParts {
-                machine_key,
-                response,
-            } => {
-                // 先冲刷去抖与终态，收集结果与最新持久事实一致。
-                let report =
-                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(match flush_failure(&report) {
-                    Some(error) => Err(error),
-                    None => collect_workspace_parts(&mut store, &machine_key),
-                });
-            }
-            Command::ListRecoveryPoints { response } => {
-                let report =
-                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(match flush_failure(&report) {
-                    Some(error) => Err(error),
-                    None => store
-                        .applied_recovery_points()
-                        .map_err(|error| format!("列出恢复点失败: {error}")),
-                });
-            }
-            Command::StageBackupUndo { point_id, response } => {
-                let report =
-                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(match flush_failure(&report) {
-                    Some(error) => Err(error),
-                    None => crate::encrypted_backup::maintenance::stage_undo(
-                        &mut store, &paths, &point_id,
-                    ),
-                });
-            }
-            Command::DiscardPreparedMaintenanceRequest {
-                request_id,
-                response,
-            } => {
-                let report =
-                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(match flush_failure(&report) {
-                    Some(error) => Err(error),
-                    None => discard_prepared_request(&mut store, &paths, &request_id),
-                });
-            }
-            Command::StageBackupRestore {
-                archive,
-                selection,
-                response,
-            } => {
-                let report =
-                    write_pending(&mut store, &mut pending, &failures, true, &final_states);
-                let _ = response.send(match flush_failure(&report) {
-                    Some(error) => Err(error),
-                    None => crate::encrypted_backup::maintenance::stage_restore(
-                        &mut store, &paths, &archive, selection,
-                    ),
-                });
-            }
             Command::SaveProjectSnapshot { snapshot } => {
                 pending.project_snapshot = Some(PendingProjectSnapshot {
                     snapshot: *snapshot,
@@ -1206,94 +1053,6 @@ fn drain_final_states(final_states: &FinalStateReceivers, pending: &mut PendingW
 }
 
 /// 写到期项或全部项；失败项保留最新副本并取消定时器，等后续修改或显式冲刷重试。
-/// 读取工作区备份所需的全部持久事实；几何只按请求机器读取。
-pub(crate) fn collect_workspace_parts(
-    store: &mut WorkspaceDatabase,
-    machine_key: &str,
-) -> Result<WorkspaceBackupParts, String> {
-    let snapshot = store
-        .load_project_snapshot()
-        .map_err(|error| format!("读取项目快照失败: {error}"))?;
-    let view_states = store
-        .all_view_states()
-        .map_err(|error| format!("读取 ViewState 失败: {error}"))?;
-    let sidebar = store
-        .sidebar_state()
-        .map_err(|error| format!("读取侧栏状态失败: {error}"))?
-        .map(|recovery| recovery.state.to_canonical_json())
-        .transpose()
-        .map_err(|error| format!("侧栏状态编码失败: {error}"))?;
-    let window_geometry = store
-        .window_geometry(machine_key)
-        .map_err(|error| format!("读取窗口几何失败: {error}"))?;
-    Ok(WorkspaceBackupParts {
-        snapshot,
-        view_states,
-        sidebar,
-        window_geometry,
-    })
-}
-
-/// 撤销尚未应用的暂存恢复：只删除暂存请求与材料，不触碰备份文件。
-fn discard_prepared_request(
-    store: &mut WorkspaceDatabase,
-    paths: &AppPaths,
-    request_id: &str,
-) -> Result<(), String> {
-    use crate::persistence::maintenance_request::MaintenanceRequestStatus;
-
-    let request = store
-        .maintenance_request(request_id)
-        .map_err(|error| format!("读取暂存请求失败: {error}"))?
-        .ok_or_else(|| "暂存请求不存在".to_owned())?;
-    if request.kind != "backup.restore" {
-        return Err("只能撤销暂存的恢复请求".to_owned());
-    }
-    if request.status != MaintenanceRequestStatus::Prepared {
-        return Err("暂存请求已开始应用，不能撤销".to_owned());
-    }
-    let current_epoch = store
-        .metadata()
-        .map_err(|error| format!("读取工作区世代失败: {error}"))?
-        .map(|metadata| metadata.store_epoch)
-        .unwrap_or_default();
-    if request.store_epoch != current_epoch {
-        return Err("暂存请求不属于当前运行世代".to_owned());
-    }
-    let staged = paths.local_root().join(&request.staged_path);
-    match std::fs::remove_file(&staged) {
-        Ok(()) => {
-            if let Some(parent) = staged.parent() {
-                let _ = std::fs::remove_dir(parent);
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            log::warn!("删除暂存材料失败: {error}");
-            crate::audit::record(crate::audit::AuditEvent::new(
-                "backup_restore_discard",
-                "staged",
-                crate::audit::AuditResult::Error,
-            ));
-            return Err(format!("删除暂存材料失败: {error}"));
-        }
-    }
-    if let Err(error) = store.discard_prepared_maintenance_request(request_id) {
-        crate::audit::record(crate::audit::AuditEvent::new(
-            "backup_restore_discard",
-            "staged",
-            crate::audit::AuditResult::Error,
-        ));
-        return Err(format!("删除暂存请求失败: {error}"));
-    }
-    crate::audit::record(crate::audit::AuditEvent::new(
-        "backup_restore_discard",
-        "staged",
-        crate::audit::AuditResult::Ok,
-    ));
-    Ok(())
-}
-
 fn flush_failure(report: &WorkspaceFlushReport) -> Option<String> {
     (report.failed > 0).then(|| format!("冲刷待写工作区状态失败: {} 项", report.failed))
 }

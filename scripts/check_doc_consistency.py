@@ -31,7 +31,6 @@ EXCLUDED_PREFIXES = (
 SYMBOL_ALLOWLIST = {
     "sk-test": "凭据红线允许的假值前缀",
     "SeCreateSymbolicLinkPrivilege": "Windows 账户权限名，不是仓库符号",
-    "maintenance_restore": "定向测试过滤前缀，命中 maintenance_restore_tests",
     "try_load_at": "禁止回归的旧 API 名，作为负面示例出现",
 }
 

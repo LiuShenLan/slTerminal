@@ -12,8 +12,7 @@ pub(crate) use abandon::{
 #[allow(unused_imports)] // 生产消费点归后续启动链。
 pub(crate) use maintenance::{
     CloseIntentReport, JournalRecoverer, JournalRecovererRegistry, MaintenanceError,
-    MaintenanceOutcome, MaintenanceRequestError, MaintenanceRequestRecoverer,
-    MaintenanceRequestRecovererRegistry, MaintenanceRunner, MaintenanceStage,
+    MaintenanceOutcome, MaintenanceRunner, MaintenanceStage,
 };
 pub(crate) use recovery::{
     StartupRecovery, WorkspaceOpenError, WorkspaceRecoveryNotice, open_workspace_with_recovery,

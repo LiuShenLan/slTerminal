@@ -64,7 +64,6 @@ mod settings_agent_basic;
 mod settings_agent_roots;
 mod settings_agents;
 mod settings_agents_hook_status;
-mod settings_backup;
 mod settings_cleanup;
 mod settings_controls;
 mod settings_diagnostics;
@@ -535,7 +534,6 @@ pub(crate) struct AppRoot {
     nav_history_delete_confirm: Option<nav_history_delete::NavHistoryDeleteConfirm>,
     settings_import: Option<settings_import::PendingSettingsImport>,
     /// 加密备份导出对话框：类别、口令与导出进度。
-    backup_dialog: Option<settings_backup::BackupDialog>,
     /// 诊断导出对话框：显式完整路径与导出进度。
     diagnostics_dialog: Option<settings_diagnostics::DiagnosticsDialog>,
     /// 清理对话框：分类候选预览与逐项执行结果。
@@ -1228,7 +1226,6 @@ impl AppRoot {
             build_directory_notice: None,
             nav_history_delete_confirm: None,
             settings_import: None,
-            backup_dialog: None,
             diagnostics_dialog: None,
             cleanup_dialog: None,
             agent_roots_dialog: None,

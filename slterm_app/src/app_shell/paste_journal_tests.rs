@@ -80,8 +80,7 @@ fn register(
 fn try_recover(store: &mut WorkspaceDatabase) -> Result<MaintenanceOutcome, MaintenanceError> {
     let recoverer = PasteJournalRecoverer;
     let recoverers = BTreeMap::from([(PASTE_JOURNAL_KIND, &recoverer as &dyn JournalRecoverer)]);
-    let requests = crate::persistence::startup::MaintenanceRequestRecovererRegistry::default();
-    MaintenanceRunner::new(store, EPOCH, &recoverers, &requests).run()
+    MaintenanceRunner::new(store, EPOCH, &recoverers).run()
 }
 
 fn recover(store: &mut WorkspaceDatabase) -> MaintenanceOutcome {

@@ -66,7 +66,6 @@ impl From<rusqlite::Error> for AbandonError {
 fn stage_slug(stage: MaintenanceStage) -> &'static str {
     match stage {
         MaintenanceStage::Journal => "journal",
-        MaintenanceStage::MaintenanceRequests => "maintenance_requests",
         MaintenanceStage::CloseIntents => "close_intents",
     }
 }
@@ -234,16 +233,6 @@ fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result
     } else {
         Vec::new()
     };
-    let request_ids = if stage == MaintenanceStage::MaintenanceRequests {
-        store
-            .unfinished_maintenance_requests()
-            .map_err(|_| AbandonError::Query)?
-            .into_iter()
-            .map(|request| request.request_id)
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
     let close_ids = if stage == MaintenanceStage::CloseIntents {
         store
             .unfinished_close_intents()
@@ -271,25 +260,6 @@ fn clear_stage(store: &mut WorkspaceDatabase, stage: MaintenanceStage) -> Result
                 )?;
             }
         }
-        MaintenanceStage::MaintenanceRequests => {
-            for request_id in request_ids {
-                transaction.execute(
-                    "DELETE FROM maintenance_requests WHERE request_id = ?1",
-                    [&request_id],
-                )?;
-            }
-            // 只删除不再属于 Applied/RolledBack 请求的恢复点遗留；
-            // 已完成请求的恢复点是显式可撤回材料，必须保留登记与密文对应。
-            transaction.execute(
-                "DELETE FROM recovery_points \
-                 WHERE NOT EXISTS ( \
-                     SELECT 1 FROM maintenance_requests r \
-                     WHERE r.request_id = recovery_points.recovery_point_id \
-                       AND r.status IN ('Applied', 'RolledBack') \
-                 )",
-                [],
-            )?;
-        }
         MaintenanceStage::CloseIntents => {
             for close_id in close_ids {
                 transaction
@@ -313,9 +283,6 @@ mod tests {
     use super::*;
     use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
     use crate::persistence::journal::{JournalRegistration, JournalStepRegistration};
-    use crate::persistence::maintenance_request::{
-        MaintenanceRequest, MaintenanceRequestStatus, RecoveryPointRecord, RecoveryPointStatus,
-    };
     use crate::persistence::metadata::RunMarker;
 
     const EPOCH: &str = "epoch-abandon";
@@ -356,28 +323,6 @@ mod tests {
             .connection
             .query_row(sql, [], |row| row.get(0))
             .unwrap()
-    }
-
-    fn maintenance_request(request_id: &str) -> MaintenanceRequest {
-        MaintenanceRequest {
-            request_id: request_id.into(),
-            kind: "backup.restore".into(),
-            status: MaintenanceRequestStatus::Prepared,
-            staged_fingerprint: [1; 32],
-            store_epoch: EPOCH.into(),
-            staged_path: format!("maintenance/{request_id}/staged.bin"),
-        }
-    }
-
-    fn recovery_point(request_id: &str) -> RecoveryPointRecord {
-        RecoveryPointRecord {
-            recovery_point_id: request_id.into(),
-            object_key: "settings/settings.json".into(),
-            status: RecoveryPointStatus::Prepared,
-            before_fingerprint: None,
-            after_fingerprint: None,
-            dpapi_path: format!("maintenance/{request_id}.point"),
-        }
     }
 
     #[test]
@@ -476,26 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_request_abandon_clears_requests_and_recovery_points() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = store(&paths);
-        store
-            .register_maintenance_request(&maintenance_request("request-a"))
-            .unwrap();
-        store
-            .record_recovery_point(&recovery_point("request-a"))
-            .unwrap();
-        drop(store);
-
-        abandon_maintenance_blockers(&paths, MaintenanceStage::MaintenanceRequests).unwrap();
-
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        assert!(store.unfinished_maintenance_requests().unwrap().is_empty());
-        assert!(store.recovery_points("request-a").unwrap().is_empty());
-    }
-
-    #[test]
     fn journal_abandon_removes_unfinished_journal_and_steps() {
         let temp = tempfile::tempdir().unwrap();
         let paths = fixture(&temp);
@@ -545,80 +470,6 @@ mod tests {
         assert!(store.unfinished_close_intents().unwrap().is_empty());
         let clean = scalar_i64(&store, "SELECT clean_shutdown FROM workspace_meta");
         assert_eq!(clean, 0);
-    }
-
-    #[test]
-    fn maintenance_request_abandon_preserves_applied_recovery_points_and_staged_files() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = store(&paths);
-        store
-            .register_maintenance_request(&maintenance_request("request-done"))
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-done",
-                MaintenanceRequestStatus::Prepared,
-                MaintenanceRequestStatus::Applying,
-            )
-            .unwrap();
-        store
-            .transition_maintenance_request(
-                "request-done",
-                MaintenanceRequestStatus::Applying,
-                MaintenanceRequestStatus::Applied,
-            )
-            .unwrap();
-        store
-            .record_recovery_point(&RecoveryPointRecord {
-                before_fingerprint: Some([2; 32]),
-                ..recovery_point("request-done")
-            })
-            .unwrap();
-        store
-            .mark_recovery_point_applied("request-done", "settings/settings.json", Some([3; 32]))
-            .unwrap();
-        store
-            .register_maintenance_request(&maintenance_request("request-pending"))
-            .unwrap();
-        store
-            .record_recovery_point(&recovery_point("request-pending"))
-            .unwrap();
-        store
-            .record_recovery_point(&recovery_point("orphan-point"))
-            .unwrap();
-        let staged = paths
-            .local_root()
-            .join("maintenance/request-pending/staged.bin");
-        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
-        std::fs::write(&staged, b"staged").unwrap();
-        drop(store);
-
-        abandon_maintenance_blockers(&paths, MaintenanceStage::MaintenanceRequests).unwrap();
-
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        assert!(
-            store
-                .maintenance_request("request-pending")
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(
-            store
-                .maintenance_request("request-done")
-                .unwrap()
-                .unwrap()
-                .status,
-            MaintenanceRequestStatus::Applied
-        );
-        assert_eq!(
-            store.applied_recovery_points().unwrap(),
-            vec!["request-done".to_owned()]
-        );
-        assert_eq!(store.recovery_points("request-done").unwrap().len(), 1);
-        assert!(store.recovery_points("request-pending").unwrap().is_empty());
-        assert!(store.recovery_points("orphan-point").unwrap().is_empty());
-        assert!(staged.exists(), "放弃阶段不得直接删除 staged 材料本体");
     }
 
     #[test]

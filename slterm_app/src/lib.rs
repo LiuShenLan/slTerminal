@@ -57,7 +57,6 @@ pub(crate) mod document_io;
 // 加密备份:白名单收集/口令密封/先验后写恢复 + 选择性恢复
 // 与加密恢复点撤回。UI 入口归设置页安全分区,本模块只落引擎。
 #[allow(dead_code)]
-pub(crate) mod encrypted_backup;
 pub mod error;
 // git 子进程执行体 facade:仓库绑定、状态、Diff 与 GitShow 共用只读边界。
 #[allow(dead_code)] // 生产消费归文件与 Git 阶段。

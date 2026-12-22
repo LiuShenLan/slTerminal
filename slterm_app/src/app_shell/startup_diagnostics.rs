@@ -119,13 +119,13 @@ fn abandon_target_for(failure: &StartupFailure) -> Option<AbandonTarget> {
                 crate::persistence::startup::MaintenanceError::Close(_) => {
                     MaintenanceStage::CloseIntents
                 }
-                _ => MaintenanceStage::MaintenanceRequests,
+                _ => MaintenanceStage::Journal,
             };
             Some(AbandonTarget::Maintenance(stage))
         }
-        StartupFailure::Writer(WorkspaceWriterError::DisasterCopy(_)) => Some(
-            AbandonTarget::Maintenance(MaintenanceStage::MaintenanceRequests),
-        ),
+        StartupFailure::Writer(WorkspaceWriterError::DisasterCopy(_)) => {
+            Some(AbandonTarget::Maintenance(MaintenanceStage::CloseIntents))
+        }
         StartupFailure::Domain(DomainRecoveryFailure::Project) => {
             Some(AbandonTarget::ProjectRecovery)
         }
@@ -545,9 +545,6 @@ fn diagnostic_message(failure: &StartupFailure, language: UiLanguage) -> String 
     if let WorkspaceWriterError::MaintenanceNeedsAttention(stage) = error {
         let stage = match stage {
             MaintenanceStage::Journal => Message::StartupDiagnosticsStageJournal,
-            MaintenanceStage::MaintenanceRequests => {
-                Message::StartupDiagnosticsStageMaintenanceRequests
-            }
             MaintenanceStage::CloseIntents => Message::StartupDiagnosticsStageCloseIntents,
         };
         language.format(
@@ -1254,16 +1251,6 @@ mod abandon_target_tests {
                     crate::persistence::journal::JournalError::CorruptRecord,
                 ),
                 MaintenanceStage::Journal,
-            ),
-            (
-                crate::persistence::startup::MaintenanceError::Request(
-                    crate::persistence::startup::MaintenanceRequestError::new("tampered"),
-                ),
-                MaintenanceStage::MaintenanceRequests,
-            ),
-            (
-                crate::persistence::startup::MaintenanceError::Staged(std::io::Error::other("x")),
-                MaintenanceStage::MaintenanceRequests,
             ),
             (
                 crate::persistence::startup::MaintenanceError::Close(

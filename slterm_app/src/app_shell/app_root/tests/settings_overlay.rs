@@ -1722,25 +1722,6 @@ fn stale_path_check_cannot_overwrite_newer_field_intent(cx: &mut TestAppContext)
 #[gpui::test]
 fn settings_dialog_close_failure_keeps_dialog_and_registration(cx: &mut TestAppContext) {
     let (root, mut window, _state) = open_root(cx);
-    let open_backup =
-        window.update(|window, cx| root.update(cx, |root, cx| root.open_backup_dialog(window, cx)));
-    assert!(open_backup.is_ok());
-    root.update(cx, |root, _| {
-        root.focus_manager.fail_next_request_focus_for_test();
-    });
-    let failed = window
-        .update(|window, cx| root.update(cx, |root, cx| root.close_backup_dialog(window, cx)));
-    assert!(failed.is_err(), "还焦失败必须上抛关闭错误");
-    root.read_with(cx, |root, _| {
-        assert!(
-            root.backup_dialog.is_some(),
-            "关闭失败不得丢失备份对话框状态"
-        );
-    });
-    let closed = window
-        .update(|window, cx| root.update(cx, |root, cx| root.close_backup_dialog(window, cx)));
-    assert!(closed.is_ok());
-    root.read_with(cx, |root, _| assert!(root.backup_dialog.is_none()));
 
     // 清理/诊断/套餐对话框共用同一关闭回滚语义。
     let open_cleanup = window
@@ -1785,47 +1766,4 @@ fn settings_dialog_close_failure_keeps_dialog_and_registration(cx: &mut TestAppC
     window
         .update(|window, cx| root.update(cx, |root, cx| root.close_plan_balance_dialog(window, cx)))
         .unwrap();
-}
-
-/// 关闭重开备份对话框后，旧实例的回执不得写入新实例状态。
-#[gpui::test]
-fn stale_backup_dialog_callback_is_ignored_after_reopen(cx: &mut TestAppContext) {
-    let (root, mut window, _state) = open_root(cx);
-    window
-        .update(|window, cx| root.update(cx, |root, cx| root.open_backup_dialog(window, cx)))
-        .unwrap();
-    let old_generation = root.read_with(cx, |root, _| {
-        root.backup_dialog_generation_for_test()
-            .expect("备份对话框必须存在")
-    });
-    window
-        .update(|window, cx| root.update(cx, |root, cx| root.close_backup_dialog(window, cx)))
-        .unwrap();
-    window
-        .update(|window, cx| root.update(cx, |root, cx| root.open_backup_dialog(window, cx)))
-        .unwrap();
-    let new_generation = root.read_with(cx, |root, _| {
-        root.backup_dialog_generation_for_test()
-            .expect("重建后备份对话框必须存在")
-    });
-    assert_ne!(old_generation, new_generation);
-
-    root_update(&mut window, &root, |root, window, cx| {
-        root.finish_restore_pick_for_test(old_generation, window, cx);
-    });
-    root.read_with(cx, |root, _| {
-        assert!(
-            !root.backup_dialog_has_passphrase_phase_for_test(),
-            "旧实例回执不得写入新对话框"
-        );
-    });
-    root_update(&mut window, &root, |root, window, cx| {
-        root.finish_restore_pick_for_test(new_generation, window, cx);
-    });
-    root.read_with(cx, |root, _| {
-        assert!(
-            root.backup_dialog_has_passphrase_phase_for_test(),
-            "当前实例回执必须正常结算"
-        );
-    });
 }
