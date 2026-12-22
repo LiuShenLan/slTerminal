@@ -83,113 +83,6 @@ pub(super) fn probe_runtime_statuses(
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::io;
-    use std::path::PathBuf;
-    use std::str::FromStr;
-
-    use slterm_path::CanonicalPath;
-    use slterm_workspace::{ProjectId, ProjectRootStatus, ProjectSnapshot};
-
-    use super::probe_project_roots;
-    use crate::platform::project_paths::ProjectPathResolver;
-
-    #[derive(Clone)]
-    enum FakeOutcome {
-        Ok(CanonicalPath),
-        Kind(io::ErrorKind),
-    }
-
-    struct FakeResolver {
-        results: BTreeMap<PathBuf, FakeOutcome>,
-    }
-
-    impl ProjectPathResolver for FakeResolver {
-        fn resolve(&self, path: &CanonicalPath) -> io::Result<CanonicalPath> {
-            match self.results.get(path.as_path()).cloned() {
-                Some(FakeOutcome::Ok(resolved)) => Ok(resolved),
-                Some(FakeOutcome::Kind(kind)) => Err(io::Error::from(kind)),
-                None => Err(io::Error::from(io::ErrorKind::NotFound)),
-            }
-        }
-    }
-
-    fn project(text: &str) -> ProjectId {
-        ProjectId::from_str(text).unwrap()
-    }
-
-    fn path(text: &str) -> CanonicalPath {
-        CanonicalPath::new(text).unwrap()
-    }
-
-    fn snapshot(roots: &[(&str, &str)]) -> ProjectSnapshot {
-        let mut snapshot = ProjectSnapshot::default();
-        for (id, root) in roots {
-            snapshot
-                .edit_registry(|registry| registry.add_project(project(id), path(root)))
-                .unwrap();
-        }
-        snapshot
-    }
-
-    fn resolver(entries: impl IntoIterator<Item = (&'static str, FakeOutcome)>) -> FakeResolver {
-        FakeResolver {
-            results: entries
-                .into_iter()
-                .map(|(root, result)| (PathBuf::from(root), result))
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn missing_root_requires_relocation() {
-        let mut snapshot = snapshot(&[("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "D:/gone")]);
-        let resolver = resolver([("D:/gone", FakeOutcome::Kind(io::ErrorKind::NotFound))]);
-
-        probe_project_roots(&mut snapshot, &resolver).unwrap();
-
-        assert_eq!(
-            snapshot.registry().projects()[0].root_status(),
-            ProjectRootStatus::RelocationRequired
-        );
-    }
-
-    #[test]
-    fn permission_failure_marks_inaccessible() {
-        let mut snapshot = snapshot(&[("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "D:/locked")]);
-        let resolver = resolver([(
-            "D:/locked",
-            FakeOutcome::Kind(io::ErrorKind::PermissionDenied),
-        )]);
-
-        probe_project_roots(&mut snapshot, &resolver).unwrap();
-
-        assert_eq!(
-            snapshot.registry().projects()[0].root_status(),
-            ProjectRootStatus::Inaccessible
-        );
-    }
-
-    #[test]
-    fn duplicate_real_root_aborts_without_partial_mutation() {
-        let mut snapshot = snapshot(&[
-            ("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "D:/a"),
-            ("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c", "D:/b"),
-        ]);
-        let original = snapshot.clone();
-        let resolver = resolver([
-            ("D:/a", FakeOutcome::Ok(path("D:/real"))),
-            ("D:/b", FakeOutcome::Ok(path("D:/real"))),
-        ]);
-
-        assert!(probe_project_roots(&mut snapshot, &resolver).is_err());
-
-        assert_eq!(snapshot, original, "真实重复根必须整体失败且不改态");
-    }
-}
-
 impl super::AppRoot {
     /// 有效根状态：运行期复核结果优先；未复核时沿用启动探测事实。
     pub(super) fn effective_root_status(
@@ -310,5 +203,112 @@ impl super::AppRoot {
             return;
         }
         self.request_project_root_recheck(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::io;
+    use std::path::PathBuf;
+    use std::str::FromStr;
+
+    use slterm_path::CanonicalPath;
+    use slterm_workspace::{ProjectId, ProjectRootStatus, ProjectSnapshot};
+
+    use super::probe_project_roots;
+    use crate::platform::project_paths::ProjectPathResolver;
+
+    #[derive(Clone)]
+    enum FakeOutcome {
+        Ok(CanonicalPath),
+        Kind(io::ErrorKind),
+    }
+
+    struct FakeResolver {
+        results: BTreeMap<PathBuf, FakeOutcome>,
+    }
+
+    impl ProjectPathResolver for FakeResolver {
+        fn resolve(&self, path: &CanonicalPath) -> io::Result<CanonicalPath> {
+            match self.results.get(path.as_path()).cloned() {
+                Some(FakeOutcome::Ok(resolved)) => Ok(resolved),
+                Some(FakeOutcome::Kind(kind)) => Err(io::Error::from(kind)),
+                None => Err(io::Error::from(io::ErrorKind::NotFound)),
+            }
+        }
+    }
+
+    fn project(text: &str) -> ProjectId {
+        ProjectId::from_str(text).unwrap()
+    }
+
+    fn path(text: &str) -> CanonicalPath {
+        CanonicalPath::new(text).unwrap()
+    }
+
+    fn snapshot(roots: &[(&str, &str)]) -> ProjectSnapshot {
+        let mut snapshot = ProjectSnapshot::default();
+        for (id, root) in roots {
+            snapshot
+                .edit_registry(|registry| registry.add_project(project(id), path(root)))
+                .unwrap();
+        }
+        snapshot
+    }
+
+    fn resolver(entries: impl IntoIterator<Item = (&'static str, FakeOutcome)>) -> FakeResolver {
+        FakeResolver {
+            results: entries
+                .into_iter()
+                .map(|(root, result)| (PathBuf::from(root), result))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn missing_root_requires_relocation() {
+        let mut snapshot = snapshot(&[("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "D:/gone")]);
+        let resolver = resolver([("D:/gone", FakeOutcome::Kind(io::ErrorKind::NotFound))]);
+
+        probe_project_roots(&mut snapshot, &resolver).unwrap();
+
+        assert_eq!(
+            snapshot.registry().projects()[0].root_status(),
+            ProjectRootStatus::RelocationRequired
+        );
+    }
+
+    #[test]
+    fn permission_failure_marks_inaccessible() {
+        let mut snapshot = snapshot(&[("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "D:/locked")]);
+        let resolver = resolver([(
+            "D:/locked",
+            FakeOutcome::Kind(io::ErrorKind::PermissionDenied),
+        )]);
+
+        probe_project_roots(&mut snapshot, &resolver).unwrap();
+
+        assert_eq!(
+            snapshot.registry().projects()[0].root_status(),
+            ProjectRootStatus::Inaccessible
+        );
+    }
+
+    #[test]
+    fn duplicate_real_root_aborts_without_partial_mutation() {
+        let mut snapshot = snapshot(&[
+            ("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "D:/a"),
+            ("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2c", "D:/b"),
+        ]);
+        let original = snapshot.clone();
+        let resolver = resolver([
+            ("D:/a", FakeOutcome::Ok(path("D:/real"))),
+            ("D:/b", FakeOutcome::Ok(path("D:/real"))),
+        ]);
+
+        assert!(probe_project_roots(&mut snapshot, &resolver).is_err());
+
+        assert_eq!(snapshot, original, "真实重复根必须整体失败且不改态");
     }
 }
