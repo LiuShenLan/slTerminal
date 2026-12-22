@@ -2,16 +2,6 @@
 
 use super::*;
 
-pub(super) fn close_terminal(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    terminal: &str,
-) -> Result<slterm_workspace::TerminalRecord, AppRootError> {
-    root_update(window, root, |root, window, cx| {
-        root.close_terminal(terminal_id(terminal), window, cx)
-    })
-}
-
 pub(super) fn assert_session_shutdown<P: std::borrow::Borrow<PanelId>>(
     state: &Rc<RefCell<LauncherState>>,
     panel: P,
@@ -34,17 +24,6 @@ pub(super) fn assert_session_empty<P: std::borrow::Borrow<PanelId>>(
     ));
 }
 
-pub(super) fn assert_session_finished<P: std::borrow::Borrow<PanelId>>(
-    state: &Rc<RefCell<LauncherState>>,
-    panel: P,
-) {
-    let panel = panel.borrow();
-    assert!(matches!(
-        state.borrow().sessions[&panel.sequence()].try_recv(),
-        Err(TryRecvError::Empty | TryRecvError::Disconnected)
-    ));
-}
-
 pub(super) fn application_close_phase(root: &AppRoot) -> slterm_workspace::ClosePhase {
     root.application_close.as_ref().unwrap().coordinator.phase()
 }
@@ -53,21 +32,6 @@ pub(super) fn poll_close_failure(root: &Entity<AppRoot>, window: &mut VisualTest
     root_update(window, root, |root, window, cx| {
         root.poll_close_failure(window, cx)
     });
-}
-
-pub(super) fn retry_close_failures(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
-    root_update(window, root, |root, window, cx| {
-        root.retry_close_failures(window, cx)
-    });
-}
-
-pub(super) fn postpone_close_failure(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-) -> Result<(), AppRootError> {
-    root_update(window, root, |root, window, cx| {
-        root.postpone_close_failure(window, cx)
-    })
 }
 
 pub(super) fn request_force_exit(root: &Entity<AppRoot>, window: &mut VisualTestContext) {
@@ -86,31 +50,6 @@ pub(super) fn open_close_failure_surface(
     })
 }
 
-pub(super) fn wait_for_root(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    cx: &TestAppContext,
-    label: &str,
-    mut condition: impl FnMut(&AppRoot) -> bool,
-) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    loop {
-        window.run_until_parked();
-        if root.read_with(cx, |root, _| condition(root)) {
-            return;
-        }
-        assert!(std::time::Instant::now() < deadline, "等待超时: {label}");
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-}
-
-pub(super) fn stored_snapshot(paths: &AppPaths) -> ProjectSnapshot {
-    WorkspaceDatabase::open(paths)
-        .unwrap()
-        .load_project_snapshot()
-        .unwrap()
-}
-
 pub(super) fn stored_clean_shutdown(paths: &AppPaths) -> bool {
     WorkspaceDatabase::open(paths)
         .unwrap()
@@ -120,25 +59,9 @@ pub(super) fn stored_clean_shutdown(paths: &AppPaths) -> bool {
         .clean_shutdown
 }
 
-pub(super) fn stored_close_intent(
-    paths: &AppPaths,
-    close_id: &str,
-) -> crate::persistence::close::PersistedCloseIntent {
-    WorkspaceDatabase::open(paths)
-        .unwrap()
-        .load_close_intent(close_id)
-        .unwrap()
-        .unwrap()
-}
-
 pub(super) fn park_both(window: &mut VisualTestContext, cx: &TestAppContext) {
     window.run_until_parked();
     cx.run_until_parked();
-}
-
-pub(super) fn draw_and_park(window: &mut VisualTestContext) {
-    draw_frame(window);
-    window.run_until_parked();
 }
 
 pub(super) fn workspace_sql(path: impl AsRef<std::path::Path>, sql: &str) -> rusqlite::Connection {
@@ -188,21 +111,6 @@ pub(super) fn open_persisted_root(
 ) {
     let persistence = AppRootPersistence::load(paths, None);
     open_root_with_persistence(cx, persistence)
-}
-
-pub(super) fn open_root_with_writer(
-    cx: &mut TestAppContext,
-    paths: &AppPaths,
-) -> (
-    Entity<AppRoot>,
-    VisualTestContext,
-    Rc<RefCell<LauncherState>>,
-    WorkspaceWriter,
-) {
-    let writer = WorkspaceWriter::start(paths.clone()).unwrap();
-    let persistence = AppRootPersistence::load(paths, Some(writer.client()));
-    let (root, window, state) = open_root_with_persistence(cx, persistence);
-    (root, window, state, writer)
 }
 
 pub(super) fn replace_markdown_source_in_window(
@@ -409,10 +317,6 @@ pub(super) fn open_agent_history(
     })
 }
 
-pub(super) fn group_selector(id: &str) -> &'static str {
-    Box::leak(format!("app-root-group-{id}").into_boxed_str())
-}
-
 pub(super) fn terminal_selector(id: &str) -> &'static str {
     Box::leak(format!("app-root-terminal-{id}").into_boxed_str())
 }
@@ -457,37 +361,6 @@ pub(super) fn panel_count(root: &Entity<AppRoot>, cx: &TestAppContext, project: 
     root.read_with(cx, |root, cx| root.panel_count(project_id(project), cx))
 }
 
-pub(super) fn first_editor_document(
-    root: &Entity<AppRoot>,
-    cx: &TestAppContext,
-    project: &str,
-) -> slterm_document::DocumentId {
-    root.read_with(cx, |root, _| {
-        root.snapshot
-            .registry()
-            .project(project_id(project))
-            .unwrap()
-            .layout()
-            .view_keys()
-            .into_iter()
-            .find_map(|view| match view {
-                ViewKey::Editor { document_id, .. } => Some(document_id),
-                _ => None,
-            })
-            .unwrap()
-    })
-}
-
-pub(super) fn ctrl_click_at(window: &mut VisualTestContext, point: gpui::Point<gpui::Pixels>) {
-    window.simulate_click(
-        point,
-        Modifiers {
-            control: true,
-            ..Default::default()
-        },
-    );
-}
-
 pub(super) fn documents_len(root: &Entity<AppRoot>, cx: &TestAppContext) -> usize {
     root.read_with(cx, |root, _| root.documents.len())
 }
@@ -497,21 +370,6 @@ pub(super) fn first_document(
     cx: &TestAppContext,
 ) -> slterm_document::DocumentId {
     root.read_with(cx, |root, _| root.snapshot().documents().next().unwrap().0)
-}
-
-pub(super) fn session_text(
-    root: &Entity<AppRoot>,
-    cx: &TestAppContext,
-    document: slterm_document::DocumentId,
-) -> String {
-    root.read_with(cx, |root, _| {
-        root.documents
-            .session(document)
-            .unwrap()
-            .text()
-            .unwrap()
-            .to_string()
-    })
 }
 
 pub(super) fn root_with_project(

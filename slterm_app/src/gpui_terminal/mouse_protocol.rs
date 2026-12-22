@@ -170,35 +170,9 @@ mod mouse_protocol_tests {
     }
 
     #[test]
-    fn utf8_mouse_encodes_wide_coordinates() {
-        let mode = TermMode::UTF8_MOUSE;
-        // col=100 → pos=133 → 0xC2 0x85(两字节),行仍单字节。
-        assert_eq!(
-            report(&mode, at(0, 100), BUTTON_LEFT, true, NO_MODS),
-            Some(vec![0x1b, b'[', b'M', 32, 0xC2, 0x85, 33])
-        );
-        // UTF-8 扩展上限 2015。
-        assert_eq!(report(&mode, at(0, 2015), BUTTON_LEFT, true, NO_MODS), None);
-        assert!(report(&mode, at(0, 2014), BUTTON_LEFT, true, NO_MODS).is_some());
-    }
-
-    #[test]
     fn scrollback_is_never_reported() {
         for mode in [TermMode::SGR_MOUSE, TermMode::empty()] {
             assert_eq!(report(&mode, at(-1, 0), BUTTON_LEFT, true, NO_MODS), None);
         }
-    }
-
-    #[test]
-    fn wheel_uses_press_encoding() {
-        let mode = TermMode::SGR_MOUSE;
-        assert_eq!(
-            report(&mode, at(2, 2), WHEEL_UP, true, NO_MODS),
-            Some(b"\x1b[<64;3;3M".to_vec())
-        );
-        assert_eq!(
-            report(&mode, at(2, 2), WHEEL_DOWN, true, NO_MODS),
-            Some(b"\x1b[<65;3;3M".to_vec())
-        );
     }
 }

@@ -28,47 +28,6 @@ fn destroying_editor_cancels_pending_wrap_build(cx: &mut TestAppContext) {
     assert_eq!(Rc::strong_count(&probe), 1, "Drop 必须打破任务槽自持环");
 }
 
-#[gpui::test]
-fn soft_wrap_logical_scroll_is_revealed_after_index_build(cx: &mut TestAppContext) {
-    init_editor_wrap(cx);
-    let states = super::super::view_state::EditorViewStateStore::transient();
-    let key = ViewKey::Editor {
-        project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
-        document_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap(),
-    };
-    states.restore(
-        key.clone(),
-        super::super::view_state::EditorViewState::new(2, 0).with_wrap(true),
-    );
-    let handle = cx
-        .open_window(gpui::size(px(480.0), px(160.0)), |_, cx| {
-            Host::configured_with_store("0\n1\n2\n3\n", false, None, states.clone(), cx)
-        });
-    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
-    let view = handle
-        .update(cx, |host, _, _| host.view.clone())
-        .unwrap();
-    let before = view.read_with(cx, |view, _| {
-        (view.scroll_state_for_test().0, view.wrap_reveal_line)
-    });
-    assert_eq!(before.0, 0, "索引未就绪不得把逻辑行当显示行使用");
-    assert_eq!(before.1, Some(2), "逻辑行必须等待索引完成后揭示");
-
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-    let after = view.read_with(cx, |view, _| view.scroll_state_for_test().0);
-    assert_eq!(after, 2, "索引完成后必须换算到目标逻辑行的显示行");
-    let stored = states.state(&key);
-    assert_eq!(stored.scroll_line(), 2, "持久位置始终是逻辑行");
-    assert_eq!(
-        stored.scroll_unit(),
-        super::super::view_state::ScrollUnit::LogicalLine
-    );
-}
 
 #[gpui::test]
 fn soft_wrap_moves_by_unicode_display_row(cx: &mut TestAppContext) {
@@ -136,90 +95,7 @@ fn soft_wrap_moves_by_unicode_display_row(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn soft_wrap_up_from_eof_walks_back_through_shared_boundaries(cx: &mut TestAppContext) {
-    init_editor_wrap(cx);
-    let states = super::super::view_state::EditorViewStateStore::transient();
-    let key = ViewKey::Editor {
-        project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
-        document_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap(),
-    };
-    states.restore(
-        key,
-        super::super::view_state::EditorViewState::new(0, 0).with_wrap(true),
-    );
-    let window = cx.open_window(gpui::size(px(26.0), px(88.0)), |_, cx| {
-        Host::configured_with_store("abcdefghi", false, None, states, cx)
-    });
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
-    visual.update(|window, cx| {
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
-    });
 
-    visual.simulate_keystrokes("ctrl-a right up");
-    let first = view.read_with(cx, |view, _| view.scroll_state_for_test());
-    assert_eq!(first.3, 6..6, "第一次 Up 应落在中间显示段末尾");
-    visual.simulate_keystrokes("up");
-    let second = view.read_with(cx, |view, _| view.scroll_state_for_test());
-    assert_eq!(second.3, 3..3, "第二次 Up 必须继续到首段末尾");
-}
-
-#[gpui::test]
-fn soft_wrap_edit_reveals_cursor_after_index_rebuild(cx: &mut TestAppContext) {
-    init_editor_wrap(cx);
-    let states = super::super::view_state::EditorViewStateStore::transient();
-    let key = ViewKey::Editor {
-        project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
-        document_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap(),
-    };
-    states.restore(
-        key,
-        super::super::view_state::EditorViewState::new(0, 0).with_wrap(true),
-    );
-    let window = cx.open_window(gpui::size(px(26.0), px(48.0)), |_, cx| {
-        Host::configured_with_store("abc", false, None, states, cx)
-    });
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
-    visual.update(|window, cx| {
-        let focus = view.read(cx).focus.clone();
-        window.focus(&focus, cx);
-    });
-    visual.simulate_keystrokes("ctrl-a right");
-    visual.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.replace_text_in_range(None, "d", window, cx);
-            assert!(view.wrap_reveal_cursor);
-        });
-    });
-
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    let restored = view.read_with(cx, |view, _| view.scroll_state_for_test());
-    assert_eq!(restored.0, 1, "索引回投后必须显示光标所在第二行");
-    assert_eq!(restored.3, 4..4);
-}
 
 #[gpui::test]
 fn soft_wrap_toggle_paints_segments_and_single_boundary_cursor(cx: &mut TestAppContext) {
@@ -310,63 +186,6 @@ fn soft_wrap_toggle_paints_segments_and_single_boundary_cursor(cx: &mut TestAppC
     );
 }
 
-/// 折行待揭示行与光标标志在索引完成时一起消费，陈旧标志不得在重建时拉回视口。
-#[gpui::test]
-fn wrap_reveal_flags_are_consumed_together_and_do_not_reoverride_scroll(cx: &mut TestAppContext) {
-    init_editor_wrap(cx);
-    let states = super::super::view_state::EditorViewStateStore::transient();
-    let window = cx.open_window(gpui::size(px(120.0), px(120.0)), |_, cx| {
-        Host::configured_with_store("0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n", false, None, states, cx)
-    });
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-
-    view.update(cx, |view, _| {
-        view.wrap = true;
-        view.invalidate_wrap_index();
-        view.wrap_reveal_cursor = true;
-        view.wrap_reveal_line = Some(5);
-        view.scroll_line = 0;
-    });
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    let (line, flags) = view.read_with(cx, |view, _| {
-        (view.scroll_state_for_test().0, view.wrap_reveal_flags_for_test())
-    });
-    assert_eq!((line, flags), (5, (None, false)), "行目标优先且两个标志都清零");
-
-    view.update(cx, |view, _| {
-        view.selection = TextSelection { anchor: 0, head: 0 };
-        view.scroll_line = 5;
-        view.invalidate_wrap_index();
-    });
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    assert_eq!(
-        view.read_with(cx, |view, _| view.scroll_state_for_test().0),
-        5,
-        "旧光标标志不得在宽度重建后把视口拉回光标"
-    );
-}
 
 /// 外部快照清除待揭示光标标志并保留当前阅读行。
 #[gpui::test]

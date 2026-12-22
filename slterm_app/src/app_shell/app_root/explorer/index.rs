@@ -25,7 +25,6 @@ pub(super) const EXPLORER_FILTER_ENTRY_LIMIT: usize = 4_000;
 pub(super) enum FilterIndexState {
     Building,
     Ready(BTreeSet<CanonicalPath>),
-    /// 根读取失败：索引无法建立，显示错误与重试，不伪装成无匹配。
     Failed,
 }
 

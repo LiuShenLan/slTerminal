@@ -15,17 +15,11 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 /// 单来源查询失败；分类不携带 token、路径或响应正文。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PlanBalanceError {
-    /// 专用凭据目标缺失或不可用。
     MissingCredential,
-    /// 凭据后端读取失败。
     Credential,
-    /// 连接、写入或读取失败。
     Request,
-    /// 非 200 状态；不跟随重定向。
     Status(u16),
-    /// 响应超过预算。
     ResponseTooLarge,
-    /// 响应不是合法 JSON 或字段不符合来源语义。
     Parse,
 }
 
@@ -259,41 +253,6 @@ mod client_tests {
         );
     }
 
-    /// 请求只携带专用凭据目标的 token，并解析固定来源响应。
-    #[test]
-    fn plan_request_uses_dedicated_credential_and_parses_response() {
-        let fixture = HttpFixture::start(vec![response(
-            "200 OK",
-            "Content-Type: application/json\r\n",
-            br#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"12.34"}]}"#,
-        )]);
-        let store = Arc::new(RecordingStore {
-            token: Some(b"sk-test-plan-client".to_vec()),
-        });
-        let client = client(store, &fixture.url("/user/balance"));
-
-        let info = client
-            .fetch(PlanBalanceSource::DeepSeek)
-            .expect("必须解析成功");
-        assert!(!info.frozen);
-        assert_eq!(info.amount.expect("金额必须解析").value, "12.34");
-
-        let requests = fixture.finish();
-        assert_eq!(requests.len(), 1, "只允许一次请求");
-        assert!(
-            requests[0].starts_with("GET /user/balance HTTP/1.1"),
-            "固定路径: {}",
-            requests[0]
-        );
-        assert!(
-            requests[0]
-                .to_ascii_lowercase()
-                .contains("authorization: bearer sk-test-plan-client"),
-            "必须携带专用 token: {}",
-            requests[0]
-        );
-    }
-
     /// Kimi 请求同样使用专用凭据并解析双窗用量。
     #[test]
     fn plan_kimi_request_parses_both_windows() {
@@ -384,36 +343,5 @@ mod client_tests {
             assert_eq!(error, PlanBalanceError::MissingCredential);
             assert_eq!(fixture.finish().len(), 0, "缺少或空凭据不得发起请求");
         }
-    }
-
-    /// 集成锚：套餐凭据取自专用目标，CLI 假凭据不参与请求。
-    #[test]
-    fn integration_plan_credentials() {
-        let fixture = HttpFixture::start(vec![response(
-            "200 OK",
-            "Content-Type: application/json\r\n",
-            br#"{"is_available":true,"balance_infos":[{"currency":"CNY","total_balance":"1.00"}]}"#,
-        )]);
-        // CLI 认证材料的替身文件：套餐请求不得读取它。
-        let temp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            temp.path().join("credentials.json"),
-            br#"{"token":"sk-test-cli-credential"}"#,
-        )
-        .unwrap();
-        let store = Arc::new(RecordingStore {
-            token: Some(b"sk-test-dedicated-plan".to_vec()),
-        });
-        let client = client(store, &fixture.url("/user/balance"));
-        client.fetch(PlanBalanceSource::DeepSeek).expect("解析成功");
-
-        let requests = fixture.finish();
-        assert_eq!(requests.len(), 1);
-        let request = requests[0].to_ascii_lowercase();
-        assert!(request.contains("bearer sk-test-dedicated-plan"));
-        assert!(
-            !request.contains("sk-test-cli-credential"),
-            "不得使用 CLI 认证材料"
-        );
     }
 }

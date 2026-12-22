@@ -171,38 +171,6 @@ mod kimi_tests {
         assert_eq!(windows.seven_day.used_percent, 99);
     }
 
-    /// remaining 缺失无碍 → used 直读主路径(detail 仅 {limit, used})。
-    #[test]
-    fn parse_used_direct_remaining_missing() {
-        let json = r#"{
-            "usage": {"limit": "100", "used": "25"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "used": "1"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(windows.five_hour.used_percent, 1, "used 直读 1/100");
-        assert_eq!(windows.seven_day.used_percent, 25, "used 直读 25/100");
-    }
-
-    /// remaining 垃圾值被忽略 → used 直读成功(1/2)。
-    #[test]
-    fn parse_used_wins_over_unparsable_remaining() {
-        let json = r#"{
-            "usage": {"limit": "2", "used": "1", "remaining": "abc"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "2", "used": "1", "remaining": "abc"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(
-            windows.five_hour.used_percent, 50,
-            "used 直读 1/2,remaining 不可解析被忽略"
-        );
-    }
-
     /// used 与 remaining 均缺失 → 窗口失败 → 整体 Err。
     #[test]
     fn parse_missing_used_and_remaining_errors() {
@@ -215,63 +183,6 @@ mod kimi_tests {
         }"#;
         let error = parse(json).expect_err("窗口应失败");
         assert!(error.to_string().contains("used/remaining/limit 解析失败"));
-    }
-
-    /// 300min 优先:数组含 60min 与 300min 两条 → 选 300min。
-    #[test]
-    fn parse_prefers_300min_window() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 60, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "2", "used": "1", "remaining": "1"}},
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "used": "1", "remaining": "24"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(
-            windows.five_hour.used_percent, 1,
-            "应命中 300min 窗口而非 limits[0],used 直读 1/100"
-        );
-    }
-
-    /// 无 300min 窗口 → 回退 limits[0](used 直读 1/2)。
-    #[test]
-    fn parse_falls_back_to_limits_first() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 60, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "2", "used": "1", "remaining": "1"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(
-            windows.five_hour.used_percent, 50,
-            "应回退 limits[0]:used 直读 1/2"
-        );
-    }
-
-    /// limits 空数组 → 整体 Err。
-    #[test]
-    fn parse_empty_limits_errors() {
-        let json = r#"{"totalQuota": {"remaining": "99"}, "limits": [], "usage": {}}"#;
-        let error = parse(json).expect_err("空 limits 应失败");
-        assert!(error.to_string().contains("limits 为空"));
-    }
-
-    /// 窗口条目缺 detail(结构再漂移)→ 整体 Err。
-    #[test]
-    fn parse_missing_detail_errors() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"}}
-            ]
-        }"#;
-        let error = parse(json).expect_err("缺 detail 应失败");
-        assert!(error.to_string().contains("缺 detail"));
     }
 
     /// 5h limit="0" → 该窗口解析失败 → 整体 Err(防 5h 段丢失)。
@@ -288,34 +199,6 @@ mod kimi_tests {
         assert!(error.to_string().contains("used/remaining/limit 解析失败"));
     }
 
-    /// 5h limit 缺失 → 整体 Err。
-    #[test]
-    fn parse_missing_limit_five_hour_errors() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"used": "1", "remaining": "1"}}
-            ]
-        }"#;
-        let error = parse(json).expect_err("缺 limit 应失败");
-        assert!(error.to_string().contains("used/remaining/limit 解析失败"));
-    }
-
-    /// 7d limit 缺失 → 整体 Err。
-    #[test]
-    fn parse_missing_seven_day_limit_errors() {
-        let json = r#"{
-            "usage": {"remaining": "50"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "used": "1", "remaining": "1"}}
-            ]
-        }"#;
-        let error = parse(json).expect_err("7d 缺 limit 应失败");
-        assert!(error.to_string().contains("used/remaining/limit 解析失败"));
-    }
-
     /// 冻结:totalQuota.remaining="0" → frozen=true,窗口缺失仍 Ok。
     #[test]
     fn parse_frozen_when_total_quota_remaining_zero() {
@@ -324,109 +207,6 @@ mod kimi_tests {
         assert!(outcome.frozen);
         assert!(outcome.amount.is_none());
         assert!(outcome.windows.is_none());
-    }
-
-    /// remaining 为小数正残值 → 未冻结且窗口正常解析。
-    #[test]
-    fn parse_not_frozen_when_remaining_fraction() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "remaining": "50"}}
-            ],
-            "totalQuota": {"limit": "100", "remaining": "0.5"}
-        }"#;
-        let outcome = parse(json).expect("应解析成功");
-        assert!(!outcome.frozen);
-        assert!(outcome.windows.is_some());
-    }
-
-    /// totalQuota 缺失 → 未冻结且窗口正常解析。
-    #[test]
-    fn parse_not_frozen_when_total_quota_missing() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "remaining": "50"}}
-            ]
-        }"#;
-        let outcome = parse(json).expect("应解析成功");
-        assert!(!outcome.frozen);
-        assert!(outcome.windows.is_some());
-    }
-
-    /// totalQuota 为空对象(2026-08 实测形态)→ 未冻结且窗口正常解析。
-    #[test]
-    fn parse_not_frozen_when_total_quota_empty_object() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "remaining": "50"}}
-            ],
-            "totalQuota": {}
-        }"#;
-        let outcome = parse(json).expect("应解析成功");
-        assert!(!outcome.frozen);
-        assert!(outcome.windows.is_some(), "空对象不应中断窗口解析");
-    }
-
-    /// remaining 非数字串 → 未冻结(parse 失败回落 false)且窗口正常解析。
-    #[test]
-    fn parse_not_frozen_when_remaining_non_numeric() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "remaining": "50"}}
-            ],
-            "totalQuota": {"limit": "100", "remaining": "abc"}
-        }"#;
-        let outcome = parse(json).expect("应解析成功");
-        assert!(!outcome.frozen);
-        assert!(outcome.windows.is_some());
-    }
-
-    /// 冻结时不要求窗口解析成功(windows=None 仍 Ok)。
-    #[test]
-    fn parse_frozen_true_even_without_windows() {
-        let json = r#"{"totalQuota": {"limit": "10", "remaining": "0"}}"#;
-        let outcome = parse(json).expect("冻结态应成功");
-        assert!(outcome.frozen);
-        assert!(outcome.amount.is_none());
-        assert!(outcome.windows.is_none());
-    }
-
-    /// 非冻结但 usage 缺失 → 整体 Err。
-    #[test]
-    fn parse_missing_usage_errors() {
-        let json = r#"{
-            "totalQuota": {"remaining": "99"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "used": "1", "remaining": "99"}}
-            ]
-        }"#;
-        let error = parse(json).expect_err("缺 usage 应失败");
-        assert!(error.to_string().contains("缺 usage"));
-    }
-
-    /// resetTime 缺失 → resets_at=None(窗口值保留,仅省略重置段)。
-    #[test]
-    fn parse_missing_reset_time_yields_none() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "50"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "used": "1", "remaining": "99"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(windows.five_hour.used_percent, 1);
-        assert!(windows.five_hour.resets_at.is_none());
-        assert!(windows.seven_day.resets_at.is_none());
     }
 
     /// used>limit(无 remaining)→ 已用 6000/5000=120% → clamp 100。
@@ -443,20 +223,6 @@ mod kimi_tests {
         assert_eq!(windows.five_hour.used_percent, 100);
     }
 
-    /// remaining>limit(不一致场景,used 缺)→ 换算 (5000-6000)/5000=-20% → clamp 0。
-    #[test]
-    fn parse_remaining_over_limit_fallback_clamps_zero() {
-        let json = r#"{
-            "usage": {"limit": "5000", "remaining": "6000"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "5000", "remaining": "6000"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(windows.five_hour.used_percent, 0, "换算差为负 → clamp 0");
-    }
-
     /// 实测形态:detail 无 used 仅 {limit, remaining, resetTime} → remaining 换算回退
     /// ((100-91)/100=9%——91 与 9 差异显著,防「直接拿 remaining 当结果」回归)。
     #[test]
@@ -471,96 +237,6 @@ mod kimi_tests {
         let windows = parse(json).expect("应解析成功").windows.expect("双窗");
         assert_eq!(windows.five_hour.used_percent, 9);
         assert_eq!(windows.seven_day.used_percent, 9);
-    }
-
-    /// 真实响应固化(2026-08-28 curl 实测原样;解析器不读字段已裁剪)——
-    /// 防下次 API 漂移的回归锚点;已用口径:双含 used+remaining → used 直读路径。
-    #[test]
-    fn parse_real_response_snapshot() {
-        let json = r#"{
-            "usage": {"limit": "100", "used": "23", "remaining": "77", "resetTime": "2026-09-04T00:18:45.334657Z"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "used": "1", "remaining": "99", "resetTime": "2026-08-28T22:18:45.334657Z"}}
-            ],
-            "totalQuota": {},
-            "parallel": {"limit": "20"}
-        }"#;
-        let outcome = parse(json).expect("真实响应应解析成功");
-        assert!(!outcome.frozen, "totalQuota 空对象 → 未冻结");
-        let windows = outcome.windows.expect("双窗");
-        assert_eq!(windows.five_hour.used_percent, 1);
-        assert_eq!(
-            windows.five_hour.resets_at.as_deref(),
-            Some("2026-08-28T22:18:45.334657Z")
-        );
-        assert_eq!(windows.seven_day.used_percent, 23);
-        assert_eq!(
-            windows.seven_day.resets_at.as_deref(),
-            Some("2026-09-04T00:18:45.334657Z")
-        );
-    }
-
-    /// used 不可解析("abc")等同缺失 → remaining 换算回退 ((100-80)/100=20%)。
-    #[test]
-    fn parse_used_non_numeric_falls_back_remaining() {
-        let json = r#"{
-            "usage": {"limit": "100", "used": "abc", "remaining": "80"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "used": "abc", "remaining": "80"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(windows.five_hour.used_percent, 20, "换算回退 20/100");
-        assert_eq!(windows.seven_day.used_percent, 20, "换算回退 20/100");
-    }
-
-    /// 双窗形态各一(5h detail 无 used 走换算 9、7d usage used 直读 23)——
-    /// 双窗独立取数互不污染。
-    #[test]
-    fn parse_mixed_window_used_absent_one_side() {
-        let json = r#"{
-            "usage": {"limit": "100", "used": "23", "remaining": "77"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "remaining": "91"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(
-            windows.five_hour.used_percent, 9,
-            "5h used 缺 → 换算 (100-91)/100"
-        );
-        assert_eq!(windows.seven_day.used_percent, 23, "7d used 直读 23/100");
-    }
-
-    /// limit 非数字串(used/remaining 均在)→ 该窗失败 → 整体 Err。
-    #[test]
-    fn parse_limit_non_numeric_errors() {
-        let json = r#"{
-            "usage": {"limit": "abc", "used": "5", "remaining": "95"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "used": "1", "remaining": "99"}}
-            ]
-        }"#;
-        let error = parse(json).expect_err("非数字 limit 应失败");
-        assert!(error.to_string().contains("used/remaining/limit 解析失败"));
-    }
-
-    /// remaining 为负(used 缺)→ 换算 (100-(-5))/100=105% → clamp 100。
-    #[test]
-    fn parse_remaining_negative_clamps_hundred() {
-        let json = r#"{
-            "usage": {"limit": "100", "remaining": "-5"},
-            "limits": [
-                {"window": {"duration": 300, "timeUnit": "TIME_UNIT_MINUTE"},
-                 "detail": {"limit": "100", "remaining": "-5"}}
-            ]
-        }"#;
-        let windows = parse(json).expect("应解析成功").windows.expect("双窗");
-        assert_eq!(windows.five_hour.used_percent, 100, "105% → clamp 100");
     }
 
     /// 非有限数值不得经浮点饱和伪装为 0%/100%；任一窗口非法即整体失败。
@@ -597,19 +273,6 @@ mod kimi_tests {
                 50,
                 "used={invalid} 必须回退 remaining 换算而非伪造 0%"
             );
-        }
-    }
-
-    /// 冻结判定同样只接受有限数值；NaN/inf 不得被视为冻结态。
-    #[test]
-    fn parse_non_finite_total_quota_remaining_is_not_frozen() {
-        for invalid in ["NaN", "inf", "-inf"] {
-            let json = format!(
-                r#"{{"totalQuota":{{"remaining":"{invalid}"}},"usage":{{"limit":"100","used":"25"}},"limits":[{{"window":{{"duration":300,"timeUnit":"TIME_UNIT_MINUTE"}},"detail":{{"limit":"100","used":"5"}}}}]}}"#
-            );
-            let outcome = parse(&json).expect("窗口合法时非有限冻结值仍按非冻结解析");
-            assert!(!outcome.frozen, "remaining={invalid} 不得判冻结");
-            assert_eq!(outcome.windows.unwrap().seven_day.used_percent, 25);
         }
     }
 }

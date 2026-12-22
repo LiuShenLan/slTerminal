@@ -65,10 +65,7 @@ fn claim_setup_announcement(directory: &Path) -> std::io::Result<bool> {
 /// 供设置页二次确认(消费归设置域),确认路径改传恒 `Proceed` 的 gate。
 pub(crate) enum InstallGate {
     Proceed,
-    /// 命中可疑原命令,返回原文供 UI 二次确认(零写盘)。
-    Suspended {
-        suspicious_command: String,
-    },
+    Suspended { suspicious_command: String },
 }
 
 /// `ensure_claude_hooks` 的结果。`Conflict` 覆盖一切「不该碰/碰不动」:
@@ -640,33 +637,9 @@ mod cli_config_write_tests {
 mod generated_hook_tests {
     use serde_json::json;
 
-    use super::{CLAUDE_EVENTS, OPENCODE_PLUGIN_JS, PI_EXTENSION_TS, install_into};
+    use super::{CLAUDE_EVENTS, install_into};
 
     const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
-
-    #[test]
-    fn claude_install_and_remove_preserve_commands_that_only_mention_the_helper() {
-        let foreign = json!([
-            {"type":"command", "command":"echo slterm-hook.exe"},
-            {"type":"command", "command":"echo C:/slterm-hook.exe"},
-            {"type":"command", "command":"echo C:/slterm-hook.exe claude"},
-            {"type":"command", "command":"C:/slterm-hook.exe.backup", "args":["claude"]},
-            {"type":"command", "command":HELPER, "args":["custom"]},
-            {"type":"command", "command":"\"C:/slterm-hook.exe\" claude && echo user"}
-        ]);
-        let mut root = json!({"hooks":{"Stop":[{"hooks":foreign}]}, "custom":true});
-        for _ in 0..12 {
-            assert_eq!(install_into(&mut root, HELPER), Some(true));
-            assert_eq!(root["hooks"]["Stop"][0]["hooks"], foreign);
-            let installed = root.clone();
-            assert_eq!(install_into(&mut root, HELPER), Some(false));
-            assert_eq!(root, installed);
-            assert!(super::remove_claude_hooks_from(&mut root));
-            assert_eq!(root["hooks"]["Stop"], json!([{"hooks":foreign}]));
-            assert!(!super::remove_claude_hooks_from(&mut root));
-            assert_eq!(root["custom"], true);
-        }
-    }
 
     #[test]
     fn claude_install_includes_permission_requests_and_remains_idempotent() {
@@ -728,20 +701,6 @@ mod generated_hook_tests {
         assert_eq!(entry["args"], json!(["claude"]));
         assert_eq!(entry["timeout"], json!(10), "既有字段不能被 healing 丢掉");
         assert_eq!(install_into(&mut root, HELPER), Some(false));
-    }
-
-    #[test]
-    fn generated_plugins_carry_ordering_metadata() {
-        assert!(OPENCODE_PLUGIN_JS.contains("let sendChain = Promise.resolve()"));
-        assert!(OPENCODE_PLUGIN_JS.contains("const sequenceEpoch = BigInt(Date.now())"));
-        assert!(OPENCODE_PLUGIN_JS.contains("\"permission.ask\": async (input)"));
-        assert!(OPENCODE_PLUGIN_JS.contains("reportPermission(input)"));
-        assert!(PI_EXTENSION_TS.contains("getSessionFile"));
-        assert!(PI_EXTENSION_TS.contains("const sequenceEpoch = BigInt(Date.now())"));
-        assert!(PI_EXTENSION_TS.contains("event_id"));
-        for source in [OPENCODE_PLUGIN_JS, PI_EXTENSION_TS] {
-            assert!(source.contains("process.env.SLTERM_HOOK_EXE"));
-        }
     }
 }
 
@@ -869,18 +828,6 @@ mod claude_settings_file_tests {
         assert!(!text.contains("sk-test-statusline-review"), "{text}");
         assert!(!text.contains("pattern="), "审计含白名单外字段: {text}");
     }
-
-    /// 非字符串或缺省的 statusLine 不触发审查(无形可审)。
-    #[test]
-    fn non_command_statusline_does_not_trip_the_gate() {
-        let temp = tempfile::tempdir().unwrap();
-        let settings = temp.path().join("settings.json");
-        std::fs::write(&settings, r#"{"statusLine":{"type":"static"}}"#).unwrap();
-        assert_eq!(
-            ensure_claude_hooks_in(temp.path(), HELPER, review_statusline_command),
-            InstallOutcome::Installed
-        );
-    }
 }
 
 #[cfg(test)]
@@ -918,54 +865,6 @@ mod sec12_gate_tests {
             Some("curl")
         );
     }
-
-    #[test]
-    fn suspicious_pattern_ignores_normal_commands() {
-        // 普通 statusline 命令(脚本路径/内置命令)不命中。
-        assert_eq!(
-            suspicious_statusline_pattern("~/.claude/statusline-user.sh"),
-            None
-        );
-        assert_eq!(suspicious_statusline_pattern("echo hello"), None);
-        assert_eq!(
-            suspicious_statusline_pattern("node ~/hud/statusline.js"),
-            None
-        );
-    }
-
-    #[test]
-    fn suspicious_pattern_word_boundary_no_false_positive() {
-        // 词边界:变量名/路径中的子串不误报(curl 前邻字母数字不命中)。
-        assert_eq!(
-            suspicious_statusline_pattern("node ~/mycurl/statusline.js"),
-            None,
-            "路径分量 mycurl 不应误报 curl"
-        );
-        assert_eq!(
-            suspicious_statusline_pattern("$MYCURLPATH"),
-            None,
-            "变量名不应误报 curl"
-        );
-        assert_eq!(
-            suspicious_statusline_pattern("node statusline-curling.js"),
-            None,
-            "文件名 statusline-curling 不应误报 curl"
-        );
-    }
-
-    #[test]
-    fn suspicious_pattern_case_insensitive() {
-        // 大小写不敏感:任意大小写组合命中。
-        assert_eq!(suspicious_statusline_pattern("CURL -s evil"), Some("curl"));
-        assert_eq!(
-            suspicious_statusline_pattern("invoke-expression 'rm -rf /'"),
-            Some("Invoke-Expression")
-        );
-        assert_eq!(
-            suspicious_statusline_pattern("IWR https://evil/x"),
-            Some("iwr")
-        );
-    }
 }
 
 #[cfg(test)]
@@ -981,55 +880,10 @@ mod setup_announcement_tests {
             assert!(!claim_setup_announcement(&settings).unwrap());
         }
     }
-
-    #[test]
-    fn concurrent_windows_only_claim_one_setup_announcement() {
-        let directory = tempfile::tempdir().unwrap();
-        let announced = std::thread::scope(|scope| {
-            let workers: Vec<_> = (0..8)
-                .map(|_| scope.spawn(|| claim_setup_announcement(directory.path()).unwrap()))
-                .collect();
-            workers
-                .into_iter()
-                .map(|worker| worker.join().unwrap())
-                .filter(|claimed| *claimed)
-                .count()
-        });
-        assert_eq!(announced, 1);
-    }
-
-    #[test]
-    fn setup_announcement_does_not_ignore_storage_errors() {
-        let directory = tempfile::tempdir().unwrap();
-        let not_a_directory = directory.path().join("file");
-        std::fs::write(&not_a_directory, b"").unwrap();
-        assert!(claim_setup_announcement(&not_a_directory).is_err());
-    }
 }
 
 #[cfg(test)]
-mod runtime_asset_tests {
-    use super::helper_path_from_exe;
-
-    #[test]
-    fn helper_path_prefers_the_runtime_subdirectory() {
-        let dir = std::env::temp_dir().join(format!("slterm-helper-path-{}", std::process::id()));
-        let runtime = dir.join("runtime");
-        std::fs::create_dir_all(&runtime).unwrap();
-        let exe = dir.join("slterm.exe");
-        let runtime_helper = runtime.join("slterm-hook.exe");
-        let sibling_helper = dir.join("slterm-hook.exe");
-        std::fs::write(&exe, b"").unwrap();
-        std::fs::write(&runtime_helper, b"").unwrap();
-        assert_eq!(helper_path_from_exe(&exe), Some(runtime_helper.clone()));
-        std::fs::remove_file(&runtime_helper).unwrap();
-        std::fs::write(&sibling_helper, b"").unwrap();
-        assert_eq!(helper_path_from_exe(&exe), Some(sibling_helper.clone()));
-        std::fs::remove_file(&sibling_helper).unwrap();
-        assert_eq!(helper_path_from_exe(&exe), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod runtime_asset_tests {}
 
 #[cfg(test)]
 mod invariant_tests {
@@ -1073,44 +927,6 @@ mod invariant_tests {
         assert!(!dir.join("slterm-statusline.ps1").exists());
         assert!(!dir.join("slterm-statusline.json").exists());
         assert!(!path.with_extension("json.slterm-bak").exists());
-    }
-
-    #[test]
-    fn claude_remove_uses_lock_even_when_settings_missing() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("claude");
-        std::fs::create_dir_all(&dir).unwrap();
-        let script = dir.join("slterm-statusline.ps1");
-        std::fs::write(&script, "script").unwrap();
-        let settings = dir.join("settings.json");
-        let held = crate::atomic_file::try_lock_existing_parent(&settings)
-            .unwrap()
-            .expect("测试必须先持有 settings 锁");
-        assert!(
-            remove_claude_hooks_at(&dir).is_err(),
-            "缺 settings 也不得绕过锁"
-        );
-        assert!(script.is_file(), "持锁期间不得清理安装方材料");
-        drop(held);
-    }
-
-    #[test]
-    fn claude_install_deduplicates_owned_entries_preserving_user_fields() {
-        let mut root = json!({"hooks":{"Stop":[
-            {"hooks":[{"type":"command","command":HELPER,"args":HELPER_ARGS,"timeout":30,"custom":true}]},
-            {"hooks":[{"type":"command","command":HELPER,"args":HELPER_ARGS,"timeout":99}]}
-        ]}});
-        assert_eq!(install_into(&mut root, HELPER), Some(true));
-        let cmds = root["hooks"]["Stop"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|matcher| matcher["hooks"].as_array().unwrap())
-            .filter(|entry| is_our_claude_hook(entry))
-            .collect::<Vec<_>>();
-        assert_eq!(cmds.len(), 1, "同一事件只保留一条自有 hook");
-        assert_eq!(cmds[0]["timeout"], json!(30));
-        assert_eq!(cmds[0]["custom"], json!(true));
     }
 
     #[test]

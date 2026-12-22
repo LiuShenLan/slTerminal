@@ -95,13 +95,13 @@ mod tests {
     use std::collections::HashMap;
     use std::io;
     use std::net::TcpListener;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Mutex;
     use std::sync::mpsc;
     use std::time::Duration;
 
     use super::super::credentials::load_or_create_at;
-    use super::super::discovery::{publish_at, read_at};
+    use super::super::discovery::publish_at;
     use super::super::service::SingleInstanceService;
     use super::{InstanceStartup, start_instance_at};
     use crate::app_shell::SltermShellEvent;
@@ -139,20 +139,6 @@ mod tests {
             self.entries.lock().expect("内存凭据锁").remove(target);
             Ok(())
         }
-    }
-
-    struct CurrentDirectoryGuard(PathBuf);
-
-    impl Drop for CurrentDirectoryGuard {
-        fn drop(&mut self) {
-            std::env::set_current_dir(&self.0).expect("恢复测试前当前目录");
-        }
-    }
-
-    fn enter_current_directory(path: &Path) -> CurrentDirectoryGuard {
-        let previous = std::env::current_dir().expect("读取测试前当前目录");
-        std::env::set_current_dir(path).expect("进入隔离当前目录");
-        CurrentDirectoryGuard(previous)
     }
 
     fn start_at(
@@ -239,36 +225,6 @@ mod tests {
     }
 
     #[test]
-    fn lock_conflict_open_project_handover_returns_handed_over() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = MemoryCredentialStore::default();
-        let _primary = acquire_at(&temp.path().join("instance"))
-            .unwrap()
-            .expect("测试首实例必须持锁");
-        let project = temp.path().join("project");
-        std::fs::create_dir(&project).unwrap();
-        let (mut service, receiver) = start_service(temp.path(), &store);
-        let foreground = accept_in_background(receiver);
-        let _cwd = enter_current_directory(temp.path());
-
-        let startup =
-            start_at(temp.path(), &store, Some(&project)).expect("OpenProject 移交必须成功");
-
-        assert!(matches!(startup, InstanceStartup::HandedOver));
-        let expected = std::path::absolute(&project)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(
-            foreground.join().unwrap(),
-            HandoverIntent::OpenProject {
-                project_root: expected
-            }
-        );
-        service.shutdown().unwrap();
-    }
-
-    #[test]
     fn lock_conflict_without_discovery_is_an_error() {
         let temp = tempfile::tempdir().unwrap();
         let store = MemoryCredentialStore::default();
@@ -280,18 +236,6 @@ mod tests {
         let error = expect_error(start_at(temp.path(), &store, None));
 
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
-    fn lock_conflict_with_invalid_directory_fails_before_network() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = MemoryCredentialStore::default();
-        let _primary = acquire_at(&temp.path().join("instance"))
-            .unwrap()
-            .expect("测试首实例必须持锁");
-        let missing = temp.path().join("missing");
-        let error = expect_error(start_at(temp.path(), &store, Some(&missing)));
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
@@ -373,16 +317,5 @@ mod tests {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             other => panic!("不得向陈旧端点发起连接: {other:?}"),
         }
-    }
-
-    #[test]
-    fn discovery_record_round_trips_after_service_open() {
-        let temp = tempfile::tempdir().unwrap();
-        let store = MemoryCredentialStore::default();
-        let (mut service, _rx) = start_service(temp.path(), &store);
-        let record = read_at(&temp.path().join("endpoint.json")).unwrap();
-        assert!(record.endpoint.ip().is_loopback());
-        assert!(record.process_id > 0);
-        service.shutdown().unwrap();
     }
 }

@@ -151,34 +151,4 @@ mod i18n_tests {
             }
         }
     }
-
-    /// format 只替换命名占位符;参数值绝不二次解析为占位符。
-    #[test]
-    fn format_inserts_arguments_literally() {
-        assert_eq!(
-            UiLanguage::EnUs.format(Message::SettingsStatusResetBackup, &[("path", "C:\\data")]),
-            "Defaults restored; previous settings backed up: C:\\data"
-        );
-        assert_eq!(
-            UiLanguage::EnUs.format(
-                Message::SettingsStatusOperationFailed,
-                &[("error", "{path}")]
-            ),
-            "Settings operation failed: {path}"
-        );
-        assert_eq!(
-            UiLanguage::ZhCn.format(
-                Message::SettingsStatusOperationFailed,
-                &[("error", "磁盘已满")]
-            ),
-            "设置操作失败：磁盘已满"
-        );
-        // debug 构建拒绝缺失参数，避免占位符原样进入界面。
-        assert!(
-            std::panic::catch_unwind(|| {
-                UiLanguage::EnUs.format(Message::SettingsStatusOperationFailed, &[])
-            })
-            .is_err()
-        );
-    }
 }

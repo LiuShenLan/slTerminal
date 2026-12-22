@@ -249,30 +249,25 @@ pub(crate) enum AppRootError {
     MissingPanel,
     NoLayoutActions,
     UnexpectedParameters,
-    /// 命令或面板回调发生 panic：边界已隔离并返回封闭错误。
     CallbackPanicked,
     Closing,
     ProjectSnapshotCommitInFlight,
-    /// 项目根重定位事务在途：拒绝其他项目快照命令，避免覆盖候选。
     ProjectRelocationInFlight,
     ProjectSnapshotRecoveryFailed,
     TerminalCloseRunning,
     TerminalCloseState,
     TerminalCloseOutcomeUnknown,
     ProjectCloseRunning,
-    /// 同根仍被未完成关闭事实占用：必须先重试关闭，不能创建第二个项目。
     ProjectClosePending,
     ProjectCloseState,
     ProjectCloseOutcomeUnknown,
     WorkspaceEpochUnavailable,
-    /// 目标项目仍有未提交 Hooks 草稿：须先保存、丢弃或取消。
     HooksDraftPending,
     TerminalCloseWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
     ProjectCloseWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
     ProjectRelocationWriter(crate::persistence::workspace_writer::WorkspaceWriterError),
     SideViewStateReset(crate::persistence::workspace_writer::WorkspaceWriterError),
     Sidebar(SidebarError),
-    /// 更新安装预约失败或已有在途安装：拒绝新的安装请求。
     UpdateInstall,
 }
 

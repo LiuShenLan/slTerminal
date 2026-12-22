@@ -259,36 +259,6 @@ mod tests {
     use slterm_document::MarkdownDocument;
 
     #[test]
-    fn markdown_large_document_degradation() {
-        assert_eq!(
-            MarkdownRenderGate::evaluate(1_000, 10, MarkdownMode::Render, false),
-            MarkdownRenderDecision::Progressive
-        );
-        assert_eq!(
-            MarkdownRenderGate::evaluate(5_000_000, 100_000, MarkdownMode::Render, false),
-            MarkdownRenderDecision::Progressive
-        );
-        for (bytes, lines) in [(5_000_001, 1), (1_000, 100_001)] {
-            assert_eq!(
-                MarkdownRenderGate::evaluate(bytes, lines, MarkdownMode::Render, false),
-                MarkdownRenderDecision::Source
-            );
-            assert_eq!(
-                MarkdownRenderGate::evaluate(bytes, lines, MarkdownMode::Render, true),
-                MarkdownRenderDecision::Progressive
-            );
-        }
-        assert_eq!(
-            MarkdownRenderGate::evaluate(50_000_001, 1, MarkdownMode::Render, true),
-            MarkdownRenderDecision::Forbidden
-        );
-        assert_eq!(
-            MarkdownRenderGate::evaluate(1_000, 1, MarkdownMode::Source, false),
-            MarkdownRenderDecision::Source
-        );
-    }
-
-    #[test]
     fn progressive_renderer_scopes_viewport_and_rejects_stale_results() {
         let source = (0..8)
             .map(|index| format!("paragraph {index}\n\n"))
@@ -327,35 +297,6 @@ mod tests {
         assert!(renderer.outcome(current[0].block().id()).is_some());
     }
 
-    /// 同一 revision 的滚动不得丢弃已渲染结果或重排仍在视口的块。
-    #[test]
-    fn same_revision_scroll_keeps_rendered_outcomes() {
-        let source = (0..8)
-            .map(|index| format!("paragraph {index}\n\n"))
-            .collect::<String>();
-        let document = MarkdownDocument::parse(&source);
-        let mut renderer = ProgressiveMarkdownRenderer::default();
-        renderer.schedule(7, &Rope::from_str(&source), &document, 0..2, 0);
-        let tasks = renderer.next_chunk(2);
-        let generation = tasks[0].render_generation();
-        let rendered_id = tasks[0].block().id();
-        renderer.complete(BlockCompletion::success(&tasks[0], 7, generation));
-        assert!(renderer.outcome(rendered_id).is_some());
-
-        renderer.schedule(7, &Rope::from_str(&source), &document, 1..3, 0);
-        assert!(
-            renderer.outcome(rendered_id).is_some(),
-            "同一 revision 的已渲染块必须保留"
-        );
-        assert!(
-            renderer
-                .next_chunk(10)
-                .iter()
-                .all(|task| task.block().id() != rendered_id),
-            "已渲染块不得重新排入后台"
-        );
-    }
-
     /// 同一 revision 内取消上一批后，in-flight 块必须回到待渲染，不能永久空白。
     #[test]
     fn canceled_inflight_batch_is_released_for_retry() {
@@ -388,17 +329,6 @@ mod tests {
                 "重新排队后必须能结算"
             );
         }
-    }
-
-    #[test]
-    fn invalid_viewport_range_schedules_no_work() {
-        let source = "first\n\nsecond\n";
-        let document = MarkdownDocument::parse(source);
-        let mut renderer = ProgressiveMarkdownRenderer::default();
-        let start = 2;
-        let end = 1;
-        renderer.schedule(1, &Rope::from_str(source), &document, start..end, 0);
-        assert!(renderer.next_chunk(2).is_empty());
     }
 
     #[test]

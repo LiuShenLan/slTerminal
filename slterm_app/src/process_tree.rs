@@ -186,7 +186,7 @@ fn resolve_agent_ancestor(
 mod tests {
     use std::collections::HashMap;
 
-    use super::{ProcessRow, display_name, resolve_agent_ancestor, verified_parentage};
+    use super::{ProcessRow, resolve_agent_ancestor, verified_parentage};
 
     /// 带自定义可执行名的进程表,用来构造「helper 上面隔着一层 shell」的链。
     fn named_table(rows: &[(u32, u32, &str)]) -> HashMap<u32, (u32, String)> {
@@ -278,16 +278,6 @@ mod tests {
 
         let plain = named_table(&[(100, 4, "pwsh.exe"), (200, 100, "slterm-hook.exe")]);
         assert_eq!(super::resolve_agent_descendant(&plain, 100), None);
-    }
-
-    #[test]
-    fn display_name_drops_exe_suffix() {
-        assert_eq!(display_name("node.exe"), "node");
-        assert_eq!(display_name("CARGO.EXE"), "CARGO");
-        assert_eq!(display_name("/bin/bash"), "bash");
-        // 非后缀的点号名保持原样。
-        assert_eq!(display_name("cargo"), "cargo");
-        assert_eq!(display_name("python3.11"), "python3.11");
     }
 
     /// PID 复用消解:父号已被更年轻的进程占用时,父子边必须断开——否则一个

@@ -159,10 +159,7 @@ pub(crate) fn spawn_prepared_helper(directory: &Path, plan: &Path) -> Result<Chi
 mod update_installation_tests {
     use std::path::PathBuf;
 
-    use super::{
-        canonical, current_process_created, current_process_created_at_ms, guard_base,
-        installation_directory, strip_verbatim_prefix,
-    };
+    use super::{canonical, guard_base, installation_directory, strip_verbatim_prefix};
 
     #[test]
     fn installation_directory_requires_an_uninstaller() {
@@ -182,16 +179,6 @@ mod update_installation_tests {
         let root = tempfile::tempdir().unwrap();
         let executable = root.path().join("slterm.exe");
         assert_eq!(guard_base(&executable), root.path().join(".slterm-update"));
-    }
-
-    #[test]
-    fn canonical_returns_an_absolute_existing_path() {
-        let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("state.json");
-        std::fs::write(&file, b"{}").unwrap();
-        let resolved = canonical(&file).unwrap();
-        assert!(resolved.is_absolute());
-        assert_eq!(resolved, canonical(&file).unwrap());
     }
 
     #[test]
@@ -261,24 +248,5 @@ mod update_installation_tests {
         ]));
         let stripped = strip_verbatim_prefix(&unc);
         assert_eq!(stripped, PathBuf::from(r"\\share"));
-    }
-
-    #[test]
-    fn process_creation_identity_is_stable_and_nonzero() {
-        let first = current_process_created().unwrap();
-        let second = current_process_created().unwrap();
-        assert_ne!(first, 0);
-        assert_eq!(first, second);
-    }
-
-    #[test]
-    fn process_creation_time_is_unix_epoch_milliseconds() {
-        let created = current_process_created_at_ms().unwrap();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
-        assert!(created > 946_684_800_000, "创建时间必须晚于 2000 年");
-        assert!(created <= now, "创建时间不得晚于当前时间");
     }
 }

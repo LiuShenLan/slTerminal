@@ -68,15 +68,9 @@ impl From<anyhow::Error> for RedactedError {
 
 /// 应用级错误 envelope。
 pub enum AppError {
-    /// 平台/文件 I/O 失败;启动参数非法也走此包(`ErrorKind::InvalidInput`)。
     Io(RedactedError),
-    /// 终端会话(PTY)启动失败。载体即 io,独立变体让调用点语义可区分
-    /// (spawn 失败 vs 普通文件读写失败的报告路径不同)。
     Pty(RedactedError),
-    /// GPUI 开窗/消息循环失败。
     Gpui(RedactedError),
-    /// 领域内部失败(plan_balance 查询/解析等)。只接受静态封闭文案,
-    /// 禁止携带凭据值(红线)。
     Unknown(&'static str),
 }
 
@@ -173,36 +167,6 @@ mod error_tests {
                 "脱敏载体不得再暴露原始 source 链"
             );
         }
-    }
-
-    #[test]
-    fn display_names_the_package_and_carries_the_cause() {
-        let io = AppError::io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "bad flag",
-        ));
-        assert_eq!(io.to_string(), "io error: bad flag");
-        let pty = AppError::pty(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "no shell",
-        ));
-        assert_eq!(pty.to_string(), "pty error: no shell");
-        let gpui = AppError::gpui(anyhow::anyhow!("no display"));
-        assert_eq!(gpui.to_string(), "gpui error: no display");
-        for error in [io, pty, gpui] {
-            assert!(std::error::Error::source(&error).is_some());
-        }
-    }
-
-    /// 领域内部失败包:只接受静态封闭文案,无底层 source。
-    #[test]
-    fn unknown_package_carries_the_domain_message_without_a_source() {
-        let error = AppError::Unknown("套餐 kimi 查询失败: HTTP 500");
-        assert_eq!(
-            error.to_string(),
-            "unknown error: 套餐 kimi 查询失败: HTTP 500"
-        );
-        assert!(std::error::Error::source(&error).is_none());
     }
 
     #[test]

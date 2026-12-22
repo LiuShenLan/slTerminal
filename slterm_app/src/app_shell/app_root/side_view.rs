@@ -57,7 +57,6 @@ pub(crate) struct AppRootPersistence {
     pending_final_states: SideViewPendingFinalStates,
     reset_side_views: SideViewResetSuppressions,
     recovered_sidebar: Option<SidebarState>,
-    /// 启动默认态与恢复结果只读；只有显式组织编辑才允许终态回写。
     sidebar_has_explicit_edit: bool,
     recovered_project_snapshot: Option<ProjectSnapshot>,
     recovered_documents: slterm_document::DocumentRegistry,
@@ -66,23 +65,14 @@ pub(crate) struct AppRootPersistence {
     domain_recovery_failure: Option<DomainRecoveryFailure>,
     store_epoch: Option<String>,
     pending_final_sidebar: Option<SidebarState>,
-    /// 按机器恢复的窗口几何；只交付一次给开窗链。
     recovered_window_geometry: Option<crate::windowing::geometry::WindowGeometry>,
-    /// 启动恢复中被跳过或修复的条目数；只作聚合提示，不含路径。
     recovery_warning_count: usize,
-    /// 旧版侧栏布局按无记录处理；独立类别提示，不计入损坏/修复计数。
     sidebar_version_reset: bool,
-    /// 旧版 Agent 文件根身份按无记录处理；独立类别提示，不计入损坏/修复计数。
     agent_files_version_reset: bool,
-    /// 本地数据根；供应用级启动通知与设置路径使用。
     local_root: Option<PathBuf>,
-    /// 启动期按 schema 最小修复成功的侧栏记录数。
     repaired_side_view_count: usize,
-    /// 启动期无法修复、保留原记录的侧栏记录数。
     damaged_side_view_count: usize,
-    /// 上次已确认的启动修复报告指纹；只用于抑制重复提示。
     startup_notices_ack: Option<String>,
-    /// Document 恢复前预载的 Agent 根注册表；首个 AppRoot 直接复用。
     startup_agent_roots: Option<crate::agent_root_service::AgentRootRegistry>,
 }
 
@@ -580,11 +570,6 @@ impl AppRootPersistence {
         self.recovered_window_geometry.take()
     }
 
-    #[cfg(test)]
-    pub(crate) fn recovered_documents(&self) -> &slterm_document::DocumentRegistry {
-        &self.recovered_documents
-    }
-
     pub(crate) fn document_requires_authorization(&self, id: slterm_document::DocumentId) -> bool {
         self.document_recoverer
             .as_ref()
@@ -774,7 +759,6 @@ pub(crate) struct SideView {
     pub(super) root_handle: Option<WeakEntity<AppRoot>>,
     /// 复制路径成功后的就地确认；瞬态，随视图生命周期过期。
     pub(super) copy_feedback: crate::gpui_terminal::copy_feedback::CopyFeedback,
-    /// 同步关闭后禁止旧实体延迟析构再次回写。
     closed: bool,
 }
 
@@ -892,22 +876,6 @@ impl SideView {
                 }
             }
         }
-    }
-
-    /// 关闭重试测试直接替换私有运行态，仍经既有 schema 落盘。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn replace_state_for_test(&mut self, state: SideViewState) {
-        // 替换强类型状态时同步存活导航实例的滚动投影；否则关闭检点会
-        // 用旧实例的 0 偏移覆盖刚注入的持久滚动位置。
-        if let SideViewState::Nav(nav) = &state
-            && let Some(runtime) = &self.nav
-        {
-            let pixels = crate::app_shell::ui_scale::scroll_from_logical(nav.scroll());
-            runtime
-                .scroll
-                .set_offset(gpui::point(gpui::px(0.0), -pixels));
-        }
-        self.state = state;
     }
 
     /// 仅关闭重试允许同一存活实体在新一代次重新检查点。

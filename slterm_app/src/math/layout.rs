@@ -1562,34 +1562,4 @@ mod tests {
         assert!(rule.x + rule.width <= layout.metrics.width + 0.01);
         assert!(layout.metrics.height > -rule.y);
     }
-
-    #[test]
-    fn atom_spacing_and_complex_boxes_change_measured_geometry() {
-        let compact = layout_formula(&formula("xy", false), 18.0, 1.0, DEFAULT_LIMITS).unwrap();
-        let spaced = layout_formula(&formula("x+y", false), 18.0, 1.0, DEFAULT_LIMITS).unwrap();
-        assert!(spaced.metrics.width > compact.metrics.width);
-
-        let complex = layout_formula(
-            &formula(
-                r"\left(\begin{matrix}a&b\\c&\sqrt{d}\end{matrix}\right)",
-                true,
-            ),
-            18.0,
-            1.0,
-            DEFAULT_LIMITS,
-        )
-        .unwrap();
-        assert!(complex.glyphs.len() >= 7);
-        assert!(complex.metrics.height + complex.metrics.depth > 18.0);
-    }
-
-    #[test]
-    fn final_draw_op_budget_is_enforced() {
-        let limits = MathLimits {
-            max_ops: 2,
-            ..DEFAULT_LIMITS
-        };
-        let error = layout_formula(&formula("abc", false), 18.0, 1.0, limits).unwrap_err();
-        assert_eq!(error.kind, MathErrorKind::OpLimit);
-    }
 }

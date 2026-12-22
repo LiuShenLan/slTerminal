@@ -10,114 +10,64 @@ use gpui::Task;
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum TaskId {
     ShellEvents,
-    /// 设置去抖批量的后台写盘；前台只提交快照与结算回执。
     SettingsSave,
-    /// 普通设置导出：后台选择目标并原子写版本化信封。
     SettingsExport,
-    /// 普通设置导入：后台选择与预检、确认后写盘。
     SettingsImport,
-    /// 诊断导出：后台白名单收集、目标选择与原子写。
     DiagnosticsExport,
-    /// 诊断复制：后台白名单收集并写入剪贴板。
     DiagnosticsCopy,
-    /// 清理候选收集：后台只读所有者目录。
     CleanupCandidates,
-    /// 清理执行：后台逐项删除并写审计。
     Cleanup,
-    /// 默认 Shell 设置热解析：后台真实探测链。
     ShellResolve,
-    /// 更新安装包下载：后台流式下载与校验。
     UpdateDownload,
-    /// 启动自动更新检查：Once 订阅、缓存恢复与延迟联网。
     StartupUpdateCheck,
-    /// 设置页手动检查更新：后台联网，前台只结算结果。
     UpdateCheck,
-    /// 更新提示已展示状态的落盘；一次性后台写，完成后注销身份。
     UpdatePromptMarkPrompted,
-    /// 更新「稍后提醒」落盘；仅提示面显式动作可启动。
     UpdateRemindLater,
-    /// 更新「跳过此版本」落盘；仅提示面显式动作可启动。
     UpdateSkipVersion,
-    /// 打开发布页的系统调用；一次性后台动作。
     UpdateReleasePage,
-    /// 读取失败后的显式重试：后台重读设置文件并重建快照。
     SettingsLoad,
-    /// 高版本只读设置的显式重置：后台备份并写回默认值，再走同一重读。
     SettingsResetFile,
-    /// 启动修复报告确认：后台原子写入指纹，抑制后续启动重复提示。
     StartupNoticeAck,
-    /// AgentRoot 编辑：后台目录选择、真实目录查重与统一设置写盘。
     AgentRootsSave,
-    /// Agent 基础配置：后台读取 `agent_files` 段。
     AgentFilesConfigLoad,
-    /// Agent 基础配置：后台命名空间校验与统一设置写盘。
     AgentFilesConfigSave,
-    /// Agent 文件树单项操作：后台重新解析、授权并执行。
     AgentFilesOperation,
-    /// Agent 文件树粘贴预检：后台聚合冲突。
     AgentFilesPastePrepare,
-    /// Agent 文件树粘贴执行：后台逐项执行并结算 Journal。
     AgentFilesPasteExecute,
-    /// Agent 文件树在终端打开：后台复核真实目录与终端能力。
     AgentFilesTerminalCwd,
-    /// Explorer 粘贴预检：后台聚合冲突，零写入。
     ExplorerPastePrepare,
-    /// Explorer 粘贴执行：后台逐项执行并结算 Journal。
     ExplorerPasteExecute,
-    /// 冲突快照：后台读取磁盘版本并计算只读差分。
     ConflictSnapshot(slterm_document::DocumentId),
-    /// 屏幕看门狗采样：后台等待终端文本快照回执后回前台识别。
     AgentScreenWatchdog,
-    /// 进程树身份扫描：后台读取进程快照，回前台更新 AgentHub。
     AgentIdentityScan,
-    /// 终端启动环境快照刷新：后台读取注册表，前台只发布内存快照。
     LocalEnvironmentRefresh,
-    /// 套餐余量调度拍：前台按注册表周期驱动。
     PlanBalance,
-    /// 单来源套餐查询：后台网络请求与回执。
     PlanBalanceFetch(crate::plan_balance::PlanBalanceSource),
-    /// 套餐凭据存在性检查：后台只读凭据域。
     PlanBalanceCredentials,
-    /// 套餐凭据保存：后台写入凭据域。
     PlanBalanceTokenSave,
-    /// 套餐凭据删除：后台删除凭据域条目。
     PlanBalanceTokenDelete,
     CloseFlush,
-    /// 退出卸载：停止自愈 watcher 并移除自有 CLI hooks；阻塞工作在后台。
     HookExitUninstall,
-    /// 设置「未完成操作」区显式重置损坏侧栏状态：等待唯一写线程回执。
     SideViewStateReset(slterm_workspace::SideViewId),
-    /// 强制／紧急退出：归档回执与全局强制关闭回执。
     ForceExit,
-    /// 强制／紧急退出：全部 PTY 会话后台停止与完成观测。
     ForceExitStops,
     TerminalClose(slterm_workspace::TerminalId),
     TerminalReclaim(crate::gpui_terminal::registry::TerminalTarget),
     TerminalCloseBatch(uuid::Uuid),
     ProjectClose(slterm_workspace::ProjectId),
     ProjectOpen(uuid::Uuid),
-    /// 导航添加项目：后台原生目录选择与真实解析，前台经同一打开 FIFO 提交。
     AddProject,
-    /// 在资源管理器中定位项目根：平台调用只在后台执行体。
     ProjectReveal(slterm_workspace::ProjectId),
-    /// 项目根重定位：后台目录选择、真实解析与前台事务回执同属一份所有权。
     ProjectRelocation(slterm_workspace::ProjectId),
-    /// 导航历史扫描：后台读取 CLI 原生档案，前台只接收归属结果。
     NavHistoryScan,
-    /// 项目根运行期复核：后台真实解析，前台只接收状态投影。
     ProjectRootProbe,
-    /// 导航历史恢复：后台复核真实 cwd 与项目根后回前台建终端。
     NavHistoryRestore,
-    /// 导航历史删除：后台把扫描来源移入系统回收站。
     NavHistoryDelete,
     DocumentOpen,
     DocumentExternal(slterm_document::DocumentId),
-    /// 根外 Document 的显式重授权后台读盘；同一 Document 同时最多一个。
     DocumentReauthorize(slterm_document::DocumentId),
     DocumentSave(slterm_document::DocumentId),
-    /// 另存为的原生目标选择；选定后才进入保存写盘链。
     DocumentSaveAsPick(slterm_document::DocumentId),
-    /// 冲突决定面的「重载磁盘」：后台重读真实文件后强制替换本地草稿。
     DocumentConflictReload(slterm_document::DocumentId),
     DocumentSystemOpen(slterm_document::DocumentId),
     EditorGit(slterm_workspace::PanelId),
@@ -131,17 +81,11 @@ pub(crate) enum TaskId {
     CommitGitShow,
     CommitRollback,
     CommitDelete,
-    /// Agent 根快照扫描：初始加载、手动重扫与可见性自动重扫共用。
     AgentRootsScan,
-    /// 设置页 AgentHooks 页的安装状态后台探测。
     AgentHooksInspect,
-    /// 启动期后台缓存受保护 CLI 配置的规范父目录别名键。
     AgentHookAliasCache,
-    /// 单个 agent 的 hook 安装/卸载后台执行。
     AgentHookApply(slterm_settings::AgentHook),
-    /// 单个 agent 提交后材料清理的显式重试。
     AgentHookCleanup(slterm_settings::AgentHook),
-    /// Hooks 编辑器的磁盘载入与保存；身份含面板、CLI 与层级。
     HooksDraftLoad(crate::ai_hook::draft_host::HooksDraftKey),
     HooksDraftSave(crate::ai_hook::draft_host::HooksDraftKey),
     HooksDraftExternalCheck(crate::ai_hook::draft_host::HooksDraftKey),
@@ -307,14 +251,6 @@ impl TaskService {
 
     pub(super) fn is_registered(&self, id: TaskId) -> bool {
         self.tasks.contains_key(&id)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn project_open_task_count(&self) -> usize {
-        self.tasks
-            .keys()
-            .filter(|id| matches!(id, TaskId::ProjectOpen(_)))
-            .count()
     }
 
     /// 可见时至多一个在途复核；其余请求只保留合并位。

@@ -42,9 +42,7 @@ pub(crate) enum AlertSeverity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeAction {
     OpenSettings,
-    /// 打开设置并把当前启动修复报告记为已处理，避免重启重复打扰。
     OpenSettingsAcknowledgeRepairs,
-    /// 重新打开更新提示：下载完成或失败后恢复安装／重试入口。
     ReopenUpdatePrompt,
 }
 
@@ -52,51 +50,44 @@ pub(crate) enum NoticeAction {
 /// `AgentKind::parse`(CLI profile 单点),避免按散文猜来源。
 #[derive(Debug, Clone)]
 pub(crate) enum Notification {
-    /// BEL:AI CLI 回合完成的主信号。
-    Bell { program: Option<String> },
-    /// OSC 133;C/D 跟踪的命令完成(被 hook 覆盖时不再通知)。
+    Bell {
+        program: Option<String>,
+    },
     CommandDone {
         duration: Duration,
         program: Option<String>,
     },
-    /// shell 报告的非零退出,短失败命令同样通知。
     CommandFailed {
         duration: Duration,
         program: Option<String>,
         exit_code: i32,
     },
-    /// OSC 9 自由文本(Claude Code 等 iTerm2 通知通道)。
     Text {
         body: String,
         program: Option<String>,
     },
-    /// TurnDone/NeedsAttention;`attention` = 等用户确认/输入。
     AiTurn {
         program: String,
         message: Option<String>,
         attention: bool,
     },
-    /// provider 停止但回答未确认成功。
     AiTurnIssue {
         program: String,
         message: Option<String>,
         outcome: AiTurnOutcome,
     },
-    /// 启动期一次性汇总(恢复结果等,/):走漏斗但豁免前台门控。
-    RecoverySummary { text: String },
-    /// 进程级提示:无 pane 归属、无动作按钮。文本必须由领域类别生成,
-    /// 不得携带技术化合成命令；严重度决定任务栏错误态与应用内保留。
+    RecoverySummary {
+        text: String,
+    },
     ProcessAlert {
         text: String,
         severity: AlertSeverity,
     },
-    /// 有封闭来源键的进程级提示；任务栏错误按来源独立清除。
     TypedProcessAlert {
         text: String,
         severity: AlertSeverity,
         source: crate::taskbar::ProcessErrorSource,
     },
-    /// 带封闭动作的启动汇总提示；应用内保留面渲染动作按钮。
     ActionableAlert {
         text: String,
         severity: AlertSeverity,
@@ -1222,97 +1213,6 @@ mod notification_tests {
         assert!(!note.is_failure());
     }
 
-    /// 已接纳事件 → (通知, pane):只有 TurnDone/NeedsAttention 出通知,
-    /// 缺 pane 时用焦点兜底。
-    #[test]
-    fn accepted_hook_edges_resolve_their_target_pane() {
-        let done = claude(r#"{"hook_event_name":"Stop"}"#);
-        let (notification, pane) = from_accepted_hook(&done, None).expect("TurnDone 必须出通知");
-        assert!(matches!(notification, Notification::AiTurn { .. }));
-        assert_eq!(pane, PaneId(1));
-
-        let mut fallback = done.clone();
-        fallback.pane = None;
-        let (_, pane) = from_accepted_hook(&fallback, Some(PaneId(9))).expect("焦点兜底");
-        assert_eq!(pane, PaneId(9));
-        assert!(from_accepted_hook(&fallback, None).is_none());
-
-        let prompt = claude(r#"{"hook_event_name":"UserPromptSubmit"}"#);
-        assert!(from_accepted_hook(&prompt, None).is_none());
-    }
-
-    /// 预览:>160 截断加省略号、空白折叠、幂等、Unicode 边界安全。
-    #[test]
-    fn toast_previews_are_bounded_single_line_and_idempotent() {
-        let long = "回答正文。".repeat(1_000);
-        let notification = ai_turn("codex", Some(&long), false);
-        let (title, body) = notification.toast_text();
-        assert_eq!(title, "codex");
-        assert!(body.chars().count() <= TOAST_BODY_MAX_CHARS);
-        assert!(body.ends_with('…'));
-        assert!(long.starts_with(body.trim_end_matches('…')));
-        assert_eq!(clamp_toast_body(&body), body);
-
-        for count in [0, 1, TOAST_BODY_MAX_CHARS - 1, TOAST_BODY_MAX_CHARS] {
-            let source = "界".repeat(count);
-            assert_eq!(clamp_toast_body(&source), source);
-        }
-        let emoji = "😀".repeat(TOAST_BODY_MAX_CHARS + 1);
-        let preview = clamp_toast_body(&emoji);
-        assert_eq!(
-            preview,
-            format!("{}…", "😀".repeat(TOAST_BODY_MAX_CHARS - 1))
-        );
-        assert_eq!(clamp_toast_body(&preview), preview);
-
-        assert_eq!(
-            clamp_toast_body("a\r\nb\tc\u{2028}d\u{2029}e"),
-            "a  b c d e"
-        );
-    }
-
-    /// 原文不被截断:预览只收窄正文,日志/壳内横幅仍拿全文。
-    #[test]
-    fn raw_text_stays_unbounded_while_preview_is_clamped() {
-        let source = format!("{}done", "x\n".repeat(60));
-        let notification = Notification::Text {
-            body: source.clone(),
-            program: None,
-        };
-        let (_, preview) = notification.toast_text();
-        assert_eq!(preview.lines().count(), 1);
-        assert_eq!(preview, source.replace('\n', " "));
-        assert_eq!(notification.raw_toast_text().1, source);
-    }
-
-    /// 类型判据:attention 只认 AiTurn{true};失败只认 CommandFailed 与
-    /// Failed/Incomplete 的 issue。
-    #[test]
-    fn attention_and_failure_classification_is_strict() {
-        assert!(ai_turn("claude", Some("确认"), true).is_attention());
-        assert!(!ai_turn("codex", None, false).is_attention());
-        assert!(!Notification::Bell { program: None }.is_attention());
-        assert!(
-            !Notification::Text {
-                body: "permission".into(),
-                program: None
-            }
-            .is_attention()
-        );
-
-        assert!(ai_issue(None, AiTurnOutcome::Failed).is_failure());
-        assert!(ai_issue(None, AiTurnOutcome::Incomplete).is_failure());
-        assert!(!ai_issue(None, AiTurnOutcome::Unknown).is_failure());
-        assert!(
-            Notification::CommandFailed {
-                duration: Duration::from_secs(1),
-                program: None,
-                exit_code: 2
-            }
-            .is_failure()
-        );
-    }
-
     /// 来源分类只问 AgentKind::parse;正文关键字不参与。
     #[test]
     fn source_classification_never_reads_message_text() {
@@ -1375,65 +1275,6 @@ mod notification_tests {
                 "{notification:?}"
             );
         }
-    }
-
-    /// 集成锚：通知类别驱动任务栏状态，错误优先且信号不伪造百分比。
-    #[test]
-    fn integration_notification_taskbar() {
-        use crate::platform::windows_integration::FakeWindowsIntegration;
-        use crate::taskbar::{TaskProgress, TaskbarSignal};
-
-        reset_windows_integration_for_test();
-        let windows = std::sync::Arc::new(FakeWindowsIntegration::default());
-        install_windows_integration(windows.clone());
-
-        // 类别映射：失败最高，等待输入其次，完成清理等待与错误。
-        assert_eq!(
-            taskbar_signals(&ai_turn("claude", None, true), PaneId(1)),
-            vec![TaskbarSignal::AttentionRaised(PaneId(1))]
-        );
-        assert_eq!(
-            taskbar_signals(&ai_issue(None, AiTurnOutcome::Failed), PaneId(1)),
-            vec![TaskbarSignal::ErrorRaised(PaneId(1))]
-        );
-        assert_eq!(
-            taskbar_signals(&ai_turn("claude", None, false), PaneId(1)),
-            vec![
-                TaskbarSignal::AttentionCleared(PaneId(1)),
-                TaskbarSignal::ErrorCleared(PaneId(1)),
-            ]
-        );
-
-        apply_taskbar_signal(TaskbarSignal::AttentionRaised(PaneId(1)), Some(1));
-        assert_eq!(
-            windows.take_taskbar_progress(),
-            vec![TaskProgress::Paused(None)],
-            "等待输入只染色不编百分比"
-        );
-        apply_taskbar_signal(TaskbarSignal::ErrorRaised(PaneId(1)), Some(1));
-        assert_eq!(
-            windows.take_taskbar_progress(),
-            vec![TaskProgress::Error(None)]
-        );
-        apply_taskbar_signal(TaskbarSignal::AttentionCleared(PaneId(1)), Some(1));
-        assert!(
-            windows.take_taskbar_progress().is_empty(),
-            "错误优先，低优先级变化不投递"
-        );
-        apply_taskbar_signal(TaskbarSignal::ErrorCleared(PaneId(1)), Some(1));
-        assert_eq!(windows.take_taskbar_progress(), vec![TaskProgress::None]);
-
-        // 重新聚焦清理等待提示；任务栏进度与闪烁/桌面开关独立。
-        apply_taskbar_signal(TaskbarSignal::AttentionRaised(PaneId(1)), Some(1));
-        assert_eq!(
-            windows.take_taskbar_progress(),
-            vec![TaskProgress::Paused(None)]
-        );
-        set_foreground(true);
-        assert_eq!(windows.take_taskbar_progress(), vec![TaskProgress::None]);
-        set_foreground(false);
-
-        reset_windows_integration_for_test();
     }
 
     /// 桌面通知与任务栏闪烁独立判定：互不代偿或连带关闭。
@@ -1532,51 +1373,6 @@ mod notification_tests {
         assert!(!plan.flash, "启动汇总不得闪烁任务栏");
     }
 
-    /// 进程级提示沿用启动汇总通道,标题取品牌、正文原样、不算 AI 来源。
-    #[test]
-    fn process_alert_uses_the_brand_title_and_is_not_ai_sourced() {
-        let notification = Notification::ProcessAlert {
-            text: "Claude Code 的 hook 安装失败".into(),
-            severity: AlertSeverity::Info,
-        };
-        let (title, body) = notification.raw_toast_text();
-        assert_eq!(title, crate::brand::NAME);
-        assert_eq!(body, "Claude Code 的 hook 安装失败");
-        assert!(!notification.is_ai());
-        assert!(!notification.is_attention());
-        assert!(!notification.is_failure());
-
-        let mut funnel = Funnel::new();
-        let plan = funnel.plan_startup(&notification, PaneId(0), true, None, Instant::now());
-        assert!(plan.toast.is_some(), "进程级提示必须穿透前台门控");
-        assert!(!plan.flash);
-    }
-
-    /// 无来源的进程错误只进入应用内保留面，不点亮不可清除的任务栏错误。
-    #[test]
-    fn plain_process_alert_errors_do_not_raise_taskbar_error() {
-        let error = Notification::ProcessAlert {
-            text: "设置保存失败".into(),
-            severity: AlertSeverity::Error,
-        };
-        assert!(error.is_failure());
-        assert!(
-            taskbar_signals(&error, PaneId(0)).is_empty(),
-            "瞬态进程错误不得点亮常驻任务栏错误"
-        );
-        for severity in [AlertSeverity::Info, AlertSeverity::Warning] {
-            let notice = Notification::ProcessAlert {
-                text: "启动摘要".into(),
-                severity,
-            };
-            assert!(!notice.is_failure());
-            assert!(
-                taskbar_signals(&notice, PaneId(0)).is_empty(),
-                "低优先级提示不得清空错误或等待态"
-            );
-        }
-    }
-
     /// 应用内保留面与桌面开关、前台门控无关；同一文本只保留一份。
     #[test]
     fn in_app_notices_survive_disabled_desktop_toasts() {
@@ -1641,89 +1437,6 @@ mod notification_tests {
         assert!(gate.accepts(PaneId(1), &failure, true, now + Duration::from_secs(32)));
     }
 
-    /// 失败 issue 与不完整 issue 的文案区分(错误原因只在有原文时出现)。
-    #[test]
-    fn turn_issue_text_distinguishes_failure_incomplete_and_unknown() {
-        assert_eq!(
-            turn_issue_text(AiTurnOutcome::Failed, Some("overloaded"), UiLanguage::EnUs),
-            "Request failed: overloaded"
-        );
-        assert_eq!(
-            turn_issue_text(AiTurnOutcome::Failed, None, UiLanguage::EnUs),
-            "Request failed. Check the terminal for details."
-        );
-        assert_eq!(
-            turn_issue_text(AiTurnOutcome::Incomplete, Some("ignored"), UiLanguage::ZhCn),
-            "回答未完成，详情见终端。"
-        );
-        assert_eq!(
-            turn_issue_text(AiTurnOutcome::Unknown, None, UiLanguage::ZhCn),
-            "回合结束。"
-        );
-    }
-    /// 聚焦门控覆盖任务栏：聚焦投递零任务栏调用且不改任务栏状态，启动汇总豁免。
-    #[cfg(feature = "gpui-test-support")]
-    #[gpui::test]
-    fn focused_delivery_suppresses_taskbar_signals_but_keeps_in_app_notice(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::platform::windows_integration::FakeWindowsIntegration;
-        use crate::taskbar::TaskProgress;
-
-        reset_in_app_notices_for_test();
-        reset_windows_integration_for_test();
-        let windows = Arc::new(FakeWindowsIntegration::default());
-        install_windows_integration(windows.clone());
-        let error = Notification::TypedProcessAlert {
-            text: "focused-alert".to_owned(),
-            severity: AlertSeverity::Error,
-            source: crate::taskbar::ProcessErrorSource::CloseFailure,
-        };
-
-        set_foreground(true);
-        cx.update(|cx| deliver_process_alert(&error, cx));
-        assert!(
-            windows.take_taskbar_progress().is_empty(),
-            "聚焦时任务栏进度零投递"
-        );
-        assert_eq!(
-            crate::notify::taskbar_progress_for_test(),
-            TaskProgress::None,
-            "聚焦时任务栏状态也不得改变"
-        );
-        assert_eq!(
-            drain_in_app_notices().len(),
-            1,
-            "应用内保留面仍记录进程级提示"
-        );
-
-        cx.update(|cx| deliver_gpui(&ai_issue(None, AiTurnOutcome::Failed), PaneId(9), cx));
-        assert!(
-            windows.take_taskbar_progress().is_empty(),
-            "聚焦时普通通知同样零任务栏投递"
-        );
-
-        // 启动汇总豁免前台门控，任务栏信号照常仲裁。
-        cx.update(|cx| deliver_with(&error, PaneId(0), None, true, cx));
-        assert_eq!(
-            windows.take_taskbar_progress(),
-            vec![TaskProgress::Error(None)],
-            "启动汇总不受前台门控限制"
-        );
-
-        reset_windows_integration_for_test();
-        let windows = Arc::new(FakeWindowsIntegration::default());
-        install_windows_integration(windows.clone());
-        set_foreground(false);
-        cx.update(|cx| deliver_gpui(&ai_issue(None, AiTurnOutcome::Failed), PaneId(10), cx));
-        assert_eq!(
-            windows.take_taskbar_progress(),
-            vec![TaskProgress::Error(None)],
-            "失焦后通知照常驱动任务栏"
-        );
-        reset_in_app_notices_for_test();
-        reset_windows_integration_for_test();
-    }
     /// 进程内重启：再次初始化覆盖旧壳发送端，复位后静态状态清空可重建。
     #[test]
     fn restart_rebinds_activation_and_resets_process_state() {

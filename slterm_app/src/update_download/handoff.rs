@@ -36,7 +36,6 @@ const PREPARE_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Serialize, Deserialize)]
 struct Participant {
     pid: u32,
-    /// 原生创建时间(FILETIME 十进制);PID 回收后必然不同。
     created: String,
 }
 
@@ -280,17 +279,11 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
 /// 事务目录的文件态(纯函数;崩溃后状态重建与孤儿清理共用)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TransactionState {
-    /// 没有 plan.json。
     Missing,
-    /// 只有 plan(helper 未就绪):安全默认按 cancel 处理。
     Orphan,
-    /// plan + ready,尚无 commit/cancel/result:未授权安装。
     Prepared,
-    /// commit.json 已写 = 安装权威已授予。
     Committed,
-    /// cancel.json 已写。
     Cancelled,
-    /// result.json 已写(成功或失败终态)。
     Finished,
 }
 

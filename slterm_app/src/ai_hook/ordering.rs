@@ -82,17 +82,11 @@ pub(super) struct AiHookEventGate {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GateVerdict {
     Accepted,
-    /// 同一个 `event_id` 已经处理过。
     DuplicateEventId,
-    /// bridge 序号不比上一次大(重放或迟到)。
     StaleSequence,
-    /// 没有序号,但 provider 时间戳比上一次早。
     StaleTime,
-    /// 完全没有身份元数据的终态事件,在短窗口内重复抵达。
     DuplicateFingerprint,
-    /// 该 session 已经 SessionEnd,只有 SessionStart 能复活。
     AfterSessionEnd,
-    /// Done 之后抵达的 ToolComplete,且没有任何证据证明它更新。
     UnorderedAfterDone,
 }
 

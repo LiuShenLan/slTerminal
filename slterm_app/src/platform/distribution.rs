@@ -14,11 +14,8 @@ use std::sync::OnceLock;
 /// 分发渠道。`Unrecognized` 表示「有标记但无法识别」,比缺省更严格。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Distribution {
-    /// 自管安装(便携 zip / 官方 setup.exe):允许自动更新。
     Direct,
-    /// Scoop 外部包管理器:更新归 `scoop update`。
     Scoop,
-    /// 标记存在但无法识别:视为外部托管,拒绝自更新。
     Unrecognized,
 }
 

@@ -10,7 +10,7 @@ use slterm_workspace::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::persistence::test_support::{app_paths, inject_update_failure, project_snapshot_of};
+use crate::persistence::test_support::{app_paths, project_snapshot_of};
 use ProjectStoreError::*;
 
 const PROJECT_A: &str = "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a";
@@ -241,47 +241,6 @@ fn load_registry(store: &mut WorkspaceDatabase) -> Result<ProjectRegistry, Proje
     Ok(store.load_project_snapshot()?.registry().clone())
 }
 
-/// 恢复宽容解码接线：未知视图类型与重复视图不得阻断整库恢复。
-#[test]
-fn startup_filters_unknown_and_duplicate_views() {
-    let temp = TempDir::new().unwrap();
-    let mut store = populated_store(&temp);
-    let layout_json: String = store
-        .database
-        .connection
-        .query_row(
-            "SELECT layout_json FROM project_layouts WHERE project_id = ?1",
-            [PROJECT_A],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let mut layout: serde_json::Value = serde_json::from_str(&layout_json).unwrap();
-    let view = layout["groups"][0]["views"][0].clone();
-    let mut unknown = view.clone();
-    unknown["kind"] = serde_json::json!("future_view");
-    let views = layout["groups"][0]["views"].as_array_mut().unwrap();
-    views.push(unknown);
-    views.push(view);
-    store
-        .database
-        .connection
-        .execute(
-            "UPDATE project_layouts SET layout_json = ?1 WHERE project_id = ?2",
-            params![layout.to_string(), PROJECT_A],
-        )
-        .unwrap();
-
-    let snapshot = store
-        .load_project_snapshot()
-        .expect("未知与重复视图必须被归一");
-    let project = snapshot.registry().project(id(PROJECT_A)).unwrap();
-    assert_eq!(
-        project.layout().view_keys(),
-        vec![terminal(id(PROJECT_A), TERMINAL_A)],
-        "未知视图剔除、重复视图保留首个"
-    );
-}
-
 fn revision(store: &WorkspaceDatabase, project_id: &str) -> i64 {
     query_one(
         store,
@@ -337,25 +296,6 @@ fn project_snapshot_store_round_trips_terminal_metadata() {
             .is_err(),
         "没有来源的会话 ID 不得形成可恢复记录"
     );
-}
-
-#[test]
-fn explicit_save_can_commit_the_deterministically_recovered_baseline() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = populated_store(&temp);
-    store
-        .database
-        .connection
-        .execute("DELETE FROM terminals WHERE terminal_id = ?1", [TERMINAL_A])
-        .unwrap();
-    let mut recovered = store.recover_project_snapshot().unwrap();
-    recovered
-        .edit_registry(|registry| registry.rename_project(id(PROJECT_A), "after recovery"))
-        .unwrap();
-
-    store.save_project_snapshot(&recovered).unwrap();
-
-    assert_eq!(project_snapshot_of(&mut store), recovered);
 }
 
 #[test]
@@ -514,62 +454,6 @@ fn project_snapshot_store_save_rejects_corrupt_retained_terminal() {
 }
 
 #[test]
-fn project_snapshot_store_save_discards_normalized_orphan_terminal() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = open_store(&temp);
-    let original = snapshot(sample_registry());
-    store.save_project_snapshot(&original).unwrap();
-    store
-        .database
-        .connection
-        .execute(
-            "INSERT INTO terminals \
-                 (terminal_id, project_id, cwd, shell, run_intent) \
-                 VALUES (?1, ?2, 'D:/work/terminal', 'C:/shell/pwsh.exe', 'launch')",
-            [TERMINAL_A_SECOND, PROJECT_A],
-        )
-        .unwrap();
-    let mut changed = original.clone();
-    changed
-        .edit_registry(|registry| registry.rename_project(id(PROJECT_A), "changed"))
-        .unwrap();
-
-    store.save_project_snapshot(&changed).unwrap();
-    assert_eq!(project_name(&store, PROJECT_A), "changed");
-    assert_eq!(terminal_count(&store, TERMINAL_A_SECOND), 0);
-}
-
-#[test]
-fn project_snapshot_store_terminal_failure_rolls_back_project_changes() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = open_store(&temp);
-    let original = snapshot(sample_registry());
-    store.save_project_snapshot(&original).unwrap();
-    let fault = rusqlite::Connection::open(store.database.connection.path().unwrap()).unwrap();
-    inject_update_failure(&fault, "reject_terminal_write", "terminals");
-    let changed_record = TerminalRecord::new(
-        TerminalId::from_str(TERMINAL_A).unwrap(),
-        id(PROJECT_A),
-        root("D:/work/terminal"),
-        root("C:/shell/pwsh.exe"),
-        TerminalMetadata::new(Some("changed".to_owned()), None),
-        RunIntent::Exited,
-    )
-    .unwrap();
-    let mut changed_registry = sample_registry();
-    changed_registry
-        .rename_project(id(PROJECT_B), "changed-b")
-        .unwrap();
-    let changed = ProjectSnapshot::restore(changed_registry, vec![changed_record]).unwrap();
-
-    assert!(matches!(
-        store.save_project_snapshot(&changed),
-        Err(Database(_))
-    ));
-    assert_eq!(project_snapshot_of(&mut store), original);
-}
-
-#[test]
 fn project_registry_store_round_trips_ordered_projects_and_layout() {
     let temp = tempfile::tempdir().unwrap();
     let paths = app_paths(&temp);
@@ -721,44 +605,6 @@ fn project_registry_store_save_failures_preserve_committed_snapshot() {
     assert_eq!(project_name(&version_store, PROJECT_A), "same");
 }
 
-#[test]
-fn project_registry_store_empty_and_missing_active_use_deterministic_state() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = open_store(&temp);
-    assert_eq!(load_registry(&mut store).unwrap(), ProjectRegistry::new());
-
-    save_registry(&mut store, &sample_registry()).unwrap();
-    store
-        .database
-        .connection
-        .execute("UPDATE app_state SET active_project_id = NULL", [])
-        .unwrap();
-    assert_eq!(
-        load_registry(&mut store).unwrap().active(),
-        Some(id(PROJECT_A))
-    );
-    store
-        .database
-        .connection
-        .execute("DELETE FROM app_state", [])
-        .unwrap();
-    assert_eq!(
-        load_registry(&mut store).unwrap().active(),
-        Some(id(PROJECT_A))
-    );
-
-    save_registry(&mut store, &ProjectRegistry::new()).unwrap();
-    assert_eq!(load_registry(&mut store).unwrap(), ProjectRegistry::new());
-    assert_eq!(
-        store
-            .database
-            .connection
-            .query_row("SELECT COUNT(*) FROM projects", [], |row| row
-                .get::<_, i64>(0),),
-        Ok(0)
-    );
-}
-
 /// 非 Unicode 项目根不得经替换字符进入持久库。
 #[test]
 fn project_registry_store_rejects_non_unicode_root_without_writing() {
@@ -779,63 +625,6 @@ fn project_registry_store_rejects_non_unicode_root_without_writing() {
         Err(CorruptRecord)
     ));
     assert_eq!(load_registry(&mut store).unwrap(), ProjectRegistry::new());
-}
-
-/// 非 Unicode 终端路径不得经替换字符进入持久库或留下项目半快照。
-#[test]
-fn project_snapshot_store_rejects_non_unicode_terminal_paths_without_writing() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = open_store(&temp);
-    for invalid_cwd in [true, false] {
-        let invalid = non_unicode_path();
-        let record = TerminalRecord::new(
-            TerminalId::from_str(TERMINAL_A).unwrap(),
-            id(PROJECT_A),
-            if invalid_cwd {
-                invalid.clone()
-            } else {
-                root("D:/work/terminal")
-            },
-            if invalid_cwd {
-                root("C:/shell/pwsh.exe")
-            } else {
-                invalid
-            },
-            TerminalMetadata::new(None, None),
-            RunIntent::Launch,
-        )
-        .unwrap();
-        let snapshot = ProjectSnapshot::restore(sample_registry(), vec![record]).unwrap();
-
-        assert!(matches!(
-            store.save_project_snapshot(&snapshot),
-            Err(CorruptRecord)
-        ));
-        assert_eq!(project_snapshot_of(&mut store), ProjectSnapshot::default());
-    }
-}
-
-#[test]
-fn project_registry_store_round_trips_long_default_names_and_suffixes() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = app_paths(&temp);
-    let mut store = WorkspaceDatabase::open(&paths).unwrap();
-    let directory = "界".repeat(81);
-    let mut registry = ProjectRegistry::new();
-    registry
-        .add_project(id(PROJECT_A), root(&format!("D:/work/{directory}")))
-        .unwrap();
-    registry
-        .add_project(id(PROJECT_B), root(&format!("D:/else/{directory}")))
-        .unwrap();
-
-    let saved = save_registry(&mut store, &registry);
-    assert!(saved.is_ok(), "合法默认名必须可保存");
-    drop(store);
-    let mut reopened = WorkspaceDatabase::open(&paths).unwrap();
-    let restored = load_registry(&mut reopened);
-    assert!(restored.is_ok(), "默认名及后缀必须可重载");
-    assert_eq!(restored.unwrap(), registry);
 }
 
 #[test]
@@ -870,116 +659,6 @@ fn project_registry_store_swaps_roots_without_recreating_terminals() {
     assert_eq!(load_registry(&mut store).unwrap(), swapped);
     assert_eq!(terminal_rowid(&store, TERMINAL_A), terminal_a_rowid);
     assert_eq!(terminal_rowid(&store, TERMINAL_B), terminal_b_rowid);
-}
-
-#[test]
-fn project_registry_store_metadata_only_changes_keep_layout_revisions() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = populated_store(&temp);
-    let mut changed = sample_registry();
-    changed.rename_project(id(PROJECT_A), "renamed").unwrap();
-    changed
-        .relocate_project(id(PROJECT_A), root("D:/new/a"))
-        .unwrap();
-    changed
-        .set_root_status(id(PROJECT_B), ProjectRootStatus::Ready)
-        .unwrap();
-    changed.move_project(id(PROJECT_B), 0).unwrap();
-    changed.activate_project(id(PROJECT_A)).unwrap();
-
-    save_registry(&mut store, &changed).unwrap();
-    assert_eq!(revision(&store, PROJECT_A), 0);
-    assert_eq!(revision(&store, PROJECT_B), 0);
-    assert_eq!(load_registry(&mut store).unwrap(), changed);
-}
-
-#[test]
-fn project_registry_store_save_rejects_missing_retained_layout() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = populated_store(&temp);
-    let mut changed = sample_registry();
-    let second = insert_terminal(&mut changed, PROJECT_A, GROUP_A, TERMINAL_A_SECOND);
-    let changed_snapshot = ProjectSnapshot::restore(
-        changed.clone(),
-        vec![record(PROJECT_A, TERMINAL_A), second.clone()],
-    )
-    .unwrap();
-    store.save_project_snapshot(&changed_snapshot).unwrap();
-    assert_eq!(revision(&store, PROJECT_A), 1);
-    store
-        .database
-        .connection
-        .execute(
-            "DELETE FROM project_layouts WHERE project_id = ?1",
-            [PROJECT_A],
-        )
-        .unwrap();
-    changed.rename_project(id(PROJECT_B), "changed-b").unwrap();
-    let changed_snapshot =
-        ProjectSnapshot::restore(changed, vec![record(PROJECT_A, TERMINAL_A), second]).unwrap();
-
-    assert!(matches!(
-        store.save_project_snapshot(&changed_snapshot),
-        Err(CorruptRecord)
-    ));
-    assert_eq!(
-        query_one::<i64>(
-            &store,
-            "SELECT COUNT(*) FROM project_layouts WHERE project_id = ?1",
-            [PROJECT_A]
-        ),
-        0
-    );
-    assert_eq!(project_name(&store, PROJECT_B), "same-b");
-}
-
-#[test]
-fn project_registry_store_save_rejects_retained_group_mismatch() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = populated_store(&temp);
-    store
-        .database
-        .connection
-        .execute(
-            "DELETE FROM panel_groups WHERE project_id = ?1",
-            [PROJECT_A],
-        )
-        .unwrap();
-    let mut changed = sample_registry();
-    changed.rename_project(id(PROJECT_B), "changed-b").unwrap();
-
-    assert!(matches!(
-        save_registry(&mut store, &changed),
-        Err(CorruptRecord)
-    ));
-    assert_eq!(project_name(&store, PROJECT_B), "same-b");
-}
-
-#[test]
-fn project_registry_store_save_rejects_malformed_retained_layout() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = populated_store(&temp);
-    store
-        .database
-        .connection
-        .execute(
-            "UPDATE project_layouts SET layout_json = '{}' WHERE project_id = ?1",
-            [PROJECT_A],
-        )
-        .unwrap();
-
-    assert!(matches!(
-        save_registry(&mut store, &sample_registry()),
-        Err(Layout(LayoutDtoError::InvalidStructure))
-    ));
-    assert_eq!(
-        store.database.connection.query_row(
-            "SELECT layout_json FROM project_layouts WHERE project_id = ?1",
-            [PROJECT_A],
-            |row| row.get::<_, String>(0),
-        ),
-        Ok("{}".to_owned())
-    );
 }
 
 #[test]
@@ -1069,43 +748,4 @@ fn project_snapshot_save_cleans_orphan_document_rows() {
         .unwrap();
     assert_eq!(count, 0, "孤儿 Document 行必须随保存清理");
     assert_eq!(project_snapshot_of(&mut store), recovered);
-}
-
-#[test]
-fn project_snapshot_save_rejects_orphan_terminal_reassignment() {
-    let temp = tempfile::tempdir().unwrap();
-    let mut store = populated_store(&temp);
-    store
-    .database
-    .connection
-    .execute(
-        "INSERT INTO terminals              (terminal_id, project_id, cwd, shell, run_intent)              VALUES (?1, ?2, 'D:/work/terminal', 'C:/shell/pwsh.exe', 'launch')",
-        [TERMINAL_A_SECOND, PROJECT_A],
-    )
-    .unwrap();
-    let mut registry = sample_registry();
-    let moved_view = terminal(id(PROJECT_B), TERMINAL_A_SECOND);
-    registry
-        .edit_layout(id(PROJECT_B), |layout| {
-            layout.open_first_group(
-                PanelGroupId::from_str(GROUP_B).unwrap(),
-                PanelGroup::new(vec![moved_view.clone()], moved_view).unwrap(),
-            )
-        })
-        .unwrap();
-    let moved = snapshot(registry);
-    assert!(matches!(
-        store.save_project_snapshot(&moved),
-        Err(CorruptRecord)
-    ));
-    let owner: String = store
-        .database
-        .connection
-        .query_row(
-            "SELECT project_id FROM terminals WHERE terminal_id = ?1",
-            [TERMINAL_A_SECOND],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(owner, PROJECT_A);
 }

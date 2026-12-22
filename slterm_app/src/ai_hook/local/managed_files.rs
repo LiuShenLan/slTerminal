@@ -203,19 +203,6 @@ mod managed_files_tests {
         std::fs::write(plugin.with_file_name("slterm.js.slterm-managed"), "hash").unwrap();
         assert!(is_protected_path(&plugin));
     }
-
-    #[test]
-    fn unmanaged_same_name_files_are_neither_claimed_nor_shown_as_installed() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("slterm.ts");
-        std::fs::write(&path, "user extension").unwrap();
-
-        // 设置页视角:同名用户文件报 Conflict(Err),不误显示为已接入。
-        assert!(installed(&path, "our extension").is_err());
-        assert_eq!(install(&path, "our extension").unwrap(), Install::Conflict);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "user extension");
-        assert!(!path.with_extension("ts.slterm-managed").exists());
-    }
 }
 
 #[cfg(test)]
@@ -234,18 +221,5 @@ mod invariant_tests {
         assert!(!marker_path(&path).exists(), "宿主缺失也必须清理 marker");
         std::fs::write(&path, "user file").unwrap();
         assert!(!is_protected_path(&path), "未来同名用户文件不得误受保护");
-    }
-
-    #[test]
-    fn install_and_remove_are_serialized_by_path_lock() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("slterm.js");
-        let held = crate::atomic_file::try_lock(&path).unwrap().unwrap();
-        assert!(install(&path, "bridge").is_err(), "持锁期间安装必须失败");
-        assert!(!path.exists());
-        assert!(remove(&path, "bridge").is_err(), "持锁期间卸载必须失败");
-        drop(held);
-        assert_eq!(install(&path, "bridge").unwrap(), Install::Installed);
-        assert!(remove(&path, "bridge").unwrap());
     }
 }

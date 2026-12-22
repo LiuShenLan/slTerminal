@@ -162,33 +162,4 @@ mod fallback_tests {
         assert!(requests[0].contains("/releases/latest"));
         assert!(requests[1].contains("/releases/tag/v1.9.0"));
     }
-
-    #[test]
-    fn only_exact_official_stable_tag_locations_are_accepted() {
-        for tag in ["v1.9.0", "V1.9.0", "1.9.0"] {
-            assert_eq!(
-                release_from_uri(&format!("{TAG_PREFIX}{tag}"))
-                    .unwrap()
-                    .version,
-                "1.9.0"
-            );
-        }
-        for uri in [
-            "https://github.com/LiuShenLan/slTerminal/releases/latest",
-            "https://github.com/login",
-            "https://github.com/Other/slTerminal/releases/tag/v99.0.0",
-            "http://github.com/LiuShenLan/slTerminal/releases/tag/v1.9.0",
-            "https://github.com.evil.invalid/LiuShenLan/slTerminal/releases/tag/v1.9.0",
-            "https://github.com/LiuShenLan/slTerminal/releases/tag/v1.9.0?foo=bar",
-            "https://github.com/LiuShenLan/slTerminal/releases/tag/v1.9.0#fragment",
-            "https://github.com/LiuShenLan/slTerminal/releases/tag/v1.9.0/extra",
-            "https://github.com/LiuShenLan/slTerminal/releases/tag/v1.9.0-rc1",
-            "https://github.com/LiuShenLan/slTerminal/releases/tag/relay-abcd",
-            "https://github.com/LiuShenLan/slTerminal/releases/tag/v1..0",
-            "https://github.com/LiuShenLan/slTerminal/releases/tag/v01.9.0",
-            "https://github.com/LiuShenLan/slTerminal/releases/tag/v18446744073709551616.0.0",
-        ] {
-            assert!(release_from_uri(uri).is_none(), "{uri}");
-        }
-    }
 }

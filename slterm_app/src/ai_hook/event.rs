@@ -5,17 +5,11 @@ use super::payload::{MESSAGE_MAX_CHARS, truncate};
 /// 一条生命周期事件对 pane 回合状态的意义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AiHookKind {
-    /// agent 进程/会话上线;通常是 session id 的最早一条边。
     SessionStart,
-    /// 用户提交了 prompt:回合进行中。
     PromptSubmit,
-    /// 一件工具完成;清掉过期的权限/提问等待。
     ToolComplete,
-    /// 回合结束;CLI 等下一条指令。
     TurnDone,
-    /// 显式权限请求或输入提问正阻塞 CLI。
     NeedsAttention,
-    /// agent 会话退出,不再持有这个 pane。
     SessionEnd,
 }
 
@@ -23,7 +17,6 @@ pub enum AiHookKind {
 /// 绝不扫 assistant 散文判成败。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiTurnOutcome {
-    /// 旧版 Pi 桥不带结果元数据;保留它们的活性边。
     Unspecified,
     Succeeded,
     Failed,
@@ -154,13 +147,9 @@ pub fn capabilities_for(source: &str) -> AiHookCapabilities {
 /// 合起来才能正确回答「这个 pane 现在是不是在无人监督地改我的仓库」。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AiPermissionMode {
-    /// 每次动作都会问。
     Default,
-    /// 自动同意文件编辑,其余仍会问。
     AcceptEdits,
-    /// 全部跳过:不会有任何权限请求抵达。
     BypassPermissions,
-    /// 只读规划,不落盘。
     Plan,
 }
 

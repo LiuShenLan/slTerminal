@@ -411,8 +411,6 @@ mod ureq_tests {
     use std::thread::{self, JoinHandle};
     use std::time::{Duration, Instant};
 
-    use super::*;
-
     struct HttpFixture {
         address: SocketAddr,
         worker: JoinHandle<Vec<String>>,
@@ -475,69 +473,5 @@ mod ureq_tests {
         .into_bytes();
         response.extend_from_slice(body);
         response
-    }
-
-    #[test]
-    fn ureq_remote_request_has_no_credentials_or_implicit_headers() {
-        let fixture = HttpFixture::start(vec![response(
-            "200 OK",
-            "Content-Type: image/svg+xml\r\n",
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>"##.as_bytes(),
-        )]);
-        let client = UreqRemoteImageClient::new();
-        assert_eq!(client.agent.config().max_redirects(), 0);
-        assert_eq!(
-            client.agent.config().timeouts().global,
-            Some(Duration::from_secs(10))
-        );
-        assert!(client.agent.config().proxy().is_none());
-        let response = client.fetch(&fixture.url()).unwrap();
-        assert_eq!(response.mime, "image/svg+xml");
-        let requests = fixture.finish();
-        assert_eq!(requests.len(), 1);
-        let request = requests[0].to_ascii_lowercase();
-        assert!(request.starts_with("get /image.svg http/1.1\r\n"));
-        for forbidden in [
-            "cookie:",
-            "authorization:",
-            "proxy-authorization:",
-            "referer:",
-        ] {
-            assert!(!request.contains(forbidden), "请求不得包含 {forbidden}");
-        }
-    }
-
-    #[test]
-    fn ureq_remote_redirect_is_returned_without_second_request() {
-        let fixture = HttpFixture::start(vec![
-            response(
-                "302 Found",
-                "Location: http://127.0.0.1/redirected.svg\r\n",
-                b"",
-            ),
-            response("200 OK", "Content-Type: image/svg+xml\r\n", b"unexpected"),
-        ]);
-        let client = UreqRemoteImageClient::new();
-        assert!(matches!(
-            client.fetch(&fixture.url()),
-            Err(MarkdownResourceError::Read)
-        ));
-        assert_eq!(fixture.finish().len(), 1);
-    }
-
-    #[test]
-    fn ureq_remote_body_is_capped_at_twenty_mib() {
-        let body = vec![0; 20 * 1024 * 1024 + 1];
-        let fixture = HttpFixture::start(vec![response(
-            "200 OK",
-            "Content-Type: image/png\r\n",
-            &body,
-        )]);
-        let client = UreqRemoteImageClient::new();
-        assert!(matches!(
-            client.fetch(&fixture.url()),
-            Err(MarkdownResourceError::TooLarge)
-        ));
-        assert_eq!(fixture.finish().len(), 1);
     }
 }

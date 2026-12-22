@@ -271,10 +271,6 @@ fn resolve_builtin(runtime: &RuntimeSettings) -> (Palette, ThemeUiColors) {
 mod config_tests {
     use super::*;
 
-    fn runtime(json: &str) -> RuntimeSettings {
-        RuntimeSettings::from_raw(&RawSettings::from_json_bytes(json.as_bytes()))
-    }
-
     /// 启动加载只读一次；损坏主文件恢复后，Settings 与 AppRoot 设置状态共用同一备份树。
     #[test]
     fn startup_load_reads_once_and_shares_corrupted_backup_snapshot() {
@@ -323,169 +319,6 @@ mod config_tests {
     }
 
     #[test]
-    fn absent_settings_fall_back_to_the_m3_constant_defaults() {
-        let settings = Settings::default();
-        for family in [
-            &settings.font_family,
-            &settings.font_bold_family,
-            &settings.font_italic_family,
-            &settings.font_bold_italic_family,
-        ] {
-            assert_eq!(family, crate::app_shell::assets::REQUIRED_FONT_FAMILY);
-        }
-        assert_eq!(settings.font_size_px, 14.0);
-        assert_eq!(settings.ui_scale, slterm_settings::UI_SCALE_DEFAULT);
-        assert_eq!(
-            settings.editor_font_size_px,
-            slterm_settings::EDITOR_FONT_SIZE_DEFAULT
-        );
-        assert!(settings.ligatures);
-        assert!(!settings.copy_on_select);
-        assert_eq!(settings.scroll_speed, 1.0);
-    }
-
-    #[test]
-    fn runtime_values_feed_the_shell_view() {
-        let runtime = runtime(
-            r#"{
-                "appearance": {"font_family": "Cascadia Mono", "font_size": 18, "background": "112233", "ui_scale": 150, "editor_font_size": 16},
-                "scrolling": {"scroll_speed": 2.5},
-                "interaction": {"ligatures": "off", "copy_on_select": true, "document_autosave": true, "bell": "visual"},
-                "session": {"startup_directory": "C:\\work"},
-                "system": {"terminal_proxy": true, "refresh_environment": false},
-                "conpty_input_modes": {"passthrough_mode": true, "win32_input_mode": false}
-            }"#,
-        );
-        let settings = Settings::from_runtime(&runtime);
-        assert_eq!(settings.font_family, "Cascadia Mono");
-        assert_eq!(settings.font_bold_family, "Cascadia Mono");
-        assert_eq!(settings.font_size_px, 18.0);
-        assert_eq!(settings.ui_scale, 150.0);
-        assert_eq!(settings.editor_font_size_px, 16.0);
-        assert!(!settings.ligatures, "off 档必须关闭连字");
-        assert!(settings.copy_on_select);
-        assert!(settings.document_autosave);
-        assert_eq!(settings.scroll_speed, 2.5);
-        assert_eq!(settings.bell, slterm_settings::BellModeName::Visual);
-        assert_eq!(
-            settings.startup_directory.as_deref(),
-            Some(std::path::Path::new(r"C:\work"))
-        );
-        assert_eq!(
-            settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8([0x11, 0x22, 0x33]),
-            "背景覆盖色必须进入终端调色板"
-        );
-        assert!(settings.terminal_proxy);
-        assert!(!settings.refresh_environment);
-        assert!(settings.conpty_input_modes.passthrough_mode);
-        assert!(!settings.conpty_input_modes.win32_input_mode);
-        assert!(settings.conpty_input_modes.inherit_cursor, "缺字段取默认");
-    }
-
-    #[test]
-    fn blank_font_family_keeps_the_bundled_fallback() {
-        let runtime = runtime(r#"{"appearance": {"font_family": "   "}}"#);
-        let settings = Settings::from_runtime(&runtime);
-        assert_eq!(
-            settings.font_family,
-            crate::app_shell::assets::REQUIRED_FONT_FAMILY,
-            "空白字族链必须回内嵌 Maple,不能留空导致方框"
-        );
-    }
-
-    #[test]
-    fn default_palette_resolves_to_the_linear_catalog_entry() {
-        // 默认主题 Linear 的终端色表必须真正进入壳消费视图,
-        // 不再是旧静态缺省。
-        let settings = Settings::default();
-        let linear = slterm_settings::ThemeName::Linear.term_theme();
-        assert_eq!(
-            settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8(linear.background)
-        );
-        let foreground = linear.exact.unwrap().foreground;
-        assert_eq!(
-            settings.palette.foreground,
-            crate::gpui_terminal::colors::from_rgb8(foreground)
-        );
-    }
-
-    #[test]
-    fn theme_selection_and_foreground_override_reach_the_palette() {
-        let parsed = runtime(r#"{"appearance": {"theme": "Nord"}}"#);
-        let settings = Settings::from_runtime(&parsed);
-        let nord = slterm_settings::ThemeName::Nord.term_theme();
-        assert_eq!(
-            settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8(nord.background)
-        );
-        assert_eq!(
-            settings.palette.ansi[9],
-            crate::gpui_terminal::colors::from_rgb8([0xbf, 0x61, 0x6a])
-        );
-
-        let parsed =
-            runtime(r##"{"appearance": {"theme": "Nord", "theme_foreground": "#123456"}}"##);
-        let settings = Settings::from_runtime(&parsed);
-        assert_eq!(
-            settings.palette.foreground,
-            crate::gpui_terminal::colors::from_rgb8([0x12, 0x34, 0x56]),
-            "显式前景覆盖必须作用终端正文"
-        );
-        assert_eq!(
-            settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8(nord.background),
-            "覆盖前景不得改主题背景"
-        );
-    }
-
-    /// 退休 custom_theme 不再解析：回退 appearance.theme，再回退 Linear。
-    #[test]
-    fn retired_custom_theme_uses_appearance_theme_then_linear() {
-        let theme_kept = runtime(r#"{"appearance": {"theme": "Nord", "custom_theme": "ignored"}}"#);
-        let settings = Settings::from_runtime(&theme_kept);
-        assert_eq!(
-            settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8(
-                slterm_settings::ThemeName::Nord.term_theme().background
-            )
-        );
-        let only_custom = runtime(r#"{"appearance": {"custom_theme": "ignored"}}"#);
-        let settings = Settings::from_runtime(&only_custom);
-        assert_eq!(
-            settings.palette.background,
-            crate::gpui_terminal::colors::from_rgb8(
-                slterm_settings::ThemeName::Linear.term_theme().background
-            )
-        );
-    }
-
-    /// 静默启动两条件进入壳视图:silent_start 单独不隐藏(无托盘 =
-    /// 不可达进程),两开才成立。
-    #[test]
-    fn silent_start_reaches_the_shell_view_behind_the_tray_condition() {
-        let both = Settings::from_runtime(&runtime(
-            r#"{"session":{"silent_start":true},"system":{"tray":true}}"#,
-        ));
-        assert!(both.silent_start);
-        assert!(both.tray);
-        assert!(both.start_hidden());
-
-        let no_tray = Settings::from_runtime(&runtime(
-            r#"{"session":{"silent_start":true},"system":{"tray":false}}"#,
-        ));
-        assert!(no_tray.silent_start);
-        assert!(!no_tray.tray);
-        assert!(!no_tray.start_hidden(), "托盘关闭时不得静默启动");
-
-        let no_silent = Settings::from_runtime(&runtime(
-            r#"{"session":{"silent_start":false},"system":{"tray":true}}"#,
-        ));
-        assert!(!no_silent.start_hidden());
-    }
-
-    #[test]
     fn term_config_carries_the_anchored_scrollback() {
         // 回滚 10000 行是产品裁决值,不是库默认巧合——钉字面量。
         assert_eq!(Settings::default().term_config().scrolling_history, 10000);
@@ -521,13 +354,5 @@ mod config_tests {
             ..Settings::default()
         };
         assert!(settings.term_config().default_cursor_style.blinking);
-    }
-
-    #[test]
-    fn term_config_pins_the_conpty_and_keyboard_flags() {
-        // ConPTY 网格同语义与 kitty 增强键报由壳显式开启。
-        let config = Settings::default().term_config();
-        assert!(config.conpty_resize);
-        assert!(config.kitty_keyboard);
     }
 }

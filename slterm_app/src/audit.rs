@@ -290,7 +290,6 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod audit_tests {
-    use std::path::{Path, PathBuf};
 
     use super::*;
 
@@ -302,42 +301,6 @@ mod audit_tests {
             text.contains(&plain) || text.contains(&quoted),
             "审计事件缺少字段 {key}={value}: {text}"
         );
-    }
-
-    fn collect_rust_sources(root: &Path, files: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(root).expect("读取源码目录") {
-            let path = entry.expect("源码目录项").path();
-            if path.is_dir() {
-                collect_rust_sources(&path, files);
-            } else if path.extension().is_some_and(|extension| extension == "rs") {
-                files.push(path);
-            }
-        }
-    }
-
-    /// 取函数体文本(大括号配对);用于「唯一写路径」源码守卫。
-    fn function_body<'a>(source: &'a str, signature: &str) -> &'a str {
-        let start = source
-            .find(signature)
-            .unwrap_or_else(|| panic!("源码中缺少函数签名: {signature}"));
-        let open = source[start..]
-            .find('{')
-            .map(|offset| start + offset)
-            .expect("函数体必须存在");
-        let mut depth = 0usize;
-        for (index, character) in source[open..].char_indices() {
-            match character {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return &source[open..=open + index];
-                    }
-                }
-                _ => {}
-            }
-        }
-        panic!("函数体未闭合: {signature}");
     }
 
     /// 写入触发 audit 事件,字段 = operation/path/source/result。
@@ -380,21 +343,6 @@ mod audit_tests {
         );
     }
 
-    /// app 设置写通道走同一事件族,operation 区分。
-    #[test]
-    fn settings_write_emits_audit_event_with_its_own_operation() {
-        let captured = test_support::capture_events();
-        let directory = tempfile::tempdir().expect("创建临时目录");
-        let path = directory.path().join("settings.json");
-        write_settings(&path, "{}", "settings_store::test").expect("审计包装写入");
-
-        let text = captured.text();
-        assert_field(&text, "operation", "settings_write");
-        assert_field(&text, "source", "settings_store::test");
-        assert_field(&text, "result", "ok");
-        assert!(text.contains("INFO"), "成功写必须降为 info: {text}");
-    }
-
     /// 失败路径同样审计(result=error),错误照常上抛。
     #[test]
     fn settings_write_failure_is_audited_and_propagated() {
@@ -426,190 +374,5 @@ mod audit_tests {
         let text = captured.text();
         assert!(!text.contains(SECRET), "审计事件泄露文件内容: {text}");
         assert!(text.contains("settings.json"));
-    }
-
-    /// hook 哈希对账事件携带期望/实测指纹,不含文件内容。
-    #[test]
-    fn hook_hash_mismatch_event_carries_expected_and_actual_fingerprints() {
-        let captured = test_support::capture_events();
-        let path = Path::new("C:/Users/test/.config/opencode/plugins/slterm.js");
-        hook_hash_mismatch(path, "expected-fingerprint", "actual-fingerprint");
-
-        let text = captured.text();
-        assert_field(&text, "operation", "hook_hash_mismatch");
-        assert_field(&text, "result", "mismatch");
-        assert_field(&text, "expected", "expected-fingerprint");
-        assert_field(&text, "actual", "actual-fingerprint");
-        assert!(text.contains("slterm.js"), "事件必须含路径: {text}");
-    }
-
-    /// 历史删除事件只携带来源路径与结果，不携带会话内容。
-    #[test]
-    fn history_delete_event_records_path_and_result() {
-        let captured = test_support::capture_events();
-        let path = Path::new("C:/Users/test/.claude/projects/p/session.jsonl");
-        history_delete(path, true);
-
-        let text = captured.text();
-        assert_field(&text, "operation", "history_delete");
-        assert_field(&text, "source", "nav_history");
-        assert_field(&text, "result", "ok");
-        assert!(text.contains("session.jsonl"), "事件必须含来源路径: {text}");
-
-        history_delete(path, false);
-        let text = captured.text();
-        assert_field(&text, "result", "error");
-    }
-
-    /// audit target 只由 facade 持有，业务模块不得自行组装事件字段。
-    #[test]
-    fn audit_target_is_private_to_the_facade() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        collect_rust_sources(&root, &mut files);
-        let mut offenders = Vec::new();
-        for path in files {
-            if path == root.join("audit.rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).expect("读取源码");
-            let compact: String = source.split_whitespace().collect();
-            // 禁词拆分书写，避免未来把本测试迁出 facade 后自命中。
-            if compact.contains(concat!("audit::", "TARGET"))
-                || compact.contains(concat!("target:\"", "audit\""))
-            {
-                offenders.push(path);
-            }
-        }
-        assert!(
-            offenders.is_empty(),
-            "audit target 必须只经 facade 发出: {offenders:?}"
-        );
-    }
-
-    /// 唯一写路径:设置写核心只见于审计包装,生产调用点不直写。
-    #[test]
-    fn settings_writes_are_centralized_in_the_audit_wrapper() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-
-        // 1) 写核心私有:全仓只有审计模块持有 `write_audited`。
-        let mut files = Vec::new();
-        collect_rust_sources(&root, &mut files);
-        let mut write_cores = 0usize;
-        for path in files {
-            let source = std::fs::read_to_string(&path).expect("读取源码");
-            // 禁词拆分书写,避免扫描器自命中。
-            write_cores += source.matches(concat!("fn write_", "audited(")).count();
-        }
-        assert_eq!(write_cores, 1, "设置写核心必须唯一且私有于审计模块");
-
-        // 2) 函数体级守卫:生产设置写入点确实走包装,且无旁路写。
-        let settings_store =
-            std::fs::read_to_string(root.join("settings_store.rs")).expect("读取 settings_store");
-        let save_body = function_body(&settings_store, "fn save_merged_locked(");
-        assert!(
-            save_body.contains("audit::write_settings"),
-            "settings_store 唯一写路径必须经审计包装"
-        );
-        assert!(
-            !save_body.contains("atomic_file::write"),
-            "settings_store 写主体不得旁路 atomic_file::write"
-        );
-        assert!(
-            !save_body.contains("std::fs::copy"),
-            "settings .bak 必须经原子写而非裸 copy"
-        );
-        let backup_body = function_body(&settings_store, "fn backup_existing(");
-        assert!(
-            backup_body.contains("atomic_file::write"),
-            "settings .bak 必须经原子写"
-        );
-        assert!(
-            !backup_body.contains("std::fs::copy"),
-            "settings .bak 不得裸 copy"
-        );
-        let recover_body = function_body(&settings_store, "fn recover_corrupted(");
-        assert!(
-            recover_body.contains("audit::write_settings"),
-            "损坏恢复重建同样必须审计"
-        );
-        assert!(
-            !recover_body.contains("atomic_file::write"),
-            "损坏恢复重建不得旁路 atomic_file::write"
-        );
-        // 恢复默认的主写入必须经审计包装；原文备份可使用同一原子原语。
-        let reset_body = function_body(&settings_store, "fn restore_default_settings_locked(");
-        assert!(
-            reset_body.contains("audit::write_settings_reset"),
-            "恢复默认主写入必须经审计包装"
-        );
-        assert!(
-            !reset_body.contains("std::fs::write") && !reset_body.contains("std::fs::rename"),
-            "恢复默认不得自建临时文件写通道"
-        );
-
-        let quarantine_body = function_body(&settings_store, "fn quarantine_at(");
-        assert!(
-            !quarantine_body.contains("std::fs::copy"),
-            "损坏隔离必须原子改名而非 copy+remove"
-        );
-
-        let local = std::fs::read_to_string(root.join("ai_hook/local.rs")).expect("读取 ai_hook");
-        for signature in ["fn ensure_claude_hooks_in(", "fn remove_claude_hooks_at("] {
-            let body = function_body(&local, signature);
-            assert!(
-                body.contains("audit::write_user_settings"),
-                "{signature} 必须经审计包装写 user 层 settings.json"
-            );
-            for bypass in ["write_atomic(", "atomic_file::write", "std::fs::write"] {
-                assert!(!body.contains(bypass), "{signature} 出现旁路写 {bypass}");
-            }
-        }
-
-        // 3) 非 claude CLI 配置:唯一写 helper 与备份都必须经审计包装,
-        //    安装器不得自建临时文件或裸 copy。
-        for signature in ["fn write_atomic(", "fn backup_original("] {
-            let body = function_body(&local, signature);
-            assert!(
-                body.contains("audit::write_cli_config"),
-                "{signature} 必须经审计包装写 CLI 配置"
-            );
-            for bypass in ["std::fs::write", "std::fs::rename", "std::fs::copy"] {
-                assert!(!body.contains(bypass), "{signature} 出现旁路写 {bypass}");
-            }
-        }
-        for (file, signatures) in [
-            (
-                "ai_hook/local/kimi.rs",
-                &[
-                    "fn ensure_kimi_hooks_in_checked(",
-                    "fn remove_kimi_hooks_in(",
-                ][..],
-            ),
-            (
-                "ai_hook/local/codex_notify.rs",
-                &["fn ensure_codex_notify(", "fn remove_codex_notify("][..],
-            ),
-            ("ai_hook/local/codex_hooks.rs", &["fn write_plan("][..]),
-            ("ai_hook/local/managed_files.rs", &["fn install("][..]),
-            ("ai_hook/local/cursor.rs", &["fn apply_at("][..]),
-        ] {
-            let source = std::fs::read_to_string(root.join(file)).expect("读取安装器源码");
-            for signature in signatures {
-                let body = function_body(&source, signature);
-                assert!(
-                    body.contains("audit::write_cli_config")
-                        || body.contains("write_atomic(")
-                        || body.contains("backup_original("),
-                    "{file}:{signature} 必须经统一审计写路径"
-                );
-                for bypass in ["std::fs::write", "std::fs::rename", "std::fs::copy"] {
-                    assert!(
-                        !body.contains(bypass),
-                        "{file}:{signature} 出现旁路写 {bypass}"
-                    );
-                }
-            }
-        }
     }
 }

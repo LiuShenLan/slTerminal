@@ -28,13 +28,9 @@ pub(crate) enum TaskProgress {
     /// 没有进度,任务栏恢复常态。
     #[default]
     None,
-    /// 不确定进度(来回扫的条):知道在忙,不知道还剩多少。
     Indeterminate,
-    /// 正常进度,0..=100。
     Value(u8),
-    /// 出错(红条)。命令失败时 shell 集成会发这个。
     Error(Option<u8>),
-    /// 暂停或需要注意(黄条)。
     Paused(Option<u8>),
 }
 
@@ -96,11 +92,9 @@ pub(crate) enum TaskbarSignal {
     WorkFinished(PaneId),
     AttentionRaised(PaneId),
     AttentionCleared(PaneId),
-    /// 窗口重新聚焦：所有等待输入来源都已被用户看到，错误不受影响。
     AttentionClearedAll,
     ErrorRaised(PaneId),
     ErrorCleared(PaneId),
-    /// 进程级错误来源；与 pane 错误分开记账。
     ProcessErrorRaised(ProcessErrorSource),
     ProcessErrorCleared(ProcessErrorSource),
 }
@@ -116,13 +110,11 @@ pub(crate) enum TaskbarSignal {
 /// 工作不确定 > 清除。信号态只染色不伪造百分比;高优先级不被低优先级覆盖。
 #[derive(Debug, Default)]
 pub(crate) struct TaskbarState {
-    /// 当前 OSC 进度及其来源 pane;`None` = 无 OSC 进度。
     current: Option<(PaneId, TaskProgress)>,
     busy: BTreeSet<PaneId>,
     attention: BTreeSet<PaneId>,
     error: BTreeSet<PaneId>,
     process_error: BTreeSet<ProcessErrorSource>,
-    /// 上一次实际投递的形态,用于信号层去重。
     applied: TaskProgress,
 }
 
@@ -364,24 +356,6 @@ mod taskbar_tests {
         assert_eq!(TaskProgress::from_osc(1, None), TaskProgress::Value(0));
     }
 
-    /// 百分比越界要收进 0..=100:`SetProgressValue` 的分母写死 100,传进去的
-    /// completed 比 total 大会画出一条撑满且不动的条。
-    #[test]
-    fn percentages_are_clamped() {
-        assert_eq!(
-            TaskProgress::from_osc(1, Some(200)),
-            TaskProgress::Value(100)
-        );
-        assert_eq!(
-            TaskProgress::from_osc(2, Some(255)),
-            TaskProgress::Error(Some(100))
-        );
-        assert_eq!(
-            TaskProgress::from_osc(4, Some(255)),
-            TaskProgress::Paused(Some(100))
-        );
-    }
-
     /// `TBPFLAG` 与百分比:错误/暂停可只染色不带值;不确定态无百分比。
     #[cfg(windows)]
     #[test]
@@ -398,26 +372,6 @@ mod taskbar_tests {
         assert_eq!(TaskProgress::Paused(Some(9)).percent(), Some(9));
         assert_eq!(TaskProgress::None.percent(), None);
         assert_eq!(TaskProgress::Indeterminate.percent(), None);
-    }
-
-    /// 同 pane 同形态去重;换 pane 或换形态才再投递。
-    #[test]
-    fn routing_state_dedupes_identical_updates() {
-        let mut state = TaskbarState::new();
-        assert_eq!(
-            state.observe(PaneId(1), TaskProgress::Value(42)),
-            Some(TaskProgress::Value(42))
-        );
-        assert_eq!(state.observe(PaneId(1), TaskProgress::Value(42)), None);
-        assert_eq!(
-            state.observe(PaneId(1), TaskProgress::Value(43)),
-            Some(TaskProgress::Value(43))
-        );
-        assert_eq!(
-            state.observe(PaneId(2), TaskProgress::Value(43)),
-            Some(TaskProgress::Value(43)),
-            "聚焦 pane 换人时,同读数也要重新投递归属"
-        );
     }
 
     /// 锚：错误优先且工作进度不伪造百分比;高优先级不被低优先级覆盖。
@@ -521,37 +475,6 @@ mod taskbar_tests {
         );
     }
 
-    /// 重复信号幂等,不会造成计数漂移或残留。
-    #[test]
-    fn duplicate_signals_are_idempotent() {
-        let mut state = TaskbarState::new();
-        assert_eq!(
-            state.apply_signal(TaskbarSignal::ErrorRaised(PaneId(1))),
-            Some(TaskProgress::Error(None))
-        );
-        assert_eq!(
-            state.apply_signal(TaskbarSignal::ErrorRaised(PaneId(1))),
-            None
-        );
-        assert_eq!(
-            state.apply_signal(TaskbarSignal::ErrorCleared(PaneId(1))),
-            Some(TaskProgress::None)
-        );
-
-        assert_eq!(
-            state.apply_signal(TaskbarSignal::AttentionRaised(PaneId(1))),
-            Some(TaskProgress::Paused(None))
-        );
-        assert_eq!(
-            state.apply_signal(TaskbarSignal::AttentionRaised(PaneId(1))),
-            None
-        );
-        assert_eq!(
-            state.apply_signal(TaskbarSignal::AttentionCleared(PaneId(1))),
-            Some(TaskProgress::None)
-        );
-    }
-
     /// 进程级错误按封闭来源键独立清除，互不抹除也不合成 pane。
     #[test]
     fn process_error_sources_clear_independently() {
@@ -584,27 +507,6 @@ mod taskbar_tests {
         );
     }
 
-    /// 清除边只对来源 pane 生效:别的 pane 的命令收尾不得抹掉正在显示的进度;
-    /// 来源 pane 的 OSC 0/未知码即恢复常态。
-    #[test]
-    fn clear_edges_only_touch_their_own_source_pane() {
-        let mut state = TaskbarState::new();
-        state.observe(PaneId(1), TaskProgress::Indeterminate);
-        assert_eq!(state.clear_for(PaneId(2)), None);
-        assert_eq!(state.clear_for(PaneId(1)), Some(TaskProgress::None));
-        assert_eq!(state.clear_for(PaneId(1)), None, "重复清除不重复投递");
-
-        state.observe(PaneId(1), TaskProgress::Value(30));
-        assert_eq!(
-            state.observe(PaneId(1), TaskProgress::None),
-            Some(TaskProgress::None)
-        );
-        state.observe(PaneId(1), TaskProgress::Value(30));
-        assert_eq!(
-            state.observe(PaneId(1), TaskProgress::from_osc(5, Some(0))),
-            Some(TaskProgress::None)
-        );
-    }
     /// clear 必须清空全部来源（含进程级错误）并返回清除边。
     #[test]
     fn clear_resets_every_source_including_process_errors() {

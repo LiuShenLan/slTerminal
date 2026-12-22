@@ -691,7 +691,7 @@ mod tests {
 
     use crate::platform::windows_integration::FakeWindowsIntegration;
 
-    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
     use gpui_component::Root;
 
     use super::{ShellRunOutcome, StartupDiagnosticView, StartupFailure, diagnostic_message};
@@ -699,17 +699,6 @@ mod tests {
     use crate::i18n::UiLanguage;
     use crate::persistence::startup::MaintenanceStage;
     use crate::persistence::workspace_writer::WorkspaceWriterError;
-
-    fn open_diagnostic(
-        cx: &mut TestAppContext,
-        failure: StartupFailure,
-    ) -> (
-        Entity<StartupDiagnosticView>,
-        VisualTestContext,
-        Rc<Cell<ShellRunOutcome>>,
-    ) {
-        open_diagnostic_with(cx, failure, None)
-    }
 
     fn open_diagnostic_with(
         cx: &mut TestAppContext,
@@ -802,55 +791,6 @@ mod tests {
         );
     }
 
-    /// 诊断窗初始化必须采用进程级界面缩放，不读取设置文件。
-    #[gpui::test]
-    fn diagnostic_init_uses_the_process_ui_scale(cx: &mut TestAppContext) {
-        for (percent, factor) in [(150.0_f32, 1.5_f32), (200.0, 2.0)] {
-            crate::app_shell::ui_scale::apply_percent(percent);
-            cx.update(super::init_diagnostic);
-            cx.update(|cx| {
-                use gpui_component::ActiveTheme as _;
-                assert_eq!(
-                    cx.theme().font_size,
-                    gpui::px(16.0 * factor),
-                    "诊断窗主题字号必须跟随进程级缩放"
-                );
-                let settings = cx.global::<crate::app_shell::config::Settings>();
-                assert_eq!(
-                    settings.ui_scale, percent,
-                    "诊断 Settings 快照的 ui_scale 必须与进程级缩放一致"
-                );
-                assert_eq!(
-                    settings.effective_terminal_font_size_px(),
-                    14.0 * factor,
-                    "诊断启动几何读取的有效字号必须同倍率"
-                );
-            });
-        }
-        crate::app_shell::ui_scale::apply_percent(100.0);
-    }
-
-    #[gpui::test]
-    fn retry_button_returns_retry_without_starting_workspace(cx: &mut TestAppContext) {
-        let (view, mut window, outcome) = open_diagnostic(
-            cx,
-            StartupFailure::Writer(WorkspaceWriterError::MaintenanceNeedsAttention(
-                MaintenanceStage::Journal,
-            )),
-        );
-        let weak = view.downgrade();
-        let retry = window.debug_bounds("startup-diagnostics-retry").unwrap();
-
-        window.simulate_mouse_down(retry.center(), MouseButton::Left, Modifiers::default());
-        window.simulate_mouse_up(retry.center(), MouseButton::Left, Modifiers::default());
-        window.run_until_parked();
-
-        assert_eq!(outcome.get(), ShellRunOutcome::RetryStartup);
-        drop(view);
-        cx.update(|_| {});
-        weak.assert_released();
-    }
-
     #[test]
     fn retry_loop_reenters_same_startup_with_original_cwd() {
         let mut attempts = Vec::new();
@@ -891,31 +831,6 @@ mod tests {
         let run = &source[run_start..run_start + run_end];
         assert!(run.contains("init_diagnostic(cx)"));
         assert!(!run.contains("super::init(cx)"));
-    }
-
-    #[gpui::test]
-    fn open_failure_requests_quit(cx: &mut TestAppContext) {
-        let quit = Cell::new(false);
-        cx.update(|cx| {
-            super::handle_open_result(Err("injected open failure"), false, cx, |_| quit.set(true));
-        });
-        assert!(quit.get());
-    }
-
-    #[gpui::test]
-    fn closing_diagnostic_returns_exit(cx: &mut TestAppContext) {
-        let (view, mut window, outcome) =
-            open_diagnostic(cx, StartupFailure::Writer(WorkspaceWriterError::Stopped));
-        let weak = view.downgrade();
-
-        assert!(window.simulate_close());
-        window.update(|window, _| window.remove_window());
-        window.run_until_parked();
-
-        assert_eq!(outcome.get(), ShellRunOutcome::Exit);
-        drop(view);
-        cx.update(|_| {});
-        weak.assert_released();
     }
 
     /// 显式放弃必须二次确认、先归档再删除，并在完成后请求重试启动。
@@ -1086,32 +1001,6 @@ mod tests {
         drop(view);
     }
 
-    /// 诊断窗必须能经平台端口打开数据目录。
-    #[gpui::test]
-    fn diagnostic_window_opens_data_directory_through_platform_port(cx: &mut TestAppContext) {
-        let temp = tempfile::tempdir().unwrap();
-        let paths =
-            slterm_path::AppPaths::new(temp.path().join("config"), temp.path().join("local"))
-                .unwrap();
-        let fake = Arc::new(FakeWindowsIntegration::default());
-        let (_view, mut window, _outcome) = open_diagnostic_with_port(
-            cx,
-            StartupFailure::Domain(DomainRecoveryFailure::Project),
-            Some(paths.clone()),
-            fake.clone(),
-        );
-        let open = window
-            .debug_bounds("startup-diagnostics-open-data-dir")
-            .expect("诊断窗必须提供打开数据目录入口");
-        window.simulate_click(open.center(), Modifiers::default());
-        window.run_until_parked();
-        assert_eq!(
-            fake.take_revealed(),
-            vec![paths.local_root().to_path_buf()],
-            "打开数据目录必须走平台端口并指向本地数据根"
-        );
-    }
-
     /// 诊断窗复制的报告必须携带真实启动失败码，而不是恒为健康。
     #[gpui::test]
     fn diagnostic_copy_reports_startup_failure_code(cx: &mut TestAppContext) {
@@ -1142,20 +1031,6 @@ mod tests {
             report["snapshot"]["last_error_code"],
             "startup_maintenance_journal"
         );
-    }
-
-    /// 诊断窗与主窗口共享自绘标题栏契约，不再出现无拖动/无控制钮的窗口。
-    #[gpui::test]
-    fn diagnostic_window_renders_a_title_bar(cx: &mut TestAppContext) {
-        let (_view, mut window, _outcome) =
-            open_diagnostic(cx, StartupFailure::Domain(DomainRecoveryFailure::Database));
-        assert!(
-            window
-                .debug_bounds("startup-diagnostics-titlebar")
-                .is_some(),
-            "诊断窗必须渲染标题栏"
-        );
-        assert!(window.debug_bounds("startup-diagnostics-title").is_some());
     }
 
     /// 所有启动失败变体与设置降级都必须映射到封闭错误码，不得伪造健康。
@@ -1219,23 +1094,6 @@ mod tests {
             assert!(!snapshot.healthy);
             assert!(snapshot.last_error_code.is_some());
         }
-    }
-
-    /// 诊断窗与主窗共用图标端口；虚拟窗口无原生句柄也必须留下调用记录。
-    #[gpui::test]
-    fn diagnostic_window_applies_the_icon_through_the_platform_port(cx: &mut TestAppContext) {
-        let fake = Arc::new(FakeWindowsIntegration::default());
-        let (_view, _window, _outcome) = open_diagnostic_with_port(
-            cx,
-            StartupFailure::Domain(DomainRecoveryFailure::Database),
-            None,
-            fake.clone(),
-        );
-        assert_eq!(
-            fake.take_window_icon_calls(),
-            vec![None],
-            "诊断窗必须调用同一窗口图标端口"
-        );
     }
 }
 

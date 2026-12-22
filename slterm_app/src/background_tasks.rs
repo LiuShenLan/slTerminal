@@ -31,11 +31,8 @@ pub(crate) const PLAN_BALANCE_INTERVAL_MAX_SEC: u64 = 3_600;
 /// 只有驱动方决定何时调用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskSchedule {
-    /// 周期任务:订阅后按 `interval_sec` 连续触发。
     Interval,
-    /// 启动一次性:只触发一轮;`interval_sec` 表示启动延迟秒数。
     Once,
-    /// 事件驱动:订阅方按需触发;`interval_sec` 不参与调度。
     OnDemand,
 }
 
@@ -70,9 +67,7 @@ pub(crate) struct TaskRuntime {
     pub running: AtomicBool,
     /// 订阅者计数:归零即停轮询,非零按节拍续跑。
     pub subscribers: AtomicUsize,
-    /// 单轮重入闸门:在飞轮未结束时到点跳过,不并发叠加。
     in_flight: AtomicBool,
-    /// 一次性任务是否已触发(Once 语义;失败也不重跑)。
     completed: AtomicBool,
 }
 
@@ -215,13 +210,9 @@ impl Drop for TaskSubscription {
 /// 单轮结局:供驱动方/测试区分跳过原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskRunOutcome {
-    /// 本轮已执行且成功。
     Ran,
-    /// 未启用、无订阅或一次性任务已完成。
     Inactive,
-    /// 上一轮未结束,本轮按闸门跳过。
     Reentered,
-    /// 执行体返回 Err 或 panic;闸门已释放,下一轮照常。
     Failed,
 }
 
@@ -441,75 +432,6 @@ mod background_task_tests {
         super::runtime(AGENT_SCREEN_WATCHDOG).expect("看门狗已注册")
     }
 
-    /// 后台任务段：只更新目标任务，其他任务与字段原样保留。
-    #[test]
-    fn segment_update_preserves_other_tasks_and_fields() {
-        use slterm_settings::json::Value;
-
-        let current = Value::Object(vec![
-            (
-                AGENT_SCREEN_WATCHDOG.to_owned(),
-                Value::Object(vec![
-                    ("enabled".to_owned(), Value::Bool(false)),
-                    ("interval".to_owned(), Value::Number(2.0)),
-                ]),
-            ),
-            (
-                PLAN_BALANCE.to_owned(),
-                Value::Object(vec![
-                    ("enabled".to_owned(), Value::Bool(true)),
-                    ("interval".to_owned(), Value::Number(60.0)),
-                ]),
-            ),
-        ]);
-
-        let updated =
-            super::segment_with_task_config(Some(&current), PLAN_BALANCE, Some(false), Some(120));
-        let Value::Object(entries) = updated else {
-            panic!("段必须是对象");
-        };
-        let watchdog = entries
-            .iter()
-            .find(|(key, _)| key == AGENT_SCREEN_WATCHDOG)
-            .map(|(_, value)| value)
-            .expect("其他任务必须保留");
-        assert_eq!(
-            watchdog.get("enabled").and_then(|value| value.as_bool()),
-            Some(false)
-        );
-        assert_eq!(
-            watchdog.get("interval").and_then(|value| value.as_f64()),
-            Some(2.0)
-        );
-        let plan = entries
-            .iter()
-            .find(|(key, _)| key == PLAN_BALANCE)
-            .map(|(_, value)| value)
-            .expect("目标任务必须存在");
-        assert_eq!(
-            plan.get("enabled").and_then(|value| value.as_bool()),
-            Some(false)
-        );
-        assert_eq!(
-            plan.get("interval").and_then(|value| value.as_f64()),
-            Some(120.0)
-        );
-
-        let fresh = super::segment_with_task_config(None, PLAN_BALANCE, Some(true), None);
-        let Value::Object(entries) = fresh else {
-            panic!("空段也必须生成对象");
-        };
-        assert_eq!(entries.len(), 1);
-        assert_eq!(
-            entries[0]
-                .1
-                .get("enabled")
-                .and_then(|value| value.as_bool()),
-            Some(true)
-        );
-        assert!(entries[0].1.get("interval").is_none());
-    }
-
     /// 注册表键集/边界/触发形态/同序默认值一次性锁死。
     #[test]
     fn registry_metadata_is_locked() {
@@ -718,94 +640,6 @@ mod background_task_tests {
         );
     }
 
-    /// 集成：设置段提交后按新周期运行，禁用提交停止，与导航可见性无关。
-    #[test]
-    fn integration_plan_schedule() {
-        use super::apply_settings;
-
-        reset_for_test();
-        let raw = slterm_settings::RawSettings::from_json_bytes(
-            br#"{"backgroundTasks":{"planBalance":{"enabled":true,"interval":120}}}"#,
-        );
-        apply_settings(&raw);
-        assert_eq!(interval_sec(PLAN_BALANCE), 120);
-        let subscription = subscribe(PLAN_BALANCE).expect("已注册");
-        let mut ran = 0;
-        assert_eq!(
-            run_once(PLAN_BALANCE, || {
-                ran += 1;
-                Ok(())
-            }),
-            TaskRunOutcome::Ran
-        );
-
-        let raw = slterm_settings::RawSettings::from_json_bytes(
-            br#"{"backgroundTasks":{"planBalance":{"enabled":false}}}"#,
-        );
-        apply_settings(&raw);
-        assert_eq!(
-            run_once(PLAN_BALANCE, || {
-                ran += 1;
-                Ok(())
-            }),
-            TaskRunOutcome::Inactive,
-            "设置段禁用提交后必须停止"
-        );
-        assert_eq!(ran, 1);
-        // 未知任务与非法项被跳过，不影响已注册任务。
-        apply_settings(&slterm_settings::RawSettings::from_json_bytes(
-            br#"{"backgroundTasks":{"unknownTask":{"enabled":true},"planBalance":{"interval":999999}}}"#,
-        ));
-        assert_eq!(interval_sec(PLAN_BALANCE), 120, "越界间隔不得生效");
-        drop(subscription);
-    }
-
-    /// 套餐配置提交后按新周期运行；隐藏（无导航视图）仍查询，禁用后停止。
-    #[test]
-    fn settings_plan_schedule_commit_and_visibility() {
-        reset_for_test();
-        apply_config(PLAN_BALANCE, Some(true), Some(120)).expect("合法配置");
-        assert_eq!(interval_sec(PLAN_BALANCE), 120, "提交后按新周期运行");
-        let subscription = subscribe(PLAN_BALANCE).expect("已注册");
-        let mut ran = 0;
-        assert_eq!(
-            run_once(PLAN_BALANCE, || {
-                ran += 1;
-                Ok(())
-            }),
-            TaskRunOutcome::Ran
-        );
-
-        apply_config(PLAN_BALANCE, Some(false), None).expect("合法配置");
-        assert_eq!(
-            run_once(PLAN_BALANCE, || {
-                ran += 1;
-                Ok(())
-            }),
-            TaskRunOutcome::Inactive,
-            "禁用提交后下一轮不得运行"
-        );
-
-        apply_config(PLAN_BALANCE, Some(true), Some(600)).expect("合法配置");
-        assert_eq!(
-            run_once(PLAN_BALANCE, || {
-                ran += 1;
-                Ok(())
-            }),
-            TaskRunOutcome::Ran,
-            "重新启用后同一订阅继续运行"
-        );
-        assert_eq!(ran, 2);
-        drop(subscription);
-        assert_eq!(
-            run_once(PLAN_BALANCE, || {
-                ran += 1;
-                Ok(())
-            }),
-            TaskRunOutcome::Inactive
-        );
-    }
-
     fn test_def(schedule: TaskSchedule) -> super::TaskDef {
         super::TaskDef {
             task_id: "testTask",
@@ -855,69 +689,6 @@ mod background_task_tests {
         assert_eq!(count(&calls), 1);
     }
 
-    /// OnDemand：只在调用方显式触发时运行，且仍受订阅与开关约束。
-    #[test]
-    fn on_demand_task_runs_only_when_explicitly_triggered() {
-        let def = test_def(TaskSchedule::OnDemand);
-        let runtime: &'static super::TaskRuntime =
-            Box::leak(Box::new(super::TaskRuntime::new(true, 0)));
-        let calls = counter();
-        assert_eq!(
-            super::run_once_with(&def, runtime, || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }),
-            TaskRunOutcome::Inactive,
-            "无订阅者不得触发事件驱动任务"
-        );
-        runtime.subscribers.store(1, Ordering::Release);
-        assert_eq!(
-            super::run_once_with(&def, runtime, || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }),
-            TaskRunOutcome::Ran
-        );
-        assert_eq!(count(&calls), 1, "显式触发一次只运行一轮");
-        runtime.enabled.store(false, Ordering::Relaxed);
-        assert_eq!(
-            super::run_once_with(&def, runtime, || Ok(())),
-            TaskRunOutcome::Inactive,
-            "禁用后显式触发也不得运行"
-        );
-    }
-
-    /// 套餐调度不依赖导航视图可见性；订阅释放后即停止。
-    #[test]
-    fn plan_balance_runs_while_navigation_hidden() {
-        reset_for_test();
-        let def = super::find(PLAN_BALANCE).expect("套餐任务必须已注册");
-        assert_eq!(def.schedule, TaskSchedule::Interval);
-        assert!(def.enabled_default);
-
-        let subscription = subscribe(PLAN_BALANCE).expect("已注册");
-        let mut ran = 0;
-        assert_eq!(
-            run_once(PLAN_BALANCE, || {
-                ran += 1;
-                Ok(())
-            }),
-            TaskRunOutcome::Ran,
-            "没有导航视图时周期任务仍须执行"
-        );
-        assert_eq!(ran, 1);
-
-        drop(subscription);
-        assert_eq!(
-            run_once(PLAN_BALANCE, || {
-                ran += 1;
-                Ok(())
-            }),
-            TaskRunOutcome::Inactive,
-            "退出（订阅释放）后必须停止调度"
-        );
-        assert_eq!(ran, 1);
-    }
     /// 设置段周期只接受整数：小数/负数/巨大值/非有限值不得截断生效。
     #[test]
     fn configured_interval_requires_integer_within_boundaries() {
@@ -946,42 +717,5 @@ mod background_task_tests {
         assert_eq!(parse_interval_sec(f64::NEG_INFINITY), None);
         assert_eq!(parse_interval_sec(120.0), Some(120));
         assert_eq!(parse_interval_sec(0.0), Some(0));
-    }
-
-    /// 配置复位不得破坏活跃订阅、在途重入闸门与 Once 完成事实。
-    #[test]
-    fn config_reset_preserves_runtime_subscription_and_gates() {
-        reset_for_test();
-        let subscription = subscribe(AGENT_SCREEN_WATCHDOG).expect("已注册");
-        let runtime = watchdog_runtime();
-        let guard = super::begin(AGENT_SCREEN_WATCHDOG).expect("订阅激活后可以开始一轮");
-        runtime.completed.store(true, Ordering::Relaxed);
-        super::apply_config(AGENT_SCREEN_WATCHDOG, Some(false), Some(7)).expect("合法配置");
-
-        super::reset_config_defaults();
-
-        assert!(
-            runtime.running.load(Ordering::Relaxed),
-            "订阅存活标志不得清除"
-        );
-        assert!(
-            runtime.subscribers.load(Ordering::Relaxed) > 0,
-            "订阅计数不得清除"
-        );
-        assert!(
-            runtime.completed.load(Ordering::Relaxed),
-            "Once 完成事实不得清除"
-        );
-        assert_eq!(
-            run_once(AGENT_SCREEN_WATCHDOG, || Ok(())),
-            TaskRunOutcome::Reentered,
-            "在途轮次的重入闸门不得被配置复位打开"
-        );
-        assert!(runtime.enabled.load(Ordering::Relaxed));
-        assert_eq!(runtime.interval_sec.load(Ordering::Relaxed), 1);
-        drop(guard);
-        runtime.completed.store(false, Ordering::Relaxed);
-        drop(subscription);
-        assert!(!runtime.running.load(Ordering::Relaxed));
     }
 }

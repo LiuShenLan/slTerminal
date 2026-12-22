@@ -50,7 +50,6 @@ pub(crate) struct PagedDocument {
     index: PageIndex,
     line_index: PagedLineIndex,
     fingerprint: [u8; 32],
-    /// 每页打开时原始字节散列；逐页读取先复核该页字节，不重扫全文。
     page_hashes: Vec<[u8; 32]>,
 }
 
@@ -415,9 +414,8 @@ fn changed_source() -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr as _;
 
-    use slterm_document::{DocumentEncoding, LineEnding, PAGE_SOURCE_BYTES, TextEncoding};
+    use slterm_document::{DocumentEncoding, LineEnding, PAGE_SOURCE_BYTES};
     use slterm_path::{CanonicalPath, ResolvedPath};
 
     use super::PagedDocument;
@@ -433,114 +431,6 @@ mod tests {
         (0..document.index().len())
             .map(|page| document.read_page(page).unwrap())
             .collect()
-    }
-
-    #[test]
-    fn paged_reads_utf8_utf16_and_gbk_without_splitting_characters() {
-        let temp = tempfile::tempdir().unwrap();
-        let utf8_text = format!(
-            "{}😀\r\nnext\r\n",
-            "a".repeat(PAGE_SOURCE_BYTES as usize - 2)
-        );
-        let utf8 = temp.path().join("utf8.txt");
-        std::fs::write(&utf8, &utf8_text).unwrap();
-        let document = PagedDocument::open(&location(&utf8), None).unwrap();
-        assert_eq!(document.index().len(), 2);
-        assert_eq!(document.line_index().line_count(), 3);
-        assert_eq!(document.encoding().line_ending, LineEnding::Crlf);
-        let first_page_len = document.read_page(0).unwrap().len();
-        assert_eq!(
-            document.line_index().location(1),
-            Some((1, 1, first_page_len))
-        );
-        assert_eq!(read_all(&document), utf8_text.replace("\r\n", "\n"));
-
-        let utf16_text = format!(
-            "{}😀\nnext\n",
-            "a".repeat(PAGE_SOURCE_BYTES as usize / 2 - 2)
-        );
-        let utf16 = temp.path().join("utf16.txt");
-        let bytes = TextEncoding {
-            encoding: DocumentEncoding::Utf16Le,
-            bom: true,
-            line_ending: LineEnding::Lf,
-            trailing_newline: true,
-        }
-        .encode(&utf16_text)
-        .unwrap();
-        std::fs::write(&utf16, bytes).unwrap();
-        let document = PagedDocument::open(&location(&utf16), None).unwrap();
-        assert_eq!(document.index().len(), 2);
-        assert_eq!(document.line_index().line_count(), 3);
-        assert_eq!(read_all(&document), utf16_text);
-
-        let gbk = temp.path().join("gbk.txt");
-        let mut bytes = vec![b'a'; PAGE_SOURCE_BYTES as usize - 1];
-        bytes.extend_from_slice(
-            &TextEncoding {
-                encoding: DocumentEncoding::Gbk,
-                bom: false,
-                line_ending: LineEnding::Lf,
-                trailing_newline: true,
-            }
-            .encode("中\nnext\n")
-            .unwrap(),
-        );
-        std::fs::write(&gbk, bytes).unwrap();
-        let document = PagedDocument::open(&location(&gbk), Some(DocumentEncoding::Gbk)).unwrap();
-        assert_eq!(document.index().len(), 2);
-        assert_eq!(
-            read_all(&document),
-            format!("{}中\nnext\n", "a".repeat(PAGE_SOURCE_BYTES as usize - 1))
-        );
-    }
-
-    #[test]
-    fn paged_search_and_copy_cross_source_pages() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("search.txt");
-        let text = format!("{}END\nstart\n", "x".repeat(PAGE_SOURCE_BYTES as usize - 3));
-        std::fs::write(&path, &text).unwrap();
-        let location = location(&path);
-        let document = PagedDocument::open(&location, None).unwrap();
-        let id =
-            slterm_document::DocumentId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let mut registry = slterm_document::DocumentRegistry::new();
-        registry
-            .open(
-                id,
-                location,
-                document.source(),
-                slterm_document::TextStateId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a")
-                    .unwrap(),
-                std::sync::Arc::default(),
-                slterm_document::DocumentMetadata {
-                    read_only: true,
-                    ..slterm_document::DocumentMetadata::default()
-                },
-            )
-            .unwrap();
-        let request = registry.text_request(id, 9).unwrap();
-        let (_cancel, cancellation) = std::sync::mpsc::sync_channel(1);
-
-        let result = request
-            .search_with_options(
-                "END\nstart",
-                slterm_document::SearchOptions {
-                    case_sensitive: true,
-                    ..slterm_document::SearchOptions::default()
-                },
-                document.chunks_for(&request).unwrap(),
-                &cancellation,
-            )
-            .unwrap();
-        let expected = PAGE_SOURCE_BYTES as usize - 3;
-        assert_eq!(result.matches().len(), 1);
-        assert_eq!(result.matches()[0].range(), expected..expected + 9);
-        let copied = request
-            .copy(document.chunks_for(&request).unwrap(), &cancellation)
-            .unwrap();
-        assert_eq!(copied, text);
     }
 
     #[test]

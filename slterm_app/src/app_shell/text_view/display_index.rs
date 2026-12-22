@@ -13,7 +13,6 @@ const LONG_LINE_CHECKPOINT_BYTES: usize = 1024;
 
 pub(super) struct DisplayColumnIndex {
     text_state: TextStateId,
-    /// 仅保存长行：(逻辑行号, 稀疏检查点 (行内字节, 显示列))。
     lines: Vec<(usize, Vec<(usize, usize)>)>,
 }
 

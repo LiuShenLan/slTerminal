@@ -29,9 +29,7 @@ static MAIN_WINDOW_HWND: AtomicIsize = AtomicIsize::new(0);
 /// 回窗需要执行的平台步骤(顺序即语义)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FocusStep {
-    /// 最小化窗口先还原:`ShowWindow(SW_RESTORE)`。
     Restore,
-    /// 前台化:`BringWindowToTop` + `SetForegroundWindow`。
     Foreground,
 }
 

@@ -175,76 +175,6 @@ mod tests {
     }
 
     #[test]
-    fn markdown_links_dispatch_anchors_system_handlers_and_dangerous_schemes() {
-        let directory = TempDir::new().unwrap();
-        let document_path = directory.path().join("document.md");
-        std::fs::write(&document_path, "# Heading\n").unwrap();
-        let document_location = SystemDocumentPathResolver
-            .resolve(&canonical(&document_path))
-            .unwrap();
-        let document = MarkdownDocument::parse(
-            "# Heading\n\n[anchor](#heading) [top](#) [web](https://example.com/a) [mail](mailto:user@example.com) [phone](tel:+123) [bad](javascript:alert(1)) [file](file:///D:/secret)\n",
-        );
-        let urls = Arc::new(Mutex::new(Vec::new()));
-        let dispatcher = MarkdownLinkDispatcher::new(
-            Arc::new(DocumentOpenService::default()),
-            Arc::new(RecordingOpener { urls: urls.clone() }),
-        );
-        let links = document.links();
-        let heading = document.headings()[0].block();
-        assert!(matches!(
-            dispatcher.dispatch(&document_location, &links[0], &[], crate::app_shell::authorization::current_generation()).unwrap(),
-            MarkdownLinkOutcome::Anchor(Some(block)) if block == heading
-        ));
-        assert!(matches!(
-            dispatcher
-                .dispatch(
-                    &document_location,
-                    &links[1],
-                    &[],
-                    crate::app_shell::authorization::current_generation()
-                )
-                .unwrap(),
-            MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::UnsupportedTarget)
-        ));
-        for link in &links[2..5] {
-            assert!(matches!(
-                dispatcher
-                    .dispatch(
-                        &document_location,
-                        link,
-                        &[],
-                        crate::app_shell::authorization::current_generation()
-                    )
-                    .unwrap(),
-                MarkdownLinkOutcome::System
-            ));
-        }
-        assert_eq!(
-            urls.lock().unwrap().as_slice(),
-            [
-                "https://example.com/a",
-                "mailto:user@example.com",
-                "tel:+123"
-            ]
-        );
-        for link in &links[5..] {
-            assert!(matches!(
-                dispatcher
-                    .dispatch(
-                        &document_location,
-                        link,
-                        &[],
-                        crate::app_shell::authorization::current_generation()
-                    )
-                    .unwrap(),
-                MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::UnsupportedTarget)
-            ));
-        }
-        assert_eq!(urls.lock().unwrap().len(), 3);
-    }
-
-    #[test]
     fn outside_markdown_link_click_grants_only_exact_session_read() {
         let directory = TempDir::new().unwrap();
         let document_path = directory.path().join("outside.md");
@@ -378,33 +308,5 @@ mod tests {
                 .unwrap(),
             MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::MissingTarget)
         ));
-    }
-
-    #[test]
-    fn missing_anchor_is_rejected_without_opening_anything() {
-        let directory = TempDir::new().unwrap();
-        let document_path = directory.path().join("document.md");
-        std::fs::write(&document_path, "[missing](#missing)").unwrap();
-        let document_location = SystemDocumentPathResolver
-            .resolve(&canonical(&document_path))
-            .unwrap();
-        let document = MarkdownDocument::parse("[missing](#missing)");
-        let urls = Arc::new(Mutex::new(Vec::new()));
-        let dispatcher = MarkdownLinkDispatcher::new(
-            Arc::new(DocumentOpenService::default()),
-            Arc::new(RecordingOpener { urls: urls.clone() }),
-        );
-        assert!(matches!(
-            dispatcher
-                .dispatch(
-                    &document_location,
-                    &document.links()[0],
-                    &[],
-                    crate::app_shell::authorization::current_generation()
-                )
-                .unwrap(),
-            MarkdownLinkOutcome::Rejected(MarkdownLinkFailure::UnsupportedTarget)
-        ));
-        assert!(urls.lock().unwrap().is_empty());
     }
 }

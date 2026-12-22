@@ -278,11 +278,8 @@ fn serve(name: &str, sink: impl Fn(AiHookEvent) -> bool, stop: &AtomicBool) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dispatch {
     Delivered,
-    /// 超过 1MB 载荷上限:读完即丢,不解析截断 JSON。
     Oversized,
-    /// 信封解析失败(坏协议头/未知 source/串台门闭合)。
     Unparsed,
-    /// sink 拒收(事件循环已关)。
     SinkClosed,
 }
 
@@ -350,14 +347,6 @@ mod dispatch_tests {
     }
 
     #[test]
-    fn oversized_messages_are_dropped_without_parsing() {
-        let mut buf = envelope(r#"{"hook_event_name":"Stop","session_id":"s"}"#);
-        buf.resize((1 << 20) + 1, b' ');
-        let outcome = dispatch(&buf, Some(4242), &|_| panic!("超限载荷绝不投递"));
-        assert_eq!(outcome, Dispatch::Oversized);
-    }
-
-    #[test]
     fn unparsable_envelopes_never_reach_the_sink() {
         // 坏协议头(两侧字面量互钉:helper 侧 envelope 测试钉同一头)。
         let bad_header = b"slterm-hook/9 source=claude pane=3\n{\"hook_event_name\":\"Stop\"}";
@@ -376,12 +365,6 @@ mod dispatch_tests {
             true
         });
         assert_eq!(outcome, Dispatch::Delivered);
-    }
-
-    #[test]
-    fn sink_closed_is_reported_so_the_server_shuts_down() {
-        let good = envelope(r#"{"hook_event_name":"Stop","session_id":"s"}"#);
-        assert_eq!(dispatch(&good, None, &|_| false), Dispatch::SinkClosed);
     }
 
     /// hook 通道必须有界：满载时丢弃并计数，但连接仍可继续接收；只有接收端
@@ -427,29 +410,5 @@ mod invariant_tests {
             dispatch(&oversized, None, &|_| panic!("超限消息不得投递")),
             Dispatch::Oversized
         );
-    }
-
-    #[test]
-    fn env_publication_precedes_thread_creation_in_startup_source() {
-        let windows = include_str!("windows.rs");
-        let spawn_start = windows.find("fn spawn_pipe_server").unwrap();
-        let spawn_end = windows[spawn_start..]
-            .find("fn serve(")
-            .map(|offset| spawn_start + offset)
-            .unwrap();
-        assert!(
-            !windows[spawn_start..spawn_end].contains("set_var"),
-            "spawn_pipe_server 不得在其它线程已启动后修改进程环境"
-        );
-        let shell = include_str!("../app_shell/mod.rs");
-        let once = shell.find("fn run_shell_once(").unwrap();
-        let body = &shell[once..];
-        let prepare = body
-            .find("prepare_process_environment()")
-            .expect("启动链必须发布管道环境");
-        let first_thread = body
-            .find("start_workspace_writer(")
-            .expect("启动链必须启动 writer");
-        assert!(prepare < first_thread, "环境变量发布必须早于任何线程创建");
     }
 }

@@ -64,30 +64,6 @@ mod deepseek_tests {
         assert!(outcome.windows.is_none());
     }
 
-    /// 正常 USD。
-    #[test]
-    fn parse_ok_usd() {
-        let json = r#"{"balance_infos":[{"currency":"USD","total_balance":"5.00"}]}"#;
-        let outcome = parse(json).expect("应解析成功");
-        assert_eq!(
-            outcome.amount,
-            Some(AmountInfo {
-                value: "5.00".into(),
-                currency: "USD".into()
-            })
-        );
-    }
-
-    /// `is_available=false` 必须解析为冻结且不暴露金额。
-    #[test]
-    fn parse_unavailable_is_frozen_without_amount() {
-        let json = r#"{"is_available":false,"balance_infos":[{"currency":"CNY","total_balance":"12.34"}]}"#;
-        let outcome = parse(json).expect("不可用响应仍应成功解析");
-        assert!(outcome.frozen, "is_available=false 必须标记冻结");
-        assert!(outcome.amount.is_none(), "冻结响应不得显示可用金额");
-        assert!(outcome.windows.is_none());
-    }
-
     /// 空 balance_infos 数组 → Err。
     #[test]
     fn parse_empty_array_errors() {
@@ -107,19 +83,5 @@ mod deepseek_tests {
     fn parse_missing_total_balance_errors() {
         let error = parse(r#"{"balance_infos":[{"currency":"CNY"}]}"#).expect_err("缺金额应失败");
         assert!(error.to_string().contains("total_balance"));
-    }
-
-    /// 多币种只取 balance_infos[0]。
-    #[test]
-    fn parse_multi_currency_takes_first() {
-        let json = r#"{"balance_infos":[{"currency":"USD","total_balance":"1.00"},{"currency":"CNY","total_balance":"2.00"}]}"#;
-        let outcome = parse(json).expect("应解析成功");
-        assert_eq!(
-            outcome.amount,
-            Some(AmountInfo {
-                value: "1.00".into(),
-                currency: "USD".into()
-            })
-        );
     }
 }

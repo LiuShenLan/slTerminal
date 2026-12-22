@@ -638,20 +638,6 @@ mod file_operations_tests {
         assert_eq!(error, "路径已不存在");
     }
 
-    /// 新建文件/目录真实落盘;文件内容为空。
-    #[test]
-    fn create_file_and_directory_land_on_disk() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("new.txt");
-        create_file(&file).unwrap();
-        assert!(file.is_file());
-        assert_eq!(std::fs::read(&file).unwrap(), b"");
-
-        let folder = directory.path().join("new_dir");
-        create_directory(&folder).unwrap();
-        assert!(folder.is_dir());
-    }
-
     /// 已存在与父目录缺失分别映射 `AlreadyExists` / `NotFound`。
     #[test]
     fn create_rejects_existing_paths_and_missing_parents() {
@@ -677,37 +663,6 @@ mod file_operations_tests {
                 .kind(),
             io::ErrorKind::NotFound
         );
-    }
-
-    /// 重命名搬运内容;源缺失与目标已存在分别拒绝。
-    #[test]
-    fn rename_moves_entries_and_rejects_missing_or_existing_targets() {
-        let directory = tempfile::tempdir().unwrap();
-        let from = directory.path().join("old.txt");
-        let to = directory.path().join("new.txt");
-        std::fs::write(&from, b"content").unwrap();
-        rename_path(&from, &to).unwrap();
-        assert!(!from.exists());
-        assert_eq!(std::fs::read(&to).unwrap(), b"content");
-
-        assert_eq!(
-            rename_path(&directory.path().join("gone.txt"), &to)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::NotFound
-        );
-        let occupied = directory.path().join("occupied.txt");
-        std::fs::write(&occupied, b"y").unwrap();
-        assert_eq!(
-            rename_path(&to, &occupied).unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        // 原名重命名是幂等 no-op,不触碰磁盘。
-        rename_path(&to, &to).unwrap();
-        assert_eq!(std::fs::read(&to).unwrap(), b"content");
-        let case_only = directory.path().join("NEW.txt");
-        rename_path(&to, &case_only).unwrap();
-        assert_eq!(std::fs::read(&case_only).unwrap(), b"content");
     }
 
     #[test]

@@ -28,7 +28,6 @@ struct WatchRootState {
     path: CanonicalPath,
     visible: bool,
     pending: Option<PendingReview>,
-    /// 本轮待复核路径；超过上限退回整根复核，避免不可见事件无界累积。
     dirty: BTreeSet<CanonicalPath>,
 }
 

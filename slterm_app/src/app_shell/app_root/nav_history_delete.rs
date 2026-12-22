@@ -146,16 +146,6 @@ impl AppRoot {
         cx.notify();
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(in crate::app_shell::app_root) fn finish_nav_history_delete_for_test(
-        &mut self,
-        source: PathBuf,
-        result: std::io::Result<()>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.finish_nav_history_delete(source, result, cx);
-    }
-
     /// 删除确认面：遮罩拦截背景命中，Escape 等同取消。
     pub(super) fn render_nav_history_delete_confirm(
         &self,

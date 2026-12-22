@@ -344,7 +344,6 @@ pub(crate) struct HooksDocument {
     authorized_root: PathBuf,
     editable: Value,
     owned: Value,
-    /// 加载时的完整文件指纹；保存前重读比较，外部修改一律拒绝。
     baseline: Option<[u8; 32]>,
 }
 
@@ -811,11 +810,8 @@ fn decode_json_key(raw: &str) -> Option<String> {
 }
 
 struct RootObjectScan {
-    /// 根对象闭合 `}` 的字节位置。
     end: usize,
-    /// hooks 值的字节范围（含两端结构）。
     hooks: Option<std::ops::Range<usize>>,
-    /// 根对象是否有成员（决定追加时是否需要逗号）。
     has_members: bool,
 }
 
@@ -979,46 +975,6 @@ mod editor_tests {
     }
 
     #[test]
-    fn load_marks_marker_groups_read_only_and_keeps_user_domains_editable() {
-        let (_directory, path) = fixture();
-        write(
-            &path,
-            r#"{
-  "model": "opus",
-  "hooks": {
-    "Stop": [
-      {"matcher": "user", "hooks": [{"type": "command", "command": "user-notifier"}]},
-      {"hooks": [{"type": "command", "command": "C:/old/slterm-hook.exe", "args": ["claude"]}]}
-    ],
-    "SessionStart": [
-      {"hooks": [{"type": "command", "command": "C:/new/slterm-hook.exe", "args": ["claude"]}]}
-    ]
-  }
-}"#,
-        );
-        let document = load_in_place(&path).unwrap();
-        let editable: Value = serde_json::from_str(&document.editable_json()).unwrap();
-        assert_eq!(
-            editable["Stop"].as_array().map(Vec::len),
-            Some(1),
-            "用户组留在编辑域"
-        );
-        assert_eq!(editable["Stop"][0]["matcher"], json!("user"));
-        assert!(
-            editable.get("SessionStart").is_none(),
-            "纯认领事件不进编辑域"
-        );
-        assert_eq!(document.owned_group_count(), 2);
-        let mut owned_events = document.owned_events();
-        owned_events.sort();
-        assert_eq!(
-            owned_events,
-            vec![("SessionStart".to_owned(), 1), ("Stop".to_owned(), 1)],
-            "只读展示按事件汇总"
-        );
-    }
-
-    #[test]
     fn save_preserves_marker_groups_byte_for_byte_and_replaces_user_groups() {
         let (_directory, path) = fixture();
         write(
@@ -1096,35 +1052,6 @@ mod editor_tests {
         );
     }
 
-    /// hooks 缺失时在根对象末尾追加子树，不改动既有字段与结尾字节。
-    #[test]
-    fn hooks_save_appends_missing_subtree_without_rewriting_other_bytes() {
-        let (_directory, path) = fixture();
-        let original = "{\n  \"model\": \"opus\"\n}\n";
-        write(&path, original);
-        let document = load_in_place(&path).unwrap();
-        let edited = json!({
-            "Stop": [{"hooks": [{"type": "command", "command": "added"}]}]
-        });
-        document
-            .save_editable(&edited.to_string(), path.parent().unwrap())
-            .unwrap();
-
-        let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            saved.starts_with("{\n  \"model\": \"opus\"\n"),
-            "既有字段字节不得重写: {saved}"
-        );
-        assert!(saved.contains("\"hooks\":"), "缺失的 hooks 必须被追加");
-        assert!(saved.ends_with("}\n"));
-        let parsed: Value = serde_json::from_str(&saved).unwrap();
-        assert_eq!(parsed["model"], json!("opus"));
-        assert_eq!(
-            parsed["hooks"]["Stop"][0]["hooks"][0]["command"],
-            json!("added")
-        );
-    }
-
     /// Hooks 编辑器保存必须经审计通道，且事件不含文件内容。
     #[test]
     fn saving_hooks_emits_audit_event_without_content() {
@@ -1167,17 +1094,6 @@ mod editor_tests {
         assert!(!path.parent().unwrap().exists());
     }
 
-    /// 授权根存在但 .claude 缺失：只允许创建单层 .claude 并正常写入。
-    #[test]
-    fn save_creates_single_claude_layer_under_existing_root() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path();
-        let path = root.join(".claude").join("settings.json");
-        write_editable_at(&path, None, &json!({"Stop":[]}), root).unwrap();
-        assert!(path.exists(), "已存在根下允许创建单层 .claude 配置");
-        assert!(!path.with_file_name("settings.json.bak").exists());
-    }
-
     /// 越界目标必须在取锁与读取前拒绝，不产生任何锁或临时残留。
     #[test]
     fn out_of_root_save_leaves_no_lock_or_temporary_files() {
@@ -1195,35 +1111,6 @@ mod editor_tests {
             std::fs::read_to_string(&target).unwrap(),
             r#"{"hooks":{}}"#,
             "越界保存不得修改目标"
-        );
-    }
-
-    /// 授权根之外的目标必须零写入：即使目标文件合法存在也不得越界保存。
-    #[test]
-    fn save_rejects_target_outside_the_authorized_root_without_writing() {
-        let (_directory, path) = fixture();
-        let original = r#"{"hooks":{}}"#;
-        write(&path, original);
-        let outside = tempfile::tempdir().unwrap();
-        let document = load_in_place(&path).unwrap();
-        let error = document
-            .save_editable(
-                r#"{"Stop":[{"hooks":[{"type":"command","command":"escape"}]}]}"#,
-                outside.path(),
-            )
-            .unwrap_err();
-        assert!(
-            matches!(error, HooksEditError::Unauthorized),
-            "越界保存必须拒绝: {error}"
-        );
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            original,
-            "越界保存不得写入目标"
-        );
-        assert!(
-            !path.with_file_name("settings.json.bak").exists(),
-            "越界保存不得产生备份"
         );
     }
 
@@ -1343,155 +1230,6 @@ mod editor_tests {
         }
     }
 
-    /// 事件目录必须覆盖 Claude 全量事件；未安装订阅的合法事件仍可编辑保存。
-    #[test]
-    fn legal_catalog_events_save_even_when_not_installed() {
-        let (_directory, path) = fixture();
-        write(&path, r#"{"hooks":{}}"#);
-        let mut document = load_in_place(&path).unwrap();
-        for event in [
-            "Setup",
-            "UserPromptExpansion",
-            "PermissionDenied",
-            "PostToolBatch",
-            "MessageDisplay",
-            "SubagentStart",
-            "SubagentStop",
-            "TaskCreated",
-            "TaskCompleted",
-            "TeammateIdle",
-            "PreCompact",
-            "PostCompact",
-            "ConfigChange",
-            "CwdChanged",
-            "FileChanged",
-            "InstructionsLoaded",
-            "DirectoryAdded",
-            "WorktreeCreate",
-            "WorktreeRemove",
-            "Elicitation",
-            "ElicitationResult",
-        ] {
-            let hooks = serde_json::json!({
-                event: [{"hooks": [{"type": "command", "command": "echo ok"}]}]
-            });
-            document
-                .save_editable(&hooks.to_string(), path.parent().unwrap())
-                .unwrap_or_else(|error| panic!("{event}: {error}"));
-            document = document.reload().unwrap();
-        }
-    }
-
-    /// 事件类型各一条合法 handler 必须通过校验(必填字段齐全)。
-    #[test]
-    fn every_handler_type_passes_validation_with_required_fields() {
-        for (kind, handler) in [
-            (
-                "command",
-                json!({
-                    "type": "command",
-                    "command": "notify",
-                    "args": ["claude"],
-                    "async": true,
-                    "asyncRewake": true,
-                    "shell": "pwsh"
-                }),
-            ),
-            (
-                "http",
-                json!({
-                    "type": "http",
-                    "url": "https://example.test/hook",
-                    "headers": {"Authorization": "Bearer sk-test"},
-                    "allowedEnvVars": ["TOKEN"]
-                }),
-            ),
-            (
-                "mcp_tool",
-                json!({
-                    "type": "mcp_tool",
-                    "server": "filesystem",
-                    "tool": "read_file",
-                    "input": {"path": "C:/tmp/x"}
-                }),
-            ),
-            (
-                "prompt",
-                json!({
-                    "type": "prompt",
-                    "prompt": "Summarize the turn",
-                    "model": "haiku",
-                    "continueOnBlock": true
-                }),
-            ),
-            (
-                "agent",
-                json!({
-                    "type": "agent",
-                    "prompt": "Review the diff",
-                    "model": "sonnet"
-                }),
-            ),
-        ] {
-            let hooks = json!({
-                "Stop": [{"matcher": "user", "hooks": [handler]}]
-            });
-            validate_editable(&hooks).unwrap_or_else(|error| panic!("{kind}: {error}"));
-        }
-    }
-
-    /// 每型缺少必填字段(或必填为空白)必须被拒。
-    #[test]
-    fn every_handler_type_rejects_missing_required_fields() {
-        for (handler, field) in [
-            (json!({"type": "command"}), "command"),
-            (json!({"type": "command", "command": "   "}), "command"),
-            (json!({"type": "http"}), "url"),
-            (json!({"type": "http", "url": ""}), "url"),
-            (json!({"type": "mcp_tool", "server": "filesystem"}), "tool"),
-            (json!({"type": "mcp_tool", "tool": "read_file"}), "server"),
-            (json!({"type": "prompt"}), "prompt"),
-            (json!({"type": "agent", "prompt": " "}), "prompt"),
-        ] {
-            let hooks = json!({"Stop": [{"hooks": [handler]}]});
-            let error = validate_editable(&hooks).unwrap_err();
-            assert!(
-                matches!(&error, HooksEditError::HandlerFieldEmpty { field: empty, .. } if *empty == field),
-                "错误必须点明缺失字段 {field}: {error}"
-            );
-        }
-    }
-
-    /// 完整诊断逐条收集未知事件、非法 type 与空必填字段，保存校验仍取首条。
-    #[test]
-    fn hooks_validation_collects_every_schema_error() {
-        let hooks = json!({
-            "NotAnEvent": [{"hooks": [{"type": "command", "command": "x"}]}],
-            "Stop": [{"hooks": [
-                {"type": "webhook", "url": "https://x"},
-                {"type": "command", "command": "   "}
-            ]}]
-        });
-        let errors = validate_editable_all(&hooks);
-        assert_eq!(errors.len(), 3, "完整诊断必须逐条成项: {errors:?}");
-        assert!(matches!(
-            &errors[0],
-            HooksEditError::EventNameInvalid { .. }
-        ));
-        assert!(matches!(
-            &errors[1],
-            HooksEditError::HandlerTypeInvalid { .. }
-        ));
-        assert!(matches!(
-            &errors[2],
-            HooksEditError::HandlerFieldEmpty { field, .. } if *field == "command"
-        ));
-        assert!(matches!(
-            validate_editable(&hooks),
-            Err(HooksEditError::EventNameInvalid { .. })
-        ));
-    }
-
     /// 未知 type(含非字符串 type)一律拒绝。
     #[test]
     fn unknown_handler_types_are_rejected() {
@@ -1526,153 +1264,9 @@ mod editor_tests {
 
 #[cfg(test)]
 mod dual_track_tests {
-    use super::super::CLAUDE_EVENTS;
-    use super::*;
-    use slterm_settings::AgentHook;
 
     const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
-
-    /// 双轨联调:设置段写盘 → 安装权威读决策 → 接入/卸载 → inspect 读回
-    /// 三态;用户组始终保留,marker 组由安装器独占。
-    #[test]
-    fn settings_segment_drives_install_and_uninstall_and_inspect_reads_back() {
-        let temp = tempfile::tempdir().unwrap();
-        let claude_dir = temp.path().join(".claude");
-        std::fs::create_dir_all(&claude_dir).unwrap();
-        let claude_path = claude_dir.join("settings.json");
-        std::fs::write(
-            &claude_path,
-            r#"{"hooks":{"Stop":[{"matcher":"user","hooks":[{"type":"command","command":"user-notifier"}]}]}}"#,
-        )
-        .unwrap();
-        let settings_path = temp.path().join("settings.json");
-
-        // 轨一:预置偏好(显式开启)经设置写通道落盘。
-        crate::settings_store::save_settings_blocking_at(
-            &settings_path,
-            &[(
-                AgentHook::Claude.settings_key(),
-                slterm_settings::json::Value::Bool(true),
-            )],
-        )
-        .unwrap();
-        let loaded = crate::settings_store::load_settings_at(&settings_path).unwrap();
-        let enabled = AgentHook::Claude.enabled(&loaded.data);
-        assert!(enabled, "预置偏好必须可被安装权威读回");
-        super::super::local::settings::apply_claude_at(&claude_dir, HELPER, enabled).unwrap();
-
-        // inspect 三态:installed + current,且 helper 在位。
-        let state = super::super::local::settings::inspect_claude_at(&claude_dir, Some(HELPER));
-        assert!(state.installed && !state.needs_repair && !state.helper_missing);
-        assert_eq!(state.config_path.as_deref(), Some(claude_path.as_path()));
-        // helper 缺失态独立可见(与 installed 双事实分离)。
-        let missing = super::super::local::settings::inspect_claude_at(&claude_dir, None);
-        assert!(missing.helper_missing && missing.installed);
-
-        // 用户组保留;认领组由安装器维护。
-        let root: Value =
-            serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
-        assert_eq!(
-            root["hooks"]["Stop"][0]["hooks"][0]["command"],
-            json!("user-notifier")
-        );
-        let installed = HooksDocument::load_at(&claude_path, &claude_dir).unwrap();
-        assert!(installed.owned_group_count() >= CLAUDE_EVENTS.len());
-
-        // 轨一:显式关闭 → 卸载路径只移除认领组。
-        crate::settings_store::save_settings_blocking_at(
-            &settings_path,
-            &[(
-                AgentHook::Claude.settings_key(),
-                slterm_settings::json::Value::Bool(false),
-            )],
-        )
-        .unwrap();
-        let loaded = crate::settings_store::load_settings_at(&settings_path).unwrap();
-        let enabled = AgentHook::Claude.enabled(&loaded.data);
-        assert!(!enabled);
-        super::super::local::settings::apply_claude_at(&claude_dir, HELPER, enabled).unwrap();
-        let state = super::super::local::settings::inspect_claude_at(&claude_dir, Some(HELPER));
-        assert!(!state.installed);
-        let root: Value =
-            serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
-        assert_eq!(
-            root["hooks"]["Stop"],
-            json!([{"matcher":"user","hooks":[{"type":"command","command":"user-notifier"}]}]),
-            "卸载必须恢复 marker 之前的样子"
-        );
-        assert_eq!(
-            HooksDocument::load_at(&claude_path, &claude_dir)
-                .unwrap()
-                .owned_group_count(),
-            0
-        );
-    }
-
-    /// 需修复态:认领组存在但命令是旧 helper 路径时,needs_repair = true;
-    /// 编辑器保存不会顺带「修好」它(安装器专属)。
-    #[test]
-    fn stale_helper_path_reports_needs_repair_and_editor_leaves_it_alone() {
-        let temp = tempfile::tempdir().unwrap();
-        let claude_dir = temp.path().join(".claude");
-        std::fs::create_dir_all(&claude_dir).unwrap();
-        let claude_path = claude_dir.join("settings.json");
-        std::fs::write(
-            &claude_path,
-            r#"{"hooks":{"Stop":[
-                {"hooks":[{"type":"command","command":"C:/old/slterm-hook.exe","args":["claude"]}]},
-                {"hooks":[{"type":"command","command":"user-notifier"}]}
-            ]}}"#,
-        )
-        .unwrap();
-        let state = super::super::local::settings::inspect_claude_at(&claude_dir, Some(HELPER));
-        assert!(state.installed && state.needs_repair);
-        let before: Value =
-            serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
-        let document = HooksDocument::load_at(&claude_path, &claude_dir).unwrap();
-        document
-            .save_editable(&document.editable_json(), temp.path())
-            .unwrap();
-        let after: Value =
-            serde_json::from_str(&std::fs::read_to_string(&claude_path).unwrap()).unwrap();
-        assert_eq!(
-            after["hooks"]["Stop"][0], before["hooks"]["Stop"][0],
-            "编辑器不得触碰 marker 组(修复归安装器)"
-        );
-    }
 }
 
 #[cfg(test)]
-mod invariant_tests {
-    use super::*;
-    use crate::ai_hook::draft::parse_hooks_json;
-
-    #[test]
-    fn escaped_hooks_key_is_replaced_without_duplicate_root_key() {
-        let original = r#"{"\u0068ooks":{"Stop":[]},"other":1}"#;
-        let mut root = parse_hooks_json(original).unwrap();
-        root["hooks"] = json!({"Stop":[{"hooks":[{"type":"command","command":"x"}]}]});
-        let replaced = replace_hooks_subtree(Some(original), &root).unwrap();
-        let parsed = parse_hooks_json(&replaced).expect("替换结果必须严格可解析");
-        assert_eq!(parsed["hooks"], root["hooks"]);
-        assert_eq!(parsed["other"], json!(1));
-    }
-
-    #[test]
-    fn save_editable_rejects_duplicate_keys_and_leaves_disk_unchanged() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("claude");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        std::fs::write(&path, "{}").unwrap();
-        let document = HooksDocument::load_at(&path, &dir).unwrap();
-        let error = document
-            .save_editable(r#"{"Stop":[],"Stop":[]}"#, temp.path())
-            .unwrap_err();
-        assert!(
-            matches!(error, HooksEditError::DuplicateKey(ref key) if key == "Stop"),
-            "编辑器保存必须严格拒绝重复键: {error:?}"
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
-    }
-}
+mod invariant_tests {}

@@ -9,9 +9,7 @@ use std::fmt;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DraftParseError {
-    /// JSON 语法错误或根不是对象。
     InvalidJson(String),
-    /// 同一对象内重复键；键序不得被静默合并。
     DuplicateKey(String),
 }
 

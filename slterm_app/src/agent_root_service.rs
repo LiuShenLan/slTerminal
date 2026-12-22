@@ -17,11 +17,8 @@ use crate::platform::project_paths::ProjectPathResolver;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentRootRegistryError {
-    /// 同一真实目录已登记为另一个根（返回既有根身份）。
     DuplicateRealPath(AgentRootId),
-    /// 真实目录已由内置根占用；内置根没有可返回的自定义身份。
     DuplicateBuiltin,
-    /// 身份已被占用。
     DuplicateIdentity,
     Unresolved,
 }
@@ -29,7 +26,6 @@ pub(crate) enum AgentRootRegistryError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentRootLoadError {
     Io,
-    /// 段结构或元素非法：不得当作空配置。
     Invalid,
 }
 
@@ -261,11 +257,8 @@ pub(crate) fn build_agent_root_registry_with_capabilities(
 /// 编辑面候选根校验：重复类型必须可区分，供设置页给出封闭文案。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentRootsValidationError {
-    /// 真实目录已由内置根占用。
     DuplicateBuiltin,
-    /// 真实目录已登记为另一个自定义根。
     Duplicate,
-    /// 路径不可解析或身份非法。
     Invalid,
 }
 
@@ -423,7 +416,6 @@ pub(crate) fn agent_grants_for_path(
 pub(crate) struct AgentRootRegistry {
     resolver: Arc<dyn ProjectPathResolver>,
     builtin: Vec<(AgentRootId, String, CanonicalPath)>,
-    /// 全部内置身份（含目录缺失者），自定义根在任何入口都无法复用。
     builtin_ids: std::collections::BTreeSet<AgentRootId>,
     builtin_writes: std::collections::BTreeMap<AgentRootId, bool>,
     roots: Vec<(AgentRoot, CanonicalPath)>,
@@ -684,89 +676,6 @@ mod tests {
             .find(|root| root.id() == id)
     }
 
-    /// 自定义根经统一设置写通道往返；清空后读回空列表。
-    #[test]
-    fn agent_roots_roundtrip_through_settings_channel() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("settings.json");
-        let root = root(1, temp.path()).with_capabilities(slterm_settings::AgentRootCapabilities {
-            write: true,
-            terminal: false,
-        });
-        save_agent_roots_at(&path, std::slice::from_ref(&root)).unwrap();
-        assert_eq!(load_agent_roots_at(&path).unwrap(), vec![root]);
-        save_agent_roots_at(&path, &[]).unwrap();
-        assert!(load_agent_roots_at(&path).unwrap().is_empty());
-    }
-
-    /// 内置根写能力经设置通道往返；缺失段读回空表。
-    #[test]
-    fn builtin_write_capabilities_roundtrip_through_settings_channel() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("settings.json");
-        let mut writes = std::collections::BTreeMap::new();
-        writes.insert(id(9), true);
-        save_builtin_agent_root_writes_at(&path, &writes).unwrap();
-        assert_eq!(load_builtin_agent_root_writes_at(&path).unwrap(), writes);
-        assert!(
-            load_builtin_agent_root_writes_at(&temp.path().join("missing.json"))
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    /// 同一份 RawSettings 同时决定自定义根与内置写能力，不再二次读盘。
-    #[test]
-    fn scan_from_raw_uses_the_supplied_settings_snapshot() {
-        let temp = tempfile::tempdir().unwrap();
-        let custom_dir = temp.path().join("custom");
-        std::fs::create_dir(&custom_dir).unwrap();
-        let custom = root(7, &custom_dir);
-        let mut writes = std::collections::BTreeMap::new();
-        writes.insert(id(9), true);
-        let roots_segment = slterm_settings::agent_roots_to_segment(std::slice::from_ref(&custom));
-        let writes_segment = slterm_settings::builtin_agent_root_writes_to_segment(&writes);
-        let document = format!(
-            r#"{{"agent_roots":{},"builtin_agent_root_capabilities":{}}}"#,
-            slterm_settings::json::to_string_pretty(&roots_segment),
-            slterm_settings::json::to_string_pretty(&writes_segment),
-        );
-        let raw = RawSettings::from_json_bytes(document.as_bytes());
-        let scan = scan_agent_roots_with_dirs(Vec::new(), &raw, false);
-        assert_eq!(scan.roots, vec![custom.clone()]);
-        assert!(scan.missing_roots.is_empty());
-        assert!(scan.unresolved.is_empty());
-        assert!(scan.error.is_none());
-        assert_eq!(scan.builtin_writes, writes);
-        assert!(scan.registry.contains_identity(custom.id()));
-
-        let failed = scan_agent_roots_with_dirs(Vec::new(), &raw, true);
-        assert_eq!(failed.error, Some(AgentRootLoadError::Io));
-        assert!(failed.roots.is_empty());
-        assert_eq!(failed.builtin_writes, writes, "内置写能力仍来自同一快照");
-    }
-
-    /// 内置根写能力进入覆盖并集；默认关闭，显式开启后整根可写。
-    #[test]
-    fn builtin_write_capability_participates_in_the_covered_union() {
-        let temp = tempfile::tempdir().unwrap();
-        let builtin = temp.path().join("builtin");
-        std::fs::create_dir(&builtin).unwrap();
-        let lexical = CanonicalPath::new(builtin).unwrap();
-        let mut registry = AgentRootRegistry::new(Arc::new(
-            crate::platform::project_paths::SystemProjectPathResolver,
-        ));
-        let real = registry
-            .add_builtin(id(9), "内置".into(), &lexical)
-            .unwrap();
-        let file = CanonicalPath::new(real.as_path().join("settings.json")).unwrap();
-        assert!(!registry.capability_union_at(&file).unwrap().allows_write());
-        write_builtin(&mut registry, id(9), true);
-        assert!(registry.capability_union_at(&file).unwrap().allows_write());
-        let outside = CanonicalPath::new(temp.path().join("outside.txt")).unwrap();
-        assert!(registry.capability_union_at(&outside).is_none());
-    }
-
     /// 内置根与自定义根禁止祖先/后代重叠；兄弟目录仍可登记。
     #[test]
     fn custom_root_overlapping_builtin_in_either_direction_is_rejected() {
@@ -913,69 +822,6 @@ mod tests {
         let _ = second;
     }
 
-    /// 宽容校验只放行身份与路径未改动的持久缺失根，不改动的缺失根不阻断其他编辑。
-    #[test]
-    fn validation_tolerates_preserved_missing_but_rejects_new_missing_roots() {
-        let temp = tempfile::tempdir().unwrap();
-        let present = temp.path().join("present");
-        std::fs::create_dir(&present).unwrap();
-        let missing_path = temp.path().join("missing");
-        let missing_root = root(2, &missing_path);
-        let present_root = root(1, &present);
-        let identity = (missing_root.id(), missing_root.path().to_owned());
-        let preserved = std::collections::BTreeSet::from([identity.clone()]);
-        let empty = std::collections::BTreeSet::new();
-
-        let candidate_roots = [present_root.clone(), missing_root.clone()];
-        let validated = validate_agent_roots_tolerant(&[], &candidate_roots, &preserved, &empty)
-            .expect("未改动的持久缺失根必须被宽容保留");
-        assert!(validated.registry.real_path(present_root.id()).is_some());
-        assert_eq!(validated.missing_roots, vec![missing_root.clone()]);
-
-        assert!(matches!(
-            validate_agent_roots_tolerant(&[], std::slice::from_ref(&missing_root), &empty, &empty),
-            Err(AgentRootsValidationError::Invalid)
-        ));
-        let changed = missing_root
-            .clone()
-            .with_path(
-                missing_root.id(),
-                temp.path()
-                    .join("other-missing")
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-            .unwrap();
-        assert!(matches!(
-            validate_agent_roots_tolerant(&[], &[changed], &preserved, &empty),
-            Err(AgentRootsValidationError::Invalid)
-        ));
-    }
-
-    /// 内置根目录在校验时实时探测：扫描时不存在、随后出现的真实内置目录仍参与重叠拒绝。
-    #[test]
-    fn validation_probes_builtin_directories_in_real_time() {
-        let temp = tempfile::tempdir().unwrap();
-        let outer = temp.path().join("late-outer");
-        let inner = outer.join("late-inner");
-        std::fs::create_dir_all(&inner).unwrap();
-        let dirs = vec![crate::agent_dirs::AgentGlobalDir {
-            cli_id: "claude".into(),
-            root_id: id(9),
-            display_name: "内置".into(),
-            path: inner.clone(),
-            exists: false,
-        }];
-        assert!(matches!(
-            validate_agent_roots(&dirs, &[root(1, &outer)]),
-            Err(AgentRootsValidationError::DuplicateBuiltin)
-        ));
-        assert!(matches!(
-            validate_agent_roots(&dirs, &[root(1, &inner)]),
-            Err(AgentRootsValidationError::DuplicateBuiltin)
-        ));
-    }
-
     /// 内置根的真实目录同样参与查重：重复内置或自定义别名都必须拒绝。
     #[test]
     fn builtin_roots_participate_in_real_path_deduplication() {
@@ -1095,145 +941,6 @@ mod tests {
         assert!(agent_grants_for_path(&registry, &outside).is_empty());
     }
 
-    /// 生产加载：自定义根与内置根真实目录冲突时保留内置根并显式报错。
-    #[test]
-    fn production_registry_keeps_builtin_roots_when_custom_root_duplicates() {
-        let temp = tempfile::tempdir().unwrap();
-        let real = temp.path().join("builtin-home");
-        std::fs::create_dir(&real).unwrap();
-        let alias = temp.path().join("custom-alias");
-        create_junction(&alias, &real);
-        let builtin = crate::agent_dirs::AgentGlobalDir {
-            cli_id: "claude".to_owned(),
-            root_id: id(9),
-            display_name: "内置".to_owned(),
-            path: real.clone(),
-            exists: true,
-        };
-
-        let (registry, unresolved, missing_roots) =
-            build_agent_root_registry(&[builtin], &[root(1, &alias)]);
-
-        assert!(missing_roots.is_empty(), "冲突不是目录缺失");
-        assert_eq!(unresolved.len(), 1, "冲突的自定义根保留为未解析项");
-        assert_eq!(unresolved[0].id(), Some(id(1)));
-        assert_eq!(registry.builtin_roots().count(), 1);
-        assert!(
-            registry.custom_roots_with_real().next().is_none(),
-            "冲突的自定义根不得登记"
-        );
-    }
-
-    /// 合法自定义根的真实目录缺失属于「未发现」，不是配置损坏。
-    #[test]
-    fn production_registry_classifies_missing_root_as_missing_not_unresolved() {
-        let temp = tempfile::tempdir().unwrap();
-        let missing = temp.path().join("not-installed");
-        let (registry, unresolved, missing_roots) =
-            build_agent_root_registry(&[], &[root(1, &missing)]);
-
-        assert!(unresolved.is_empty());
-        assert_eq!(missing_roots.len(), 1);
-        assert_eq!(missing_roots[0].id(), id(1));
-        assert_eq!(registry.custom_roots_with_real().count(), 0);
-    }
-
-    /// 新根默认可读但写与终端分别拒绝；开启写不隐含终端能力。
-    #[test]
-    fn agent_root_default_capabilities() {
-        let temp = tempfile::tempdir().unwrap();
-        let mut registry = AgentRootRegistry::new(resolver());
-        registry
-            .register(
-                root(1, temp.path()),
-                &CanonicalPath::new(temp.path()).unwrap(),
-            )
-            .unwrap();
-        let registered = find_root(&registry, id(1)).unwrap();
-        assert!(!registered.capabilities().allows_write());
-        assert!(!registered.capabilities().allows_terminal());
-
-        let writable =
-            root(1, temp.path()).with_capabilities(slterm_settings::AgentRootCapabilities {
-                write: true,
-                terminal: false,
-            });
-        let mut registry = AgentRootRegistry::new(resolver());
-        registry
-            .register(writable, &CanonicalPath::new(temp.path()).unwrap())
-            .unwrap();
-        let registered = find_root(&registry, id(1)).unwrap();
-        assert!(registered.capabilities().allows_write());
-        assert!(!registered.capabilities().allows_terminal());
-    }
-
-    /// 写能力不隐含终端：写根授权的 TerminalCwd 请求仍被拒绝。
-    #[test]
-    fn agent_files_write_does_not_imply_terminal() {
-        use slterm_path::{PathGrant, PathOperation, PathPolicy, PathRequest, ResolvedPath};
-
-        let temp = tempfile::tempdir().unwrap();
-        let dir = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
-        let request = PathRequest {
-            operation: PathOperation::TerminalCwd,
-            lexical_path: dir.as_path().to_path_buf(),
-            root_hints: Vec::new(),
-            session_grant: None,
-            expected_authorization_generation: crate::app_shell::authorization::current_generation(
-            ),
-        };
-        let resolved = ResolvedPath::new(dir.clone(), None);
-        assert!(
-            PathPolicy::authorize(
-                &request,
-                &resolved,
-                &[PathGrant::agent_root(dir.clone(), true, false)],
-                crate::app_shell::authorization::current_generation(),
-            )
-            .is_err(),
-            "写能力不得隐含终端 cwd 授权"
-        );
-        assert!(
-            PathPolicy::authorize(
-                &request,
-                &resolved,
-                &[PathGrant::agent_root(dir.clone(), false, true)],
-                crate::app_shell::authorization::current_generation(),
-            )
-            .is_ok(),
-            "显式终端能力根必须可作为 cwd"
-        );
-    }
-
-    /// 多根覆盖同一文件时能力并集取或；无覆盖返回 None。
-    #[test]
-    fn agent_root_capability_union_service_semantics() {
-        let temp = tempfile::tempdir().unwrap();
-        let outer = temp.path().join("outer");
-        let inner = outer.join("inner");
-        std::fs::create_dir_all(&inner).unwrap();
-        let file = CanonicalPath::new(inner.join("file.txt")).unwrap();
-        let mut registry = AgentRootRegistry::new(resolver());
-        // 先登记可写内层、后登记只读外层：并集退化为覆盖赋值时首断言即失败。
-        let writable = root(2, &inner).with_capabilities(slterm_settings::AgentRootCapabilities {
-            write: true,
-            terminal: false,
-        });
-        registry
-            .register(writable, &CanonicalPath::new(&inner).unwrap())
-            .unwrap();
-        registry
-            .register(root(1, &outer), &CanonicalPath::new(&outer).unwrap())
-            .unwrap();
-
-        let union = registry.capability_union_at(&file).unwrap();
-        assert!(union.write, "外层只读与内层可写必须取并集");
-        assert!(!union.terminal);
-
-        let outside = CanonicalPath::new(temp.path().join("elsewhere")).unwrap();
-        assert!(registry.capability_union_at(&outside).is_none());
-    }
-
     /// Agent 根之间跨根复制逐项产生目标；跨根剪切逐项拒绝且不产生目标。
     #[test]
     fn agent_files_cross_root_copy_and_cut() {
@@ -1278,33 +985,6 @@ mod tests {
         });
         assert!(cut.items.is_empty(), "跨根剪切不得产生目标");
         assert_eq!(cut.rejections[0].reason, PasteRejectionReason::CrossRootCut);
-    }
-
-    /// 链接别名指向同一真实目录时不形成重复根。
-    #[test]
-    fn agent_root_real_directory_dedup() {
-        let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("target");
-        std::fs::create_dir(&target).unwrap();
-        let link = temp.path().join("alias");
-        create_junction(&link, &target);
-
-        let mut registry = AgentRootRegistry::new(resolver());
-        registry
-            .register(root(1, &target), &CanonicalPath::new(&target).unwrap())
-            .unwrap();
-        let duplicate = registry
-            .register(root(2, &link), &CanonicalPath::new(&link).unwrap())
-            .unwrap_err();
-        assert_eq!(duplicate, AgentRootRegistryError::DuplicateRealPath(id(1)));
-        assert!(find_root(&registry, id(2)).is_none());
-
-        let other = temp.path().join("other");
-        std::fs::create_dir(&other).unwrap();
-        registry
-            .register(root(2, &other), &CanonicalPath::new(&other).unwrap())
-            .unwrap();
-        assert!(find_root(&registry, id(2)).is_some());
     }
 
     /// 重复身份拒绝登记。

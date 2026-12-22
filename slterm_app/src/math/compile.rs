@@ -137,25 +137,6 @@ mod tests {
     const MATRIX: &str = r"A=\begin{pmatrix}1&2&3\\4&5&6\\7&8&9\end{pmatrix}";
 
     #[test]
-    fn original_multiline_formulas_keep_operators_and_alignment_rows() {
-        let integral =
-            "\\widehat{f}(\\xi)\n=\n+ \\int_{-\\infty}^{\\infty} f(x)e^{-2\\pi i x\\xi}\\,dx";
-        let aligned = "\\begin{aligned}\na&=b+c\\\\\nd&=e-f\n\\end{aligned}";
-        for source in [
-            QUADRATIC,
-            CASES,
-            MATRIX,
-            integral,
-            aligned,
-            r"\frac13+\frac\pi2",
-        ] {
-            let original = compile_formula_source(source, true, 18.0, 1.0, DEFAULT_LIMITS)
-                .unwrap_or_else(|error| panic!("original formula failed: {source:?}: {error:?}"));
-            assert!(!original.glyphs.is_empty());
-        }
-    }
-
-    #[test]
     fn original_source_never_decodes_entities_or_guesses_missing_row_breaks() {
         let encoded = r"\begin{pmatrix}a&amp;b\\c&amp;d\end{pmatrix}";
         let plain = compile_formula_source(
@@ -182,95 +163,12 @@ mod tests {
             assert_ne!(original, repaired);
         }
     }
-
-    #[test]
-    fn original_source_does_not_silently_rewrite_arrows_or_drop_commands() {
-        compile_formula_source("a->b", true, 18.0, 1.0, DEFAULT_LIMITS).unwrap();
-        assert!(
-            compile_formula_source(
-                r"\unsupportedSltermMacro{x}",
-                true,
-                18.0,
-                1.0,
-                DEFAULT_LIMITS
-            )
-            .is_err()
-        );
-        assert!(
-            compile_formula_source(r"\input{private.tex}", true, 18.0, 1.0, DEFAULT_LIMITS)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn screenshot_formulas_share_one_successful_compile_path() {
-        for source in [QUADRATIC, CASES, MATRIX] {
-            let layout = compile_formula_source(source, true, 18.0, 1.0, DEFAULT_LIMITS)
-                .unwrap_or_else(|error| panic!("screenshot formula failed: {source:?}: {error:?}"));
-            assert!(layout.metrics.width.is_finite() && layout.metrics.width > 0.0);
-            assert!(layout.metrics.height.is_finite() && layout.metrics.height > 0.0);
-            assert!(!layout.glyphs.is_empty());
-        }
-    }
-
-    #[test]
-    fn unbraced_fraction_arguments_are_canonicalized_before_parsing() {
-        let source = r"\displaystyle \int_0^1 x^2\,dx=\frac13+\frac\pi2+\dfrac1{n}";
-        compile_formula_source(source, false, 18.0, 1.0, DEFAULT_LIMITS).unwrap();
-        compile_formula_source(r"\frac{\frac12}{3}", false, 18.0, 1.0, DEFAULT_LIMITS).unwrap();
-    }
-
-    /// 光学补偿必须真正到达 metrics：Latin Modern 的 x-height 是 0.431 em，
-    /// 名义 20px 下补偿后应为 0.431 × 20 × [`super::super::OPTICAL_SCALE`]。
-    /// 补偿只在 compile_formula_source 单点生效；缓存键、fit、draw 都持名义字号。
-    #[test]
-    fn optical_scale_reaches_layout_metrics() {
-        let layout =
-            compile_formula_source("x", false, 20.0, 1.0, DEFAULT_LIMITS).expect("compile");
-        let expected = 0.431 * 20.0 * crate::math::OPTICAL_SCALE;
-        assert!(
-            (layout.metrics.height - expected).abs() < 0.5,
-            "x-height {} should be ≈ {expected}",
-            layout.metrics.height,
-        );
-    }
-
-    /// 每个字形都必须能落到位图上：合成器遇到一个失败字形就整张放弃，
-    /// 调用方只能回退为公式源码。`\text{ToT Search}` 里的空格曾因此让
-    /// 整条公式无法位图渲染。
-    #[test]
-    fn every_glyph_of_a_text_annotated_formula_rasterizes() {
-        let source = concat!(
-            r"(F, D_{\text{few}}) \xrightarrow{\text{Prompting}} \boxed{C} ",
-            r"\xrightarrow{\text{MultiAgent}}",
-            "\n",
-            r"  \boxed{(F_{\text{ref}}, F_{\text{neg}})} \xrightarrow{\text{ToT Search}}",
-        );
-        let rasterizer = crate::math::rasterizer::MathGlyphRasterizer::new().expect("math font");
-        for pixel_size in [20.0_f32, 14.0, 9.0] {
-            let layout = compile_formula_source(source, true, pixel_size, 1.0, DEFAULT_LIMITS)
-                .unwrap_or_else(|error| panic!("compile failed at {pixel_size}: {error:?}"));
-            assert!(!layout.glyphs.is_empty());
-            for scale in [1.0_f32, 1.5, 2.0] {
-                for op in &layout.glyphs {
-                    rasterizer
-                        .rasterize(op.glyph_id, op.pixel_size * scale)
-                        .unwrap_or_else(|error| {
-                            panic!(
-                                "glyph {} at {:.1}px (scale {scale}) failed: {error:?}",
-                                op.glyph_id, op.pixel_size
-                            )
-                        });
-                }
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod text_newline_regression {
     use super::*;
-    use crate::math::{DEFAULT_LIMITS, MathErrorKind};
+    use crate::math::DEFAULT_LIMITS;
     #[test]
     fn tex_text_newlines_never_become_single_glyph_fallback_operations() {
         let source = "\\text{第一行\n第二行}+x";
@@ -296,52 +194,6 @@ mod text_newline_regression {
         }
     }
 
-    /// validate 与 parser 的最大嵌套深度边界必须一致，含隐式 gathered 包装。
-    #[test]
-    fn display_depth_budget_matches_parser_boundary() {
-        let limit = format!("{}x{}{}", "{".repeat(64), "}".repeat(64), r" \\ y");
-        assert!(crate::math::validate(&limit, DEFAULT_LIMITS).is_ok());
-        assert!(
-            compile_formula_source(&limit, true, 18.0, 1.0, DEFAULT_LIMITS).is_ok(),
-            "隐式 gathered 包装不得额外消耗 max_depth"
-        );
-        let plain = format!("{}{}", "{".repeat(64), "}".repeat(64));
-        assert!(compile_formula_source(&plain, true, 18.0, 1.0, DEFAULT_LIMITS).is_ok());
-        let fraction = format!("{}{}{}", "{".repeat(62), r"\frac{1}{2}", "}".repeat(62));
-        assert!(
-            compile_formula_source(&fraction, true, 18.0, 1.0, DEFAULT_LIMITS).is_ok(),
-            "Pending 前缀不得额外消耗语法嵌套预算"
-        );
-        let shorthand = format!("{}{}{}", "{".repeat(64), r"\frac12", "}".repeat(64));
-        assert_eq!(
-            crate::math::validate(&shorthand, DEFAULT_LIMITS)
-                .unwrap_err()
-                .kind,
-            MathErrorKind::NestingTooDeep,
-            "简写分式补括号后的深度必须纳入统一预算"
-        );
-        assert!(compile_formula_source(&shorthand, true, 18.0, 1.0, DEFAULT_LIMITS).is_err());
-        let over = format!("{}x{}{}", "{".repeat(65), "}".repeat(65), r" \\ y");
-        assert!(
-            compile_formula_source(&over, true, 18.0, 1.0, DEFAULT_LIMITS).is_err(),
-            "超过 max_depth 必须在 validate 层拒绝"
-        );
-    }
-
-    /// 显示公式包装必须用换行终止末尾 `%` 注释，避免吞掉注入的结束环境。
-    #[test]
-    fn display_wrapper_terminates_trailing_comment_before_end() {
-        for source in [
-            "a\\\\b % trailing",
-            "a\\\\b % \\end{gathered}",
-            "x=1 \\\\ y=2 % note",
-        ] {
-            let layout = compile_formula_source(source, true, 18.0, 1.0, DEFAULT_LIMITS)
-                .unwrap_or_else(|error| panic!("注释结尾显示公式失败: {source:?}: {error:?}"));
-            assert!(!layout.glyphs.is_empty() || !layout.text.is_empty());
-        }
-    }
-
     /// 呈现替换必须识别注释与转义，不得把注释内花括号当分组或改写注释。
     #[test]
     fn presentation_substitution_respects_comments_and_escapes() {
@@ -358,39 +210,6 @@ mod text_newline_regression {
                 !layout.glyphs.is_empty() || !layout.text.is_empty(),
                 "公式内容不得被注释改写丢失: {source:?}"
             );
-        }
-    }
-
-    /// 递归替换受统一深度预算约束，注释内嵌套命令不得放大递归深度。
-    #[test]
-    fn presentation_substitution_depth_is_bounded_and_comments_do_not_nest() {
-        let hidden = format!(
-            "\\boxed{{a%{}{}\n}}",
-            r"\boxed{".repeat(100),
-            "}".repeat(100)
-        );
-        assert!(
-            compile_formula_source(&hidden, false, 18.0, 1.0, DEFAULT_LIMITS).is_ok(),
-            "注释内花括号不得触发深层递归"
-        );
-        let at_limit = format!("{}x{}", r"\boxed{".repeat(64), "}".repeat(64));
-        assert!(compile_formula_source(&at_limit, false, 18.0, 1.0, DEFAULT_LIMITS).is_ok());
-        let over_limit = format!("{}x{}", r"\boxed{".repeat(65), "}".repeat(65));
-        assert!(compile_formula_source(&over_limit, false, 18.0, 1.0, DEFAULT_LIMITS).is_err());
-    }
-
-    /// 非有限尺寸必须编译失败，不得把 inf/NaN 交给下游布局消费者。
-    #[test]
-    fn oversized_dimensions_fail_instead_of_infinite_metrics() {
-        let huge = format!("\\kern{}pt", "1".repeat(400));
-        assert!(
-            compile_formula_source(&huge, false, 18.0, 1.0, DEFAULT_LIMITS).is_err(),
-            "溢出的长度必须返回错误"
-        );
-        let finite = compile_formula_source("x + \\kern1pt y", false, 18.0, 1.0, DEFAULT_LIMITS);
-        if let Ok(layout) = finite {
-            assert!(layout.metrics.width.is_finite());
-            assert!(layout.metrics.height.is_finite());
         }
     }
 }

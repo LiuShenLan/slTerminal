@@ -8,8 +8,6 @@ use crate::app_shell::ui_scale as ui;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-#[cfg(all(test, feature = "gpui-test-support"))]
-use gpui::Focusable as _;
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, Styled as _, Window, div,
@@ -38,10 +36,7 @@ pub(super) struct PlanBalanceRuntime {
     local_root: std::path::PathBuf,
     configured: [bool; 2],
     configured_refresh_pending: bool,
-    /// 同一来源查询任务仍在途时保存的最新令牌；旧任务结束后补投。
     pending_fetch: [Option<FetchToken>; 2],
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    forced_inflight_for_test: [Option<FetchToken>; 2],
     clock: Arc<dyn Clock>,
     _subscription: crate::background_tasks::TaskSubscription,
 }
@@ -55,7 +50,6 @@ pub(super) struct PlanBalanceDialog {
     selected: PlanBalanceSource,
     token: Entity<InputState>,
     busy: bool,
-    /// 删除 Token 的行内二次确认：首次点击只进入确认态。
     delete_armed: bool,
     error: Option<Message>,
     notice: Option<Message>,
@@ -146,8 +140,6 @@ impl AppRoot {
             configured: [false; 2],
             configured_refresh_pending: false,
             pending_fetch: [None, None],
-            #[cfg(all(test, feature = "gpui-test-support"))]
-            forced_inflight_for_test: [None, None],
             _subscription: subscription,
         });
         self.refresh_plan_balance_configured(cx);
@@ -549,46 +541,6 @@ impl AppRoot {
         }
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn force_plan_balance_inflight_for_test(
-        &mut self,
-        source: PlanBalanceSource,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = self.plan_balance.as_mut() else {
-            return;
-        };
-        let now = runtime.clock.now();
-        let Some(token) = runtime.service.begin_refresh(source, now) else {
-            return;
-        };
-        runtime.forced_inflight_for_test[source.index()] = Some(token);
-        let id = TaskId::PlanBalanceFetch(source);
-        let task = cx.spawn(async move |_, _| {
-            std::future::pending::<()>().await;
-        });
-        if let Err(error) = self.tasks.register_new(id, task) {
-            log::debug!("测试在途查询任务未登记: {error:?}");
-        }
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn finish_forced_plan_balance_inflight_for_test(
-        &mut self,
-        source: PlanBalanceSource,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let Some(runtime) = self.plan_balance.as_mut() else {
-            return;
-        };
-        let Some(token) = runtime.forced_inflight_for_test[source.index()].take() else {
-            return;
-        };
-        let now = runtime.clock.now();
-        self.tasks.complete(TaskId::PlanBalanceFetch(source));
-        self.finish_plan_balance_fetch(source, token, Err(PlanBalanceError::Parse), now, cx);
-    }
-
     fn finish_plan_balance_credential(
         &mut self,
         generation: u64,
@@ -670,17 +622,6 @@ impl AppRoot {
         self.plan_balance
             .as_ref()
             .is_some_and(|runtime| runtime.configured[source.index()])
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn plan_balance_token_focused_for_test(
-        &self,
-        window: &Window,
-        cx: &gpui::App,
-    ) -> bool {
-        self.plan_balance_dialog
-            .as_ref()
-            .is_some_and(|dialog| dialog.token.read(cx).focus_handle(cx).is_focused(window))
     }
 
     /// 后台任务页的套餐摘要：只读同一运行态，不复制状态。

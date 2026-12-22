@@ -46,7 +46,6 @@ pub(super) struct PendingSaveConflict {
     snapshot: Option<PendingConflictSnapshot>,
     snapshot_loading: bool,
     snapshot_failed: bool,
-    /// 动作顺序：查看差异、覆盖、另存为、重载、保留本地、取消；默认取消。
     action_focus: ActionFocus,
 }
 
@@ -470,38 +469,6 @@ impl AppRoot {
         host.snapshot_loading = false;
         host.snapshot_failed = false;
         cx.notify();
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn conflict_snapshot_texts_for_test(
-        &self,
-        cx: &gpui::App,
-    ) -> Option<(String, String)> {
-        let snapshot = self.save_conflict.as_ref()?.snapshot.as_ref()?;
-        Some((
-            snapshot.left.read(cx).input_text_for_test(),
-            snapshot.right.read(cx).input_text_for_test(),
-        ))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn conflict_snapshot_views_for_test(
-        &self,
-    ) -> Option<(Entity<DocumentTextView>, Entity<DocumentTextView>)> {
-        let snapshot = self.save_conflict.as_ref()?.snapshot.as_ref()?;
-        Some((snapshot.left.clone(), snapshot.right.clone()))
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn conflict_snapshot_change_count_for_test(&self) -> Option<usize> {
-        let snapshot = self.save_conflict.as_ref()?.snapshot.as_ref()?;
-        let pairs = snapshot.diff.as_ref()?.pairs()?;
-        Some(
-            pairs
-                .iter()
-                .filter(|pair| pair.kind != slterm_document::DiffPairKind::Equal)
-                .count(),
-        )
     }
 
     /// 另存为入口：原生目标选择只在后台执行，选中后才进入保存闸门。

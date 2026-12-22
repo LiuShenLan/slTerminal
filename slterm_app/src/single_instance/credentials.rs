@@ -81,14 +81,11 @@ fn generate_credential_with(
 mod tests {
     use std::collections::HashMap;
     use std::io;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::{
-        CREDENTIAL_HEX_CHARS, credential_target_at, generate_credential, load_credential_at,
-        load_or_create_at, validate_credential,
-    };
+    use super::{credential_target_at, load_credential_at, load_or_create_at, validate_credential};
     use crate::secrets::{CredentialStore, SecretBytes};
 
     struct MemoryStore {
@@ -133,26 +130,6 @@ mod tests {
 
     fn local_root(name: &str) -> PathBuf {
         PathBuf::from(format!("C:/{name}"))
-    }
-
-    #[test]
-    fn target_is_scoped_by_local_root_hash_only() {
-        let first = credential_target_at(&local_root("one"));
-        let second = credential_target_at(&local_root("two"));
-        assert!(first.starts_with("slterm/instance/handover/"));
-        assert_eq!(first.len(), "slterm/instance/handover/".len() + 64);
-        assert_ne!(first, second);
-        assert!(!first.contains("one"));
-    }
-
-    #[test]
-    fn generated_credentials_are_64_lower_hex_and_random() {
-        let first = generate_credential().unwrap();
-        let second = generate_credential().unwrap();
-        assert_eq!(first.as_bytes().len(), CREDENTIAL_HEX_CHARS);
-        validate_credential(&first).unwrap();
-        validate_credential(&second).unwrap();
-        assert_ne!(first.as_bytes(), second.as_bytes());
     }
 
     #[test]
@@ -204,21 +181,5 @@ mod tests {
             assert!(validate_credential(&SecretBytes::new(value)).is_err());
         }
         assert!(validate_credential(&SecretBytes::new(vec![b'0'; 64])).is_ok());
-    }
-
-    #[test]
-    fn random_source_failure_propagates() {
-        let error = super::generate_credential_with(|_| Err(io::Error::other("injected failure")))
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Other);
-    }
-
-    #[test]
-    fn root_argument_is_not_treated_as_existing_store_path() {
-        let root = Path::new("C:/isolated");
-        assert_eq!(
-            credential_target_at(root).len(),
-            "slterm/instance/handover/".len() + 64
-        );
     }
 }

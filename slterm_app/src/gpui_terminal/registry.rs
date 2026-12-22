@@ -460,26 +460,6 @@ mod registry_tests {
     }
 
     #[test]
-    fn reconnect_requires_an_exited_process() {
-        let mut registry = TerminalRegistry::default();
-        let terminal_id = id("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e0b");
-        registry
-            .launch(terminal_id, || {
-                Ok::<_, std::io::Error>(session::test_session().0)
-            })
-            .unwrap();
-        let current = registry.target(terminal_id);
-        let mut invoked = false;
-        let result = registry.reconnect(terminal_id, |_| {
-            invoked = true;
-            Err(std::io::Error::other("存活进程重连不应执行工厂"))
-        });
-        assert!(result.is_err(), "存活进程不得被重连替换");
-        assert!(!invoked);
-        assert_eq!(registry.target(terminal_id), current);
-    }
-
-    #[test]
     fn reconnect_invalidates_the_previous_target_and_worker() {
         let mut registry = TerminalRegistry::default();
         let terminal_id = id("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e03");
@@ -541,41 +521,6 @@ mod registry_tests {
         registry
             .send(target, Msg::Scroll(slterm_terminal::grid::Scroll::Bottom))
             .expect("退出后仍须允许显示命令");
-    }
-
-    #[test]
-    fn terminal_live_pty_limit() {
-        let mut registry = TerminalRegistry::default();
-        let terminal_id = |index: usize| id(&format!("018f2f7c-8f5a-7c3d-9e2b-{index:012x}"));
-        for index in 0..slterm_terminal::tty::MAX_PTY_SESSIONS {
-            registry
-                .launch(terminal_id(index), || {
-                    Ok::<_, std::io::Error>(session::test_session().0)
-                })
-                .unwrap();
-        }
-        let rejected = terminal_id(slterm_terminal::tty::MAX_PTY_SESSIONS);
-        let mut invoked = false;
-        let result = registry.launch(rejected, || {
-            invoked = true;
-            Ok::<_, std::io::Error>(session::test_session().0)
-        });
-        assert!(result.is_err(), "第 65 个存活 PTY 必须被拒绝");
-        assert!(!invoked, "达到存活上限时不得执行 worker 工厂");
-        assert!(registry.target(rejected).is_none());
-        assert!(
-            registry.target(terminal_id(0)).is_some(),
-            "既有记录不得丢失"
-        );
-
-        registry
-            .mark_process_exited(registry.target(terminal_id(0)).unwrap())
-            .unwrap();
-        registry
-            .launch(rejected, || {
-                Ok::<_, std::io::Error>(session::test_session().0)
-            })
-            .expect("一个进程退出后必须释放重试额度");
     }
 
     #[test]

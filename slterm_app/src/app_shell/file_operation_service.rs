@@ -33,7 +33,6 @@ pub(crate) enum FileOperationKind {
 enum RecyclePolicy {
     NotApplicable,
     RecycleBin,
-    /// 用户显式确认的永久删除；仍走同一身份/父目录/授权复核。
     Permanent,
 }
 
@@ -61,7 +60,6 @@ pub(crate) struct OperationPlan {
     recycle_policy: RecyclePolicy,
     document_revision: Option<u64>,
     operation_id: Uuid,
-    /// 计划是否经链接访问目标；执行成功或失败都进入审计通道。
     link_origin: Option<CanonicalPath>,
 }
 
@@ -105,9 +103,7 @@ pub(crate) enum FileOperationError {
     Unauthorized,
     Changed,
     Journal,
-    /// 计划层明确拒绝该操作语义（如永久删除普通目录）。
     Unsupported,
-    /// 回收站不可用：唯一的「允许改为永久删除」失败类别。
     RecycleBin(io::Error),
     Io(io::Error),
 }

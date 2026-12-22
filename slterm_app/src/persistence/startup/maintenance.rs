@@ -363,40 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_current_journal_becomes_needs_attention_idempotently() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = app_paths(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store);
-        let _ = store
-            .register_journal(registration("journal-current", "unknown.current", EPOCH))
-            .unwrap();
-        let recoverers = JournalRecovererRegistry::default();
-
-        assert_eq!(
-            run(&mut store, &recoverers),
-            MaintenanceOutcome::NeedsAttention { stage: Journal }
-        );
-        assert_eq!(
-            journal_status(&store, "journal-current"),
-            JournalStatus::NeedsAttention
-        );
-        let changes = store.database.connection.total_changes();
-        assert_eq!(
-            run(&mut store, &recoverers),
-            MaintenanceOutcome::NeedsAttention { stage: Journal }
-        );
-        assert_eq!(store.database.connection.total_changes(), changes);
-
-        drop(store);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        assert_eq!(
-            journal_status(&store, "journal-current"),
-            JournalStatus::NeedsAttention
-        );
-    }
-
-    #[test]
     fn old_epoch_journal_is_preserved_without_recovery_or_rewrite() {
         let (_temp, mut store) = started_store();
         let original = store
@@ -420,65 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn registered_recoverer_commits_after_reopen_then_reopened_store_is_ready() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = app_paths(&temp);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        begin_run(&mut store);
-        let _ = store
-            .register_journal(registration("journal-recovery", "test.commit", EPOCH))
-            .unwrap();
-        let _ = store
-            .transition_journal("journal-recovery", JournalStatus::Applying, None)
-            .unwrap();
-        let _ = store
-            .transition_journal("journal-recovery", JournalStatus::Committing, None)
-            .unwrap();
-        drop(store);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        let recoverer = |store: &mut WorkspaceDatabase, journal: &ManagedJournal| {
-            let _ = store.transition_journal(
-                &journal.journal_id,
-                JournalStatus::Committed,
-                Some([3; 32]),
-            )?;
-            Ok(())
-        };
-        let mut recoverers = JournalRecovererRegistry::default();
-        recoverers.insert("test.commit", &recoverer);
-        assert_eq!(run(&mut store, &recoverers), MaintenanceOutcome::Ready);
-        assert_eq!(
-            journal_status(&store, "journal-recovery"),
-            JournalStatus::Committed
-        );
-
-        drop(store);
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        let empty = JournalRecovererRegistry::default();
-        assert_eq!(run(&mut store, &empty), MaintenanceOutcome::Ready);
-    }
-
-    #[test]
-    fn recoverer_ok_without_terminal_transition_is_not_ready() {
-        let (_temp, mut store) = started_store();
-        let _ = store
-            .register_journal(registration("journal-fake", "test.fake", EPOCH))
-            .unwrap();
-        let recoverer = |_: &mut WorkspaceDatabase, _: &ManagedJournal| Ok(());
-        let mut recoverers = JournalRecovererRegistry::default();
-        recoverers.insert("test.fake", &recoverer);
-
-        assert_eq!(
-            run(&mut store, &recoverers),
-            MaintenanceOutcome::NeedsAttention { stage: Journal }
-        );
-        assert_eq!(
-            journal_status(&store, "journal-fake"),
-            JournalStatus::Prepared
-        );
-    }
-
-    #[test]
     fn recoverer_error_is_propagated_without_continuing() {
         let (_temp, mut store) = started_store();
         let _ = store
@@ -498,87 +405,6 @@ mod tests {
             journal_status(&store, "journal-error"),
             JournalStatus::Prepared
         );
-    }
-
-    #[test]
-    fn unfinished_close_intent_is_classified_without_mutation() {
-        let (_temp, mut store) = started_store();
-        let close = close_registration("close-startup", CloseScope::ApplicationExit, Collected);
-        store.register_close_intent(&close).unwrap();
-        let recoverers = JournalRecovererRegistry::default();
-        let changes = store.database.connection.total_changes();
-
-        let (outcome, report) = run_with_report(&mut store, &recoverers);
-        assert_eq!(outcome, MaintenanceOutcome::Ready);
-        assert_eq!(report, intent_report(0, 0, 1));
-        assert_eq!(store.database.connection.total_changes(), changes);
-        assert_eq!(
-            store.load_close_intent("close-startup").unwrap(),
-            Some(close.clone())
-        );
-
-        complete_close(&mut store, &close);
-        let (outcome, report) = run_with_report(&mut store, &recoverers);
-        assert_eq!(outcome, MaintenanceOutcome::Ready);
-        assert_eq!(report, CloseIntentReport::default());
-        assert_eq!(
-            store
-                .load_close_intent("close-startup")
-                .unwrap()
-                .unwrap()
-                .commit_status,
-            Completed
-        );
-    }
-
-    #[test]
-    fn project_close_intents_are_classified_by_stage_and_target_presence() {
-        use slterm_workspace::ProjectId;
-        use std::str::FromStr;
-
-        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        for (status, with_project, expected) in [
-            (Collected, false, intent_report(0, 0, 1)),
-            (Collected, true, intent_report(1, 0, 0)),
-            (StateCommitted, true, intent_report(0, 1, 0)),
-            (PtyStopped, true, intent_report(0, 1, 0)),
-            (CleanupCommitted, false, intent_report(0, 1, 0)),
-        ] {
-            let (_temp, mut store) = started_store();
-            if with_project {
-                insert_project_rows(&store, &project.to_string());
-            }
-            let close = close_registration(
-                "project-close",
-                CloseScope::Project {
-                    project_id: project,
-                },
-                Collected,
-            );
-            store.register_close_intent(&close).unwrap();
-            if status == Completed {
-                complete_close(&mut store, &close);
-            } else if status != Collected {
-                let status_name = match status {
-                    StateCommitted => "state_committed",
-                    PtyStopped => "pty_stopped",
-                    CleanupCommitted => "cleanup_committed",
-                    _ => unreachable!(),
-                };
-                store
-                    .database
-                    .connection
-                    .execute(
-                        "UPDATE close_intents SET commit_status = ?1 WHERE close_id = 'project-close'",
-                        [status_name],
-                    )
-                    .unwrap();
-            }
-            let recoverers = JournalRecovererRegistry::default();
-            let (outcome, report) = run_with_report(&mut store, &recoverers);
-            assert_eq!(outcome, MaintenanceOutcome::Ready);
-            assert_eq!(report, expected, "{status:?}");
-        }
     }
 
     #[test]

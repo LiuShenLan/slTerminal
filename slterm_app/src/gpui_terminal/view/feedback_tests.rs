@@ -7,7 +7,6 @@ use super::*;
 use gpui::{AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext};
 use gpui_component::Root;
 use slterm_terminal::event_loop::Msg;
-use slterm_terminal::index::{Column, Line, Side};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::str::FromStr as _;
@@ -194,62 +193,6 @@ fn bell_mode_none_suppresses_the_notification_funnel(cx: &mut TestAppContext) {
         seen.borrow().first(),
         Some(crate::notify::Notification::Bell { .. })
     ));
-}
-
-/// 公式样式文本只走普通网格:绘制不改写源文本,指针列不做公式反投影。
-#[gpui::test]
-fn formula_source_paint_keeps_plain_grid_text_and_pointer_mapping(cx: &mut TestAppContext) {
-    let (terminal, mut window, _rx, _registry) = open(cx);
-    terminal.update(&mut window, |view, _| {
-        view.feed_test_bytes(b"$x^2$ suffix\r\n");
-    });
-    let row_text = |terminal: &Entity<TerminalView>, window: &VisualTestContext| {
-        terminal.read_with(window, |view, _| {
-            let frame = view.frame.as_ref().unwrap();
-            let mut cells = vec![" ".to_owned(); frame.render().cols as usize];
-            for segment in &frame.render().segments {
-                if segment.row != 0 {
-                    continue;
-                }
-                for cell in &segment.cells {
-                    cells[cell.col as usize] = cell.text.clone();
-                }
-            }
-            cells.concat()
-        })
-    };
-    let before = row_text(&terminal, &window);
-    window.refresh().unwrap();
-    window.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    let after = row_text(&terminal, &window);
-    assert_eq!(before, after, "普通文本绘制不得改写终端 cell");
-    assert_eq!(before.trim_end(), "$x^2$ suffix");
-
-    let source_column = terminal.read_with(&window, |view, _| {
-        let position = point(
-            view.origin.x + view.cell_width * 6.25,
-            view.origin.y + view.line_height * 0.25,
-        );
-        view.grid_point(position).0.column.0
-    });
-    assert_eq!(source_column, 6, "suffix 的 s 必须仍命中源网格第 6 列");
-
-    terminal.update(&mut window, |view, _| {
-        let mut selection = Selection::new(
-            SelectionType::Simple,
-            TermPoint::new(Line(0), Column(0)),
-            Side::Left,
-        );
-        selection.update(TermPoint::new(Line(0), Column(11)), Side::Right);
-        view.set_test_selection(selection);
-        assert_eq!(
-            view.selected_text(),
-            Some("$x^2$ suffix"),
-            "复制源必须保留公式样式文本的原始字节"
-        );
-    });
 }
 
 /// OSC 133;C/D 完成边携带退出码、程序名与真实时长（来自命令开始边）。

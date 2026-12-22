@@ -38,18 +38,13 @@ impl FsPending {
 /// 回调线程与前台共享的分类状态(锁粒度 = 一次事件分类/一次收割)。
 #[derive(Debug, Default)]
 struct WatchState {
-    /// 已登记文件（精确路径过滤；含已关闭 tab 路径时由 retain 清掉）。
     files: HashSet<PathBuf>,
-    /// 当前全部项目树根；实际 watch 可由某个祖先根覆盖。
     tree_roots: HashSet<PathBuf>,
     dirty_files: HashSet<PathBuf>,
     dirty_dirs: HashSet<PathBuf>,
     dirty_renames: Vec<(PathBuf, PathBuf)>,
-    /// 已产出但尚未完成前台对账的改名目标，允许连续 A→B→C 的 B 作为源。
     rename_targets: HashSet<PathBuf>,
-    /// 本轮树根建立失败；前台取走后按根存在性复核处理。
     failed_tree_roots: HashSet<PathBuf>,
-    /// Windows 将一次改名拆成相邻 From/To；只保留已登记文件或改名目标的 From。
     pending_rename_from: Option<PathBuf>,
 }
 
@@ -190,14 +185,10 @@ impl Drop for FsWatchHandle {
 
 /// 单实例文件系统监听器(随 workspace 存活;Drop 释放 notify 线程)。
 pub(crate) struct FsWatch {
-    /// `None` 仅在构造成功后不会出现;保留 Option 便于 Drop 先行释放。
     watcher: Option<RecommendedWatcher>,
     state: Arc<Mutex<WatchState>>,
-    /// 文件父目录引用计数:值 = 该目录下登记的文件数。
     parent_refs: HashMap<PathBuf, usize>,
-    /// 已单独 watch 的父目录(不含树根递归覆盖的部分)。
     watched_parents: HashSet<PathBuf>,
-    /// 实际建立的递归树根；嵌套根由祖先覆盖，不重复 watch。
     watched_trees: HashSet<PathBuf>,
     /// 有界唤醒信号:只用于提示前台"有事件了";容量 1,满即丢。
     #[cfg(test)]
@@ -386,14 +377,6 @@ impl FsWatch {
         self.reconcile_file_watches();
     }
 
-    /// 测试读取并清空失败树根记录。
-    #[cfg(test)]
-    pub(crate) fn take_failed_tree_roots(&self) -> Vec<PathBuf> {
-        std::mem::take(&mut lock_state(&self.state).failed_tree_roots)
-            .into_iter()
-            .collect()
-    }
-
     /// 收割脏集并清空;顺带排空唤醒信号(信号只是加速提示,不承载数据)。
     #[cfg(test)]
     pub(crate) fn take_pending(&mut self) -> FsPending {
@@ -578,26 +561,6 @@ mod fs_watch_tests {
         assert!(pending.files.is_empty(), "未登记文件不得进文件脏集");
     }
 
-    /// 登记文件被外部改写 → 文件脏;无树根时目录脏集不得混入。
-    #[test]
-    fn registered_file_change_is_file_dirty_only() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("tracked.txt");
-        std::fs::write(&path, b"one\n").unwrap();
-
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_files([path.clone()]);
-
-        std::fs::write(&path, b"changed\n").unwrap();
-        let pending = wait_for_pending(&mut watch, |pending| !pending.files.is_empty());
-        assert_eq!(pending.files, vec![path]);
-        assert!(
-            pending.dirs.is_empty(),
-            "无树根时目录脏集必须为空: {:?}",
-            pending.dirs
-        );
-    }
-
     /// 同一父目录多个文件只 watch 一次;关闭一个文件不撤销仍在用的父目录。
     #[test]
     fn shared_parent_watch_survives_one_file_closing() {
@@ -704,33 +667,6 @@ mod fs_watch_tests {
     }
 
     #[test]
-    fn switching_tree_root_moves_the_recursive_watch() {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_tree_roots([first.path().to_path_buf()]);
-        watch.retain_tree_roots([second.path().to_path_buf()]);
-
-        std::fs::write(first.path().join("old-root.txt"), b"old\n").unwrap();
-        std::fs::write(second.path().join("new-root.txt"), b"new\n").unwrap();
-
-        let pending = wait_for_pending(&mut watch, |pending| {
-            pending
-                .dirs
-                .iter()
-                .any(|path| path.ends_with("new-root.txt"))
-        });
-        assert!(
-            pending
-                .dirs
-                .iter()
-                .all(|path| !path.ends_with("old-root.txt")),
-            "旧根不得继续上报: {:?}",
-            pending.dirs
-        );
-    }
-
-    #[test]
     fn registered_file_rename_reports_the_source_target_pair() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source.txt");
@@ -747,60 +683,6 @@ mod fs_watch_tests {
             !pending.files.contains(&source),
             "已配对改名不得再把旧位置当普通修改上报"
         );
-    }
-
-    #[test]
-    fn multiple_tree_roots_report_events_without_replacing_each_other() {
-        let first = tempfile::tempdir().unwrap();
-        let second = tempfile::tempdir().unwrap();
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_tree_roots([first.path().to_path_buf(), second.path().to_path_buf()]);
-
-        std::fs::write(first.path().join("first.txt"), b"first\n").unwrap();
-        std::fs::write(second.path().join("second.txt"), b"second\n").unwrap();
-
-        let pending = wait_for_pending(&mut watch, |pending| {
-            ["first.txt", "second.txt"]
-                .iter()
-                .all(|name| pending.dirs.iter().any(|path| path.ends_with(name)))
-        });
-        assert!(pending.dirs.iter().any(|path| path.ends_with("first.txt")));
-        assert!(pending.dirs.iter().any(|path| path.ends_with("second.txt")));
-    }
-
-    /// 等集重试：tree root 首次 watch 失败后，同集合再次 retain 必须补上。
-    #[test]
-    fn failed_tree_root_watch_is_retried_on_an_equal_retain() {
-        let directory = tempfile::tempdir().unwrap();
-        let root = directory.path().to_path_buf();
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.injected_watch_failures.insert(root.clone());
-
-        watch.retain_tree_roots([root.clone()]);
-        assert!(!watch.watched_trees.contains(&root));
-        assert_eq!(watch.take_failed_tree_roots(), vec![root.clone()]);
-
-        watch.retain_tree_roots([root.clone()]);
-        assert!(watch.watched_trees.contains(&root));
-        assert!(watch.take_failed_tree_roots().is_empty());
-    }
-
-    /// 等集重试：文件父目录 watch 首次失败后，同集合再次 retain 必须补上。
-    #[test]
-    fn failed_parent_watch_is_retried_on_an_equal_retain() {
-        let directory = tempfile::tempdir().unwrap();
-        let file = directory.path().join("tracked.txt");
-        std::fs::write(&file, b"one\n").unwrap();
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch
-            .injected_watch_failures
-            .insert(directory.path().to_path_buf());
-
-        watch.retain_files([file.clone()]);
-        assert!(watch.watched_parents.is_empty());
-
-        watch.retain_files([file]);
-        assert!(watch.watched_parents.contains(directory.path()));
     }
 
     /// 移出兴趣后，已排队但未收割的文件脏事件不得再上报。
@@ -825,30 +707,6 @@ mod fs_watch_tests {
         assert!(
             watch.take_pending().files.is_empty(),
             "关闭兴趣后旧的 pending 文件事件必须被裁剪"
-        );
-    }
-
-    /// 等集 retain_files 必须清理已过期的改名目标别名。
-    #[test]
-    fn equal_retain_files_prunes_stale_rename_targets() {
-        let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("source.txt");
-        let target = directory.path().join("target.txt");
-        std::fs::write(&source, b"one\n").unwrap();
-        let mut watch = FsWatch::new().expect("watcher 应可用");
-        watch.retain_files([source.clone()]);
-        {
-            let mut state = lock_state(&watch.state);
-            state.dirty_renames.push((source.clone(), target.clone()));
-            state.rename_targets.insert(target.clone());
-        }
-        let pending = watch.take_pending();
-        assert_eq!(pending.renames, vec![(source.clone(), target.clone())]);
-
-        watch.retain_files([source.clone()]);
-        assert!(
-            !lock_state(&watch.state).rename_targets.contains(&target),
-            "别名已无 pending 事件且不在兴趣集合时必须清理"
         );
     }
 

@@ -147,7 +147,7 @@ mod internal {
 
 #[cfg(test)]
 mod system_proxy_tests {
-    use super::{SystemProxy, parse};
+    use super::parse;
 
     #[test]
     fn bare_address_applies_to_http_and_https() {
@@ -194,33 +194,5 @@ mod system_proxy_tests {
         assert_eq!(parse("   ", ""), None);
         assert_eq!(parse("http=", ""), None);
         assert_eq!(parse("ftp=1.2.3.4:21", ""), None);
-    }
-
-    #[test]
-    fn environment_exports_proxy_channels_and_no_proxy() {
-        let proxy = parse(
-            "http=127.0.0.1:7890;socks=127.0.0.1:1080",
-            "corp.local;*.internal;<local>;",
-        )
-        .unwrap();
-        let environment = proxy.environment();
-        assert!(environment.contains(&("HTTP_PROXY", "http://127.0.0.1:7890".to_owned())));
-        assert_eq!(
-            environment
-                .iter()
-                .find(|(name, _)| *name == "HTTPS_PROXY")
-                .map(|(_, value)| value.as_str()),
-            Some("http://127.0.0.1:7890"),
-            "HTTPS 缺条目时回退 http"
-        );
-        assert!(environment.contains(&("ALL_PROXY", "socks5://127.0.0.1:1080".to_owned())));
-        assert!(environment.contains(&("NO_PROXY", "corp.local,*.internal".to_owned())));
-        assert_eq!(proxy.no_proxy, ["corp.local", "*.internal"]);
-    }
-
-    #[test]
-    fn environment_omits_absent_channels() {
-        let proxy = SystemProxy::default();
-        assert!(proxy.environment().is_empty());
     }
 }

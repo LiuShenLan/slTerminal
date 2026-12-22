@@ -30,7 +30,6 @@ pub(super) struct UpdatePrompt {
     stage: UpdateStage,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
-    /// 动作顺序：主操作、稍后提醒、跳过；默认稍后提醒。
     action_focus: super::modal_actions::ActionFocus,
 }
 

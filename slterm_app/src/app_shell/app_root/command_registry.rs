@@ -617,11 +617,6 @@ impl CommandRegistry {
             .map(|definition| (definition.action)())
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn terminal_definitions() -> &'static [CommandDefinition] {
-        &TERMINAL_DEFINITIONS
-    }
-
     pub(crate) fn register_bindings(cx: &mut App) {
         let mut definitions = BTreeSet::new();
         let mut bindings = BTreeSet::new();

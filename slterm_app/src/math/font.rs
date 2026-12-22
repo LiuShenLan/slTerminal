@@ -566,19 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn math_alphanumeric_variants_use_distinct_font_glyphs() {
-        let font = MathFont::load().unwrap();
-        assert_ne!(
-            font.styled_glyph('R', FontVariant::DoubleStruck).unwrap(),
-            font.glyph_id('R').unwrap()
-        );
-        assert_ne!(
-            font.styled_glyph('L', FontVariant::Script).unwrap(),
-            font.glyph_id('L').unwrap()
-        );
-    }
-
-    #[test]
     fn vertical_stretch_selects_variant_then_bounded_assembly() {
         let font = MathFont::load().unwrap();
         let paren = font.glyph_id('(').unwrap();

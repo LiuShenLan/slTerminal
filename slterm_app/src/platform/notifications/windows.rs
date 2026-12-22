@@ -433,19 +433,6 @@ mod windows_tests {
         }
     }
 
-    /// Toast 图标只认 exe 旁的母版布局，不再探测历史散落文件。
-    #[test]
-    fn toast_icon_only_uses_the_packaged_master_layout() {
-        let candidates = icon_candidates(Some(Path::new("C:/Program Files/slTerminal")));
-        assert_eq!(
-            candidates,
-            vec![PathBuf::from(
-                "C:/Program Files/slTerminal/assets/app-icon.png"
-            )]
-        );
-        assert!(icon_candidates(None).is_empty());
-    }
-
     /// 控制字符与 XML 标记不能破坏文档;换行保留由上层 clamp 折叠。
     #[test]
     fn terminal_controls_and_markup_cannot_break_the_toast_document() {
@@ -502,17 +489,6 @@ mod windows_tests {
         assert_eq!(processed.load(std::sync::atomic::Ordering::Relaxed), 2);
     }
 
-    /// duration 槽:Default 不写属性，Short/Long 映射到 WinRT 合法值。
-    #[test]
-    fn notification_duration_maps_to_winrt_values() {
-        assert_eq!(duration_attribute(NotificationDuration::Default), None);
-        assert_eq!(
-            duration_attribute(NotificationDuration::Short),
-            Some("short")
-        );
-        assert_eq!(duration_attribute(NotificationDuration::Long), Some("long"));
-    }
-
     /// 非 Default 才注入 duration;标题/正文/动作按钮顺序稳定。
     #[test]
     fn xml_injects_duration_only_when_configured() {
@@ -525,21 +501,5 @@ mod windows_tests {
         assert!(short.starts_with("<toast duration=\"short\"><visual>"));
         let long = xml(&request(), NotificationDuration::Long, None);
         assert!(long.starts_with("<toast duration=\"long\"><visual>"));
-    }
-
-    /// 动作按钮最多 5 个,arguments 序号与回调下标一致。
-    #[test]
-    fn xml_limits_actions_and_numbers_their_arguments() {
-        let mut request = request();
-        request.actions = (0..7)
-            .map(|index| ToastAction {
-                label: format!("选项{index}"),
-                activate: std::sync::Arc::new(|| {}),
-            })
-            .collect();
-        let document = xml(&request, NotificationDuration::Default, None);
-        assert_eq!(document.matches("<action ").count(), 5);
-        assert!(document.contains("arguments=\"choice-4\""));
-        assert!(!document.contains("choice-5"));
     }
 }

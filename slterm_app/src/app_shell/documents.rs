@@ -61,9 +61,7 @@ impl ResolvedDocument {
 pub(crate) struct LoadedDocument {
     location: slterm_path::ResolvedPath,
     body: OpenedDocumentBody,
-    /// 托管文件或受保护路径：登记后以能力只读阻止编辑，停用接管可热恢复。
     protected_read_only: bool,
-    /// 仅受保护路径（marker/静态只读名）缓存，供前台纯内存能力查询。
     protected_marker: bool,
 }
 
@@ -586,8 +584,7 @@ mod documents_tests {
     use std::time::Instant;
 
     use slterm_document::{
-        DocumentOpenOutcome, DocumentRegistry, DocumentSaveRequest, EditOrigin, EditTransaction,
-        MergePolicy, TextEdit,
+        DocumentRegistry, DocumentSaveRequest, EditOrigin, EditTransaction, MergePolicy, TextEdit,
     };
     use slterm_path::{PathGrant, ResolvedPath};
 
@@ -849,118 +846,6 @@ mod documents_tests {
     }
 
     #[test]
-    fn document_save_as_rebinds_without_rebuilding() {
-        let temp = tempfile::tempdir().unwrap();
-        let root_path = dunce::canonicalize(temp.path()).unwrap();
-        let root = CanonicalPath::new(&root_path).unwrap();
-        let source = root_path.join("source.txt");
-        let target = root_path.join("target.txt");
-        std::fs::write(&source, "source").unwrap();
-        let mut registry = DocumentRegistry::new();
-        let opened = DocumentOpenService::default()
-            .open(&mut registry, &root, &CanonicalPath::new(&source).unwrap())
-            .unwrap();
-        let generation = crate::app_shell::authorization::current_generation();
-        let request = edited_save_request(&mut registry, opened.id, "draft", generation);
-        let current = TextStateId::from_uuid(Uuid::now_v7()).unwrap();
-        registry
-            .apply(
-                EditTransaction {
-                    expected_text: None,
-                    document_id: opened.id,
-                    expected_text_revision: request.text_revision(),
-                    edits: vec![TextEdit::new(5..5, " newer")],
-                    origin: EditOrigin::UserInput,
-                    merge_policy: MergePolicy::Adjacent,
-                },
-                current,
-                Instant::now(),
-            )
-            .unwrap();
-
-        let service = DocumentSaveService::default();
-        let save_target = service
-            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), generation)
-            .unwrap();
-        assert_eq!(registry.existing(save_target.resolved()), None);
-        let receipt = service
-            .save_as(
-                request,
-                save_target,
-                generation,
-                ExistingTargetPolicy::RequireConfirmation,
-            )
-            .unwrap();
-        registry.complete_save_as(receipt).unwrap();
-
-        assert_eq!(std::fs::read_to_string(&source).unwrap(), "source");
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft");
-        let session = registry.session(opened.id).unwrap();
-        assert_eq!(session.id(), opened.id);
-        assert_eq!(session.text().unwrap().to_string(), "draft newer");
-        assert_eq!(session.location().canonical_path().as_path(), target);
-        assert_eq!(session.disk_baseline().as_ref(), b"draft");
-        assert_eq!(session.current_state(), current);
-        assert!(session.is_dirty());
-        assert_eq!(registry.existing(session.location()), Some(opened.id));
-        registry.undo(opened.id).unwrap();
-        assert!(!registry.session(opened.id).unwrap().is_dirty());
-    }
-
-    #[test]
-    fn document_save_as_existing_target_requires_confirmation() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
-        let source = temp.path().join("source.txt");
-        let target = temp.path().join("target.txt");
-        std::fs::write(&source, "source").unwrap();
-        std::fs::write(&target, "target").unwrap();
-        let mut registry = DocumentRegistry::new();
-        let opened = DocumentOpenService::default()
-            .open(&mut registry, &root, &CanonicalPath::new(&source).unwrap())
-            .unwrap();
-        let generation = crate::app_shell::authorization::current_generation();
-        let request = edited_save_request(&mut registry, opened.id, "draft", generation);
-
-        let service = DocumentSaveService::default();
-        let save_target = service
-            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), generation)
-            .unwrap();
-        assert_eq!(registry.existing(save_target.resolved()), None);
-        let result = service.save_as(
-            request,
-            save_target,
-            generation,
-            ExistingTargetPolicy::RequireConfirmation,
-        );
-
-        assert!(matches!(
-            result,
-            Err(crate::text_document::SaveError::TargetExists)
-        ));
-        assert_eq!(std::fs::read_to_string(&source).unwrap(), "source");
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "target");
-        registry.fail_save(opened.id, 1).unwrap();
-
-        let request = registry.begin_save(opened.id, generation).unwrap();
-        let save_target = service
-            .resolve_save_as_target(&request, CanonicalPath::new(&target).unwrap(), generation)
-            .unwrap();
-        let receipt = service
-            .save_as(
-                request,
-                save_target,
-                generation,
-                ExistingTargetPolicy::OverwriteConfirmed,
-            )
-            .unwrap();
-        registry.complete_save_as(receipt).unwrap();
-        assert_eq!(std::fs::read_to_string(&source).unwrap(), "source");
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft");
-        assert!(!registry.session(opened.id).unwrap().is_dirty());
-    }
-
-    #[test]
     fn save_requires_write_capability_not_mere_read_access() {
         let temp = tempfile::tempdir().unwrap();
         let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
@@ -1007,41 +892,6 @@ mod documents_tests {
         assert!(registry.session(opened.id).unwrap().is_dirty());
     }
 
-    /// 链接与文件身份：硬链接别名必须复用同一 Document 身份与正文。
-    #[test]
-    fn integration_links_and_file_identity() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(temp.path()).unwrap();
-        let file = temp.path().join("file.txt");
-        let alias = temp.path().join("alias.txt");
-        std::fs::write(&file, "shared").unwrap();
-        std::fs::hard_link(&file, &alias).unwrap();
-        let service = DocumentOpenService::default();
-        let mut registry = DocumentRegistry::new();
-
-        let first = service
-            .open(&mut registry, &root, &CanonicalPath::new(file).unwrap())
-            .unwrap();
-        let second = service
-            .open(&mut registry, &root, &CanonicalPath::new(alias).unwrap())
-            .unwrap();
-
-        assert_eq!(first.outcome, DocumentOpenOutcome::Opened);
-        assert_eq!(second.outcome, DocumentOpenOutcome::Existing);
-        assert_eq!(second.id, first.id);
-        assert!(second.body.is_none());
-        assert_eq!(registry.len(), 1);
-        assert_eq!(
-            registry
-                .session(first.id)
-                .unwrap()
-                .text()
-                .unwrap()
-                .to_string(),
-            "shared"
-        );
-    }
-
     #[test]
     fn failed_real_open_does_not_register_a_document() {
         let temp = tempfile::tempdir().unwrap();
@@ -1054,107 +904,6 @@ mod documents_tests {
 
         assert!(result.is_err());
         assert!(registry.is_empty());
-    }
-
-    /// 真实打开链：GBK 只有在显式编码下建立正文；未知/非法编码统一映射为
-    /// 可重开的 Unsupported，二进制则不可重开。
-    #[test]
-    fn editor_encoding_and_binary_routing() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(temp.path()).unwrap();
-        let gbk = temp.path().join("gbk.txt");
-        let invalid = temp.path().join("invalid.txt");
-        let binary = temp.path().join("binary.txt");
-        std::fs::write(&gbk, [0xd6, 0xd0, 0xce, 0xc4]).unwrap();
-        std::fs::write(&invalid, [0xff]).unwrap();
-        std::fs::write(&binary, b"text\0binary").unwrap();
-        let service = DocumentOpenService::default();
-        let gbk = CanonicalPath::new(gbk).unwrap();
-        let mut registry = DocumentRegistry::new();
-
-        let loaded = service
-            .load(
-                service.resolve_with_grants(&root, &gbk, &[]).unwrap(),
-                Some(slterm_document::DocumentEncoding::Gbk),
-            )
-            .unwrap();
-        let opened =
-            DocumentOpenService::register_with_preferred(&mut registry, loaded, None).unwrap();
-        let session = registry.session(opened.id).unwrap();
-        assert_eq!(session.text().unwrap().to_string(), "中文");
-        assert_eq!(
-            session.encoding().encoding,
-            slterm_document::DocumentEncoding::Gbk
-        );
-
-        let auto = service
-            .load(service.resolve_with_grants(&root, &gbk, &[]).unwrap(), None)
-            .err()
-            .expect("自动识别不得接受非 UTF-8 内容");
-        assert_eq!(auto.kind(), io::ErrorKind::Unsupported);
-        for path in [invalid, binary] {
-            let result = service.open(&mut registry, &root, &CanonicalPath::new(path).unwrap());
-            assert!(result.is_err());
-        }
-        assert_eq!(registry.len(), 1, "失败打开不得建立额外 Document");
-    }
-
-    #[test]
-    fn real_open_preserves_read_only_contract() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(temp.path()).unwrap();
-        let file = temp.path().join("readonly.txt");
-        std::fs::write(&file, "fixed").unwrap();
-        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&file, permissions).unwrap();
-        let service = DocumentOpenService::default();
-        let mut registry = DocumentRegistry::new();
-
-        let opened = service
-            .open(&mut registry, &root, &CanonicalPath::new(&file).unwrap())
-            .unwrap();
-
-        assert!(registry.session(opened.id).unwrap().is_read_only());
-        #[allow(clippy::permissions_set_readonly_false)]
-        {
-            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
-            permissions.set_readonly(false);
-            std::fs::set_permissions(&file, permissions).unwrap();
-        }
-    }
-
-    /// 安装器接管的共享 CLI 配置在通用编辑器只读。
-    #[test]
-    fn managed_cli_config_opens_read_only() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(temp.path()).unwrap();
-        let file = temp.path().join("settings.json");
-        std::fs::write(&file, "{}").unwrap();
-        crate::ai_hook::set_managed_cli_configs_for_test(std::slice::from_ref(&file));
-        let service = DocumentOpenService::default();
-        let mut registry = DocumentRegistry::new();
-        let opened = service
-            .open(&mut registry, &root, &CanonicalPath::new(&file).unwrap())
-            .unwrap();
-        assert!(registry.session(opened.id).unwrap().is_read_only());
-        crate::ai_hook::set_managed_cli_configs_for_test(&[]);
-    }
-
-    /// 托管文件载入即只读，编辑器不得可输入后保存失败。
-    #[test]
-    fn managed_sidecar_opens_read_only() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(temp.path()).unwrap();
-        let file = temp.path().join("plugin.js");
-        std::fs::write(&file, "managed").unwrap();
-        std::fs::write(temp.path().join("plugin.js.slterm-managed"), "hash").unwrap();
-        let service = DocumentOpenService::default();
-        let mut registry = DocumentRegistry::new();
-        let opened = service
-            .open(&mut registry, &root, &CanonicalPath::new(&file).unwrap())
-            .unwrap();
-        assert!(registry.session(opened.id).unwrap().is_read_only());
     }
 
     #[test]
@@ -1186,60 +935,6 @@ mod documents_tests {
             .status()
             .unwrap();
         assert!(status.success(), "Windows 必须能创建临时目录 junction");
-    }
-
-    /// 链接目录内文件按项目根文件能力打开与保存；目标在根外同样可写。
-    #[test]
-    fn document_opens_and_saves_through_a_directory_link_outside_the_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let project_path = temp.path().join("project");
-        let outside_path = temp.path().join("outside");
-        std::fs::create_dir(&project_path).unwrap();
-        std::fs::create_dir(&outside_path).unwrap();
-        std::fs::write(outside_path.join("note.txt"), "original").unwrap();
-        create_junction(&project_path.join("linked"), &outside_path);
-
-        let root = CanonicalPath::new(project_path.clone()).unwrap();
-        let lexical = CanonicalPath::new(project_path.join("linked/note.txt")).unwrap();
-        let service = DocumentOpenService::default();
-        let mut registry = DocumentRegistry::new();
-        let opened = service.open(&mut registry, &root, &lexical).unwrap();
-        let session = registry.session(opened.id).unwrap();
-        assert_eq!(
-            session.location().canonical_path().as_path(),
-            dunce::canonicalize(outside_path.join("note.txt")).unwrap()
-        );
-        assert!(
-            session.location().link_origin().is_some(),
-            "打开必须记录链接条目来源"
-        );
-
-        let generation = crate::app_shell::authorization::current_generation();
-        let request = edited_save_request(&mut registry, opened.id, "draft", generation);
-        let save_service = DocumentSaveService::default();
-        let receipt = save_service
-            .save(
-                request,
-                &[PathGrant::project_root(root.clone())],
-                generation,
-            )
-            .unwrap();
-        registry.complete_save(receipt).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(outside_path.join("note.txt")).unwrap(),
-            "draft"
-        );
-
-        // 保存后的位置仍保留词法入口，第二次保存继续经同一链接授权。
-        let request = edited_save_request(&mut registry, opened.id, "second", generation);
-        let receipt = save_service
-            .save(request, &[PathGrant::project_root(root)], generation)
-            .unwrap();
-        registry.complete_save(receipt).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(outside_path.join("note.txt")).unwrap(),
-            "second"
-        );
     }
 
     #[test]

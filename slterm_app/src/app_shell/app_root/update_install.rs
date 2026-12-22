@@ -17,11 +17,8 @@ use crate::update_download::handoff::UpdateInstallGuard;
 /// 预约安装的启动结果：脏正文决定期间预约必须保留。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateInstallStart {
-    /// 关闭已开始或同步完成，预约保持待定。
     Started,
-    /// 尚缺正文决定；预约保留，等待用户在决定面完成后继续。
     NeedsDecision,
-    /// 关闭被明确拒绝且未开出决定面；预约已撤销。
     Rejected,
 }
 

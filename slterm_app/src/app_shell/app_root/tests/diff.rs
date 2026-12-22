@@ -1,54 +1,10 @@
 use std::str::FromStr as _;
 
-use gpui::{Entity, Focusable as _, TestAppContext};
-use slterm_document::{DocumentId, RepoPath, RepositoryBinding};
+use gpui::{Entity, TestAppContext};
+use slterm_document::{DocumentId, RepositoryBinding};
 
-use super::super::diff::{DiffOpenRequest, DiffView};
 use super::super::panel_host::PanelContent;
 use super::*;
-
-pub(super) fn open_diff(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    document_id: DocumentId,
-    binding: &RepositoryBinding,
-    path: &str,
-) -> PanelId {
-    open_diff_at(root, window, document_id, binding, path, None)
-}
-
-fn open_diff_at(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    document_id: DocumentId,
-    binding: &RepositoryBinding,
-    path: &str,
-    target_line: Option<(crate::app_shell::text_view::DiffLineSide, usize)>,
-) -> PanelId {
-    open_diff_in(
-        root,
-        window,
-        DiffOpenRequest {
-            project_id: project_id(PROJECT_A),
-            target_group: Some(group_id(GROUP_A)),
-            document_id,
-            binding: binding.clone(),
-            path: RepoPath::from_str(path).unwrap(),
-            focus: true,
-            target_line,
-        },
-    )
-}
-
-fn open_diff_in(
-    root: &Entity<AppRoot>,
-    window: &mut VisualTestContext,
-    request: DiffOpenRequest,
-) -> PanelId {
-    window
-        .update(|window, cx| root.update(cx, |root, cx| root.open_diff(request, window, cx)))
-        .unwrap()
-}
 
 fn persist_diff_layout(
     paths: &AppPaths,
@@ -106,33 +62,6 @@ fn assert_diff_recovery_placeholder(
     });
     assert_eq!((panel_count, recovery_count), (2, 2));
     assert!(window.debug_bounds(selector).is_some());
-}
-
-pub(super) fn diff_view(
-    root: &Entity<AppRoot>,
-    panel: PanelId,
-    cx: &TestAppContext,
-) -> Entity<DiffView> {
-    diff_view_in(root, panel, PROJECT_A, cx)
-}
-
-fn diff_view_in(
-    root: &Entity<AppRoot>,
-    panel: PanelId,
-    project: &str,
-    cx: &TestAppContext,
-) -> Entity<DiffView> {
-    root.read_with(cx, |root, cx| {
-        root.projects[&project_id(project)]
-            .read(cx)
-            .panels
-            .get(&panel)
-            .and_then(|panel| match &panel.content {
-                PanelContent::Diff(view) => Some(view.clone()),
-                _ => None,
-            })
-            .unwrap()
-    })
 }
 
 include!("diff/recovery.rs");

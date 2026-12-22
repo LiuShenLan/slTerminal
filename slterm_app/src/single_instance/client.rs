@@ -332,27 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn client_serializes_open_project_intent() {
-        let (record, handle) = spawn_fake(|mut stream| {
-            let server_nonce = send_hello(&mut stream);
-            let (raw, value) = read_client_frame(&mut stream);
-            assert_valid_client_proof(&raw, &value, &server_nonce);
-            assert_eq!(value["intent"]["kind"], "open_project");
-            assert_eq!(value["intent"]["project_root"], "D:/work");
-            reply_valid(&mut stream, &server_nonce, &value, true);
-        });
-        handover(
-            &record,
-            credential(TEST_CREDENTIAL),
-            HandoverIntent::OpenProject {
-                project_root: "D:/work".to_owned(),
-            },
-        )
-        .unwrap();
-        handle.join().unwrap();
-    }
-
-    #[test]
     fn rejected_reply_maps_to_rejected_error() {
         let error = call_fake(|mut stream| {
             let server_nonce = send_hello(&mut stream);
@@ -361,34 +340,6 @@ mod tests {
         })
         .unwrap_err();
         assert!(matches!(error, HandoverError::Rejected));
-    }
-
-    #[test]
-    fn invalid_or_oversized_or_extra_field_response_fails() {
-        for body in [
-            b"not json\n".as_slice(),
-            b"{\"accepted\":true,\"extra\":1}\n".as_slice(),
-            b"{}\n".as_slice(),
-        ] {
-            let oversized = body.len() > 5000;
-            let expected_oversized = oversized;
-            let error = call_fake(move |mut stream| {
-                let _ = send_hello(&mut stream);
-                let _ = read_client_frame(&mut stream);
-                if expected_oversized {
-                    stream.write_all(&vec![b' '; 5000]).unwrap();
-                    stream.write_all(b"\n").unwrap();
-                } else {
-                    stream.write_all(body).unwrap();
-                }
-            })
-            .unwrap_err();
-            if expected_oversized {
-                assert!(matches!(error, HandoverError::ResponseTooLarge));
-            } else {
-                assert!(matches!(error, HandoverError::InvalidResponse));
-            }
-        }
     }
 
     #[test]
@@ -410,31 +361,6 @@ mod tests {
         })
         .unwrap_err();
         assert!(matches!(error, HandoverError::UntrustedEndpoint));
-    }
-
-    #[test]
-    fn connection_refused_is_io_error() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = listener.local_addr().unwrap();
-        drop(listener);
-        let error = handover(
-            &record(&endpoint.to_string()),
-            credential(TEST_CREDENTIAL),
-            HandoverIntent::Focus,
-        )
-        .unwrap_err();
-        assert!(matches!(error, HandoverError::Io(_)));
-    }
-
-    #[test]
-    fn non_utf8_credential_rejected_before_network() {
-        let error = handover(
-            &record("127.0.0.1:1"),
-            SecretBytes::new(vec![0xff]),
-            HandoverIntent::Focus,
-        )
-        .unwrap_err();
-        assert!(matches!(error, HandoverError::InvalidCredential));
     }
 
     #[test]

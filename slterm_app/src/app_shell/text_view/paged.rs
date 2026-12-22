@@ -306,11 +306,6 @@ impl PagedTextView {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn is_closed_for_test(&self) -> bool {
-        self.closed
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn view_state_dirty_for_test(&self) -> bool {
         self.view_state_dirty
     }

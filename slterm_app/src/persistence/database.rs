@@ -22,7 +22,6 @@ pub(crate) enum DatabaseError {
     WrongApplication,
     IncompatibleSchema,
     Corrupt,
-    /// 已解码行不属于当前封闭枚举或约束。
     InvalidData,
     StorageContract,
     BackupTargetExists,

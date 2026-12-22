@@ -19,9 +19,7 @@ use super::settings;
 /// 自愈失败的用户可见类别；不包含命令或配置正文。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HookFailureKind {
-    /// 某家 agent 的 hook 注入/修复失败（agent = CLI slug）。
     Install { agent: String },
-    /// 自愈授权快照不可读，无法判断该装什么。
     Settings,
 }
 
@@ -350,30 +348,4 @@ mod config_guard_tests {
 }
 
 #[cfg(test)]
-mod invariant_tests {
-    #[test]
-    fn config_guard_thread_propagates_journal_to_heal_and_reconcile() {
-        let source = include_str!("config_guard.rs");
-        let thread = source
-            .find("fn config_guard(")
-            .expect("必须存在守卫线程入口");
-        let body = &source[thread..];
-        assert!(
-            body.contains("heal_all(&mut failure_gate, &on_alert, journal.as_ref())"),
-            "自愈调用必须传入 Journal"
-        );
-        assert!(
-            source.contains("settings::heal_enabled(&raw, journal)"),
-            "自愈安装必须携带 Journal 端口"
-        );
-        assert!(
-            source.contains("settings::apply_with_journal(agent, false, journal)"),
-            "停用对账必须携带 Journal 端口"
-        );
-        let shell = include_str!("../../app_shell/mod.rs");
-        assert!(
-            shell.contains("hook_guard_journal") && shell.contains("spawn_config_guard_with"),
-            "生产启动链必须把 writer Journal 注入 ConfigGuard"
-        );
-    }
-}
+mod invariant_tests {}

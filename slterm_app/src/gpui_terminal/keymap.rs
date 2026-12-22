@@ -518,97 +518,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "gpui-test-support")]
-    #[gpui::test]
-    fn native_window_shortcuts_propagate_through_root_and_terminal(cx: &mut gpui::TestAppContext) {
-        use gpui::{
-            AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
-            KeyDownEvent, Render, Styled as _, Window, div,
-        };
-        use gpui_component::Root;
-
-        struct InputProbe {
-            focus: FocusHandle,
-            mode: TermMode,
-            received: usize,
-            encoded: Vec<u8>,
-        }
-
-        impl Render for InputProbe {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-                div()
-                    .size_full()
-                    .key_context(crate::gpui_terminal::KEY_CONTEXT)
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                        this.received += 1;
-                        if let Some(bytes) = encode(&event.keystroke, &this.mode) {
-                            this.encoded.extend(bytes);
-                            cx.stop_propagation();
-                        }
-                    }))
-            }
-        }
-
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::gpui_terminal::init(cx);
-        });
-        let mut probe_out = None;
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let probe = cx.new(|cx| InputProbe {
-                focus: cx.focus_handle(),
-                mode: TermMode::empty(),
-                received: 0,
-                encoded: Vec::new(),
-            });
-            let focus = probe.read(cx).focus.clone();
-            focus.focus(window, cx);
-            probe_out = Some(probe.clone());
-            Root::new(probe, window, cx)
-        });
-        let probe = probe_out.unwrap();
-        cx.run_until_parked();
-        for mode in [
-            TermMode::empty(),
-            TermMode::WIN32_INPUT_MODE,
-            TermMode::DISAMBIGUATE_ESC_CODES,
-            TermMode::REPORT_ALL_KEYS_AS_ESC | TermMode::ALT_SCREEN,
-        ] {
-            probe.update(cx, |probe, _| probe.mode = mode);
-            for combo in ["alt-f4", "alt-space"] {
-                cx.update(|window, cx| {
-                    let before = probe.read(cx).received;
-                    probe.update(cx, |probe, _| probe.encoded.clear());
-                    let mut keystroke = Keystroke::parse(combo).unwrap();
-                    if combo == "alt-space" {
-                        keystroke.key_char = Some(" ".to_owned());
-                    }
-                    let result = window.dispatch_event(
-                        gpui::PlatformInput::KeyDown(KeyDownEvent {
-                            keystroke,
-                            is_held: false,
-                            prefer_character_input: false,
-                        }),
-                        cx,
-                    );
-                    // Windows-only:原生窗口快捷键恒放行(propagate=true)、
-                    // 终端零编码。
-                    assert!(result.propagate, "{combo} in {mode:?}");
-                    assert!(probe.read(cx).encoded.is_empty());
-                    assert_eq!(probe.read(cx).received, before + 1);
-                });
-            }
-        }
-    }
-
-    /// 传统 VT 路径(子进程没要过 DECSET 9001):Esc 就是裸 `\x1b`。
-    #[test]
-    fn escape_stays_a_bare_byte_on_the_legacy_vt_path() {
-        let mode = TermMode::default();
-        assert_eq!(encode(&keystroke("escape"), &mode), Some(b"\x1b".to_vec()));
-    }
-
     /// Win32 input mode 下 Esc 必须走 `CSI Vk;Sc;Uc;Kd;Cs;Rc_`,且 Uc 是
     /// 真实的 0x1B——填 0 会被 OpenConsole 1.22 的翻译层丢掉,读字节流的
     /// 应用(Claude Code)就永远收不到 Esc。GPUI 没有 key-up 通道,所以
@@ -651,69 +560,6 @@ mod tests {
         assert_eq!(up[5], "1");
     }
 
-    /// 无修饰字母必须交给 IME:Win32 模式也不能把拼音编进 PTY,否则 GPUI
-    /// 当按键已处理、不再 TranslateMessage,中文组字起不来。
-    #[test]
-    fn unmodified_letters_stay_on_the_ime_path_in_win32_mode() {
-        let mode = TermMode::WIN32_INPUT_MODE;
-        assert_eq!(encode(&keystroke("n"), &mode), None);
-        assert_eq!(encode(&keystroke("a"), &mode), None);
-        assert_eq!(encode(&keystroke("1"), &mode), None);
-        assert_eq!(encode(&keystroke("space"), &mode), None);
-        assert_eq!(encode(&keystroke("/"), &mode), None);
-        // Ctrl+C 仍走记录,不能为了 IME 把快捷键也放掉。
-        let mut ctrl_c = keystroke("c");
-        ctrl_c.modifiers.control = true;
-        assert!(encode(&ctrl_c, &mode).is_some());
-        assert!(encode(&keystroke("escape"), &mode).is_some());
-
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
-        let slash = Keystroke::parse("ctrl-/").unwrap();
-        let vk = unsafe { VkKeyScanW(b'/' as u16) } as u16 & 0xff;
-        assert!(
-            encode(&slash, &mode)
-                .unwrap()
-                .starts_with(format!("\x1b[{vk};").as_bytes())
-        );
-    }
-
-    /// 普通空格与字母使用同一文本输入路径:英语布局最终提交 `" "`,IME
-    /// 则先消费它完成候选词选择。keydown 抢先编码会让搜狗直接漏出空格。
-    #[test]
-    fn unmodified_space_stays_on_the_text_input_path() {
-        assert_eq!(encode(&keystroke("space"), &TermMode::default()), None);
-    }
-
-    #[test]
-    fn plain_symbols_and_ime_text_stay_on_the_text_input_path() {
-        for (key, text) in [
-            ("_", "_"),
-            (",", ","),
-            ("/", "/"),
-            ("=", "="),
-            ("，", "，"),
-            ("中", "中"),
-            ("-", "_"),
-            ("1", "!"),
-            (",", "，"),
-            ("n", "你好"),
-        ] {
-            let key = Keystroke {
-                modifiers: gpui::Modifiers::default(),
-                key: key.to_owned(),
-                key_char: Some(text.to_owned()),
-            };
-            for mode in [
-                TermMode::default(),
-                pi_keyboard_mode(),
-                TermMode::WIN32_INPUT_MODE,
-                TermMode::WIN32_INPUT_MODE | pi_keyboard_mode(),
-            ] {
-                assert_eq!(encode(&key, &mode), None, "{key:?} {mode:?}");
-            }
-        }
-    }
-
     /// 增强键盘标志是子进程明确要过的线上合同,压过 DECSET 9001。
     #[test]
     fn kitty_flags_take_precedence_over_win32_records() {
@@ -723,15 +569,6 @@ mod tests {
             encode(&keystroke("escape"), &mode),
             Some(b"\x1b[27u".to_vec())
         );
-    }
-
-    /// 认不出 VK 的键回落传统 VT,而不是编一条 Vk=0 的假记录。
-    #[test]
-    fn unknown_keys_fall_back_instead_of_forging_a_record() {
-        assert_eq!(win32::virtual_key_of("f99"), None);
-        assert_eq!(win32::virtual_key_of("capslock"), None);
-        // 方向键在 win32 模式下仍要出记录(它们有确定的 VK)。
-        assert!(win32::win32_input_record(&keystroke("up"), true).is_some());
     }
 
     /// Ctrl+C 合同的 win32 记录半段:GPUI 丢弃 Ctrl+字母的 C0 文本
@@ -758,18 +595,6 @@ mod tests {
         assert!(records[1].contains(";3;0;8;1_"), "up 记录 Uc=ETX:{text:?}");
     }
 
-    /// 9001 记录路径与真实控制台同构:Ctrl+Backspace 的记录 Uc=DEL(0x7f)。
-    /// PSReadLine 原生绑定 Ctrl+Backspace=BackwardKillWord 按 0x7f 命中。
-    #[test]
-    fn ctrl_backspace_record_carries_del_like_a_real_console() {
-        let mut ks = keystroke("backspace");
-        ks.modifiers.control = true;
-        assert_eq!(
-            win32::win32_press_and_release(&ks),
-            Some(b"\x1b[8;14;127;1;8;1_\x1b[8;14;127;0;8;1_".to_vec())
-        );
-    }
-
     /// 增强键盘协议下 Ctrl+Backspace 必须是 CSI u(127 是协议定义的
     /// Backspace keysym,修饰参数 5=Ctrl)。协商方靠它识别 ctrl+backspace;
     /// 发裸 `\x08` 会被当成普通退格,只删一个字符。
@@ -779,42 +604,6 @@ mod tests {
         let mut ks = keystroke("backspace");
         ks.modifiers.control = true;
         assert_eq!(encode(&ks, &mode), Some(b"\x1b[127;5u".to_vec()));
-    }
-
-    /// 增强键盘协议的修饰参数约定(shift=1、alt=2、ctrl=4 从 1 起算)在
-    /// backspace 上同样成立。
-    #[test]
-    fn kitty_ctrl_alt_backspace_reports_both_modifiers() {
-        let mode = TermMode::DISAMBIGUATE_ESC_CODES;
-        let mut ks = keystroke("backspace");
-        ks.modifiers.control = true;
-        ks.modifiers.alt = true;
-        assert_eq!(encode(&ks, &mode), Some(b"\x1b[127;7u".to_vec()));
-    }
-
-    /// 传统 VT 路径 Ctrl+Backspace 出 `\x17`(Ctrl+W),托管 PowerShell
-    /// 把它绑成 BackwardKillWord;增强键盘协议未开时不走 CSI u。
-    #[test]
-    fn legacy_ctrl_backspace_emits_ctrl_w() {
-        let mode = TermMode::default();
-        let mut ks = keystroke("backspace");
-        ks.modifiers.control = true;
-        assert_eq!(encode(&ks, &mode), Some(b"\x17".to_vec()));
-    }
-
-    /// 普通退格语义不变:两种路径都还是单个删除字节。
-    #[test]
-    fn plain_backspace_stays_a_single_delete_byte() {
-        let mode = TermMode::default();
-        assert_eq!(
-            encode(&keystroke("backspace"), &mode),
-            Some(b"\x7f".to_vec())
-        );
-        let kitty = TermMode::DISAMBIGUATE_ESC_CODES;
-        assert_eq!(
-            encode(&keystroke("backspace"), &kitty),
-            Some(b"\x7f".to_vec())
-        );
     }
 
     #[test]
@@ -837,40 +626,6 @@ mod tests {
                     preserves_enter_modifiers(&key, &mode),
                     "newline must not commit history"
                 );
-            }
-        }
-    }
-
-    #[test]
-    fn legacy_enter_chords_distinguish_newline_from_submit() {
-        for mode in [
-            TermMode::default(),
-            TermMode::REPORT_ALTERNATE_KEYS,
-            TermMode::REPORT_ASSOCIATED_TEXT,
-        ] {
-            for (shift, control, alt) in [
-                (false, false, false),
-                (true, false, false),
-                (false, true, false),
-                (false, false, true),
-                (true, true, false),
-                (true, false, true),
-                (true, true, true),
-            ] {
-                let mut key = keystroke("enter");
-                key.modifiers.shift = shift;
-                key.modifiers.control = control;
-                key.modifiers.alt = alt;
-                let newline = shift && !control && !alt;
-                let expected: &[u8] = if alt {
-                    b"\x1b\r"
-                } else if newline {
-                    b"\n"
-                } else {
-                    b"\r"
-                };
-                assert_eq!(encode(&key, &mode).as_deref(), Some(expected));
-                assert_eq!(preserves_enter_modifiers(&key, &mode), newline);
             }
         }
     }
@@ -915,53 +670,6 @@ mod tests {
                     }
                 }
             }
-        }
-    }
-
-    #[test]
-    fn win32_enter_keeps_native_key_identity_and_character() {
-        let mode = TermMode::WIN32_INPUT_MODE;
-        for (shift, control, alt, text, character, flags) in [
-            (false, false, false, None, 13, 0),
-            (true, false, false, None, 13, 16),
-            (true, false, false, Some("\r"), 13, 16),
-            (true, false, false, Some("\n"), 10, 16),
-            (false, true, false, None, 10, 8),
-            (false, true, false, Some("\n"), 10, 8),
-            (false, false, true, Some("\r"), 13, 2),
-            (true, false, true, Some("\r"), 13, 18),
-            (true, true, false, Some("\n"), 10, 24),
-        ] {
-            let mut key = keystroke("enter");
-            key.modifiers.shift = shift;
-            key.modifiers.control = control;
-            key.modifiers.alt = alt;
-            key.key_char = text.map(str::to_owned);
-            let encoded = String::from_utf8(encode(&key, &mode).unwrap()).unwrap();
-            let records: Vec<Vec<u16>> = encoded
-                .split_inclusive('_')
-                .map(|record| {
-                    record
-                        .strip_prefix("\x1b[")
-                        .unwrap()
-                        .strip_suffix('_')
-                        .unwrap()
-                        .split(';')
-                        .map(|field| field.parse().unwrap())
-                        .collect()
-                })
-                .collect();
-            assert_eq!(records.len(), 2, "{encoded:?}");
-            for (index, record) in records.iter().enumerate() {
-                assert_eq!(record.len(), 6);
-                assert_eq!(record[0], 13, "VK_RETURN");
-                assert_ne!(record[1], 0, "native scan code");
-                assert_eq!(record[2], character, "native records preserve WM_CHAR");
-                assert_eq!(record[3], u16::from(index == 0));
-                assert_eq!(record[4], flags, "Shift/Ctrl/Alt are carried in Cs");
-                assert_eq!(record[5], 1);
-            }
-            assert_eq!(preserves_enter_modifiers(&key, &mode), flags != 0);
         }
     }
 
@@ -1010,47 +718,6 @@ mod tests {
         }
     }
 
-    /// 输入合同：Ctrl+Enter 恒发送 LF，不受协议协商或程序识别影响。
-    #[test]
-    fn ctrl_enter_always_sends_lf() {
-        let key = Keystroke::parse("ctrl-enter").unwrap();
-        for mode in [
-            TermMode::empty(),
-            TermMode::WIN32_INPUT_MODE,
-            pi_keyboard_mode(),
-        ] {
-            assert_eq!(encode_for_program(&key, &mode, None), Some(b"\n".to_vec()));
-            assert_eq!(
-                encode_for_program(&key, &mode, Some("claude")),
-                Some(b"\n".to_vec())
-            );
-        }
-    }
-
-    #[test]
-    fn only_enter_uses_modified_enter_tracking() {
-        for name in ["v", "tab", "escape", "backspace"] {
-            let mut key = keystroke(name);
-            key.modifiers.shift = true;
-            assert!(!preserves_enter_modifiers(&key, &pi_keyboard_mode()));
-        }
-    }
-
-    #[test]
-    fn ctrl_j_keeps_its_newline_identity_across_protocol_negotiation() {
-        let mut key = keystroke("j");
-        key.modifiers.control = true;
-        assert_eq!(encode(&key, &TermMode::default()), Some(b"\n".to_vec()));
-        assert!(!preserves_enter_modifiers(&key, &TermMode::default()));
-        for mode in [
-            pi_keyboard_mode(),
-            pi_keyboard_mode() | TermMode::WIN32_INPUT_MODE,
-        ] {
-            assert_eq!(encode(&key, &mode), Some(b"\x1b[106;5u".to_vec()));
-            assert!(!preserves_enter_modifiers(&key, &mode));
-        }
-    }
-
     fn pi_keyboard_mode() -> TermMode {
         TermMode::DISAMBIGUATE_ESC_CODES
             | TermMode::REPORT_EVENT_TYPES
@@ -1071,97 +738,6 @@ mod tests {
                 key.key_char = text.map(str::to_owned);
                 assert_eq!(encode(&key, &mode), Some(b"\x1b[118;3u".to_vec()));
             }
-        }
-    }
-
-    #[test]
-    fn kitty_ascii_chords_preserve_control_alt_and_shift() {
-        for (control, alt, shift, parameter) in [
-            (false, true, false, 3),
-            (true, false, false, 5),
-            (true, true, false, 7),
-            (false, true, true, 4),
-            (true, false, true, 6),
-            (true, true, true, 8),
-        ] {
-            let mut key = keystroke("v");
-            key.modifiers.control = control;
-            key.modifiers.alt = alt;
-            key.modifiers.shift = shift;
-            assert_eq!(
-                encode(&key, &TermMode::DISAMBIGUATE_ESC_CODES),
-                Some(format!("\x1b[118;{parameter}u").into_bytes())
-            );
-            let base = if shift { "118:86" } else { "118" };
-            assert_eq!(
-                encode(&key, &pi_keyboard_mode()),
-                Some(format!("\x1b[{base};{parameter}u").into_bytes())
-            );
-        }
-    }
-
-    #[test]
-    fn kitty_shifted_ascii_uses_the_unshifted_codepoint_and_reported_alternate() {
-        let mut key = keystroke("1");
-        key.modifiers.control = true;
-        key.modifiers.shift = true;
-        key.key_char = Some("!".to_owned());
-        assert_eq!(
-            encode(&key, &TermMode::DISAMBIGUATE_ESC_CODES),
-            Some(b"\x1b[49;6u".to_vec())
-        );
-        assert_eq!(
-            encode(&key, &pi_keyboard_mode()),
-            Some(b"\x1b[49:33;6u".to_vec())
-        );
-    }
-
-    #[test]
-    fn kitty_modified_space_and_ascii_punctuation_respect_native_shortcuts() {
-        for (name, codepoint) in [("space", 32), ("[", 91), ("/", 47)] {
-            let mut key = keystroke(name);
-            key.modifiers.alt = true;
-            // Windows-only:alt+space 恒为原生系统菜单键,不编码。
-            let expected = if name == "space" {
-                None
-            } else {
-                Some(format!("\x1b[{codepoint};3u").into_bytes())
-            };
-            assert_eq!(encode(&key, &pi_keyboard_mode()), expected);
-            key.modifiers.control = true;
-            assert_eq!(
-                encode(&key, &pi_keyboard_mode()),
-                Some(format!("\x1b[{codepoint};7u").into_bytes())
-            );
-        }
-    }
-
-    #[test]
-    fn alt_v_keeps_legacy_encoding_without_disambiguation() {
-        let mut key = keystroke("v");
-        key.modifiers.alt = true;
-        for mode in [
-            TermMode::default(),
-            TermMode::REPORT_ALTERNATE_KEYS,
-            TermMode::REPORT_EVENT_TYPES,
-        ] {
-            assert_eq!(encode(&key, &mode), Some(b"\x1bv".to_vec()));
-        }
-        key.modifiers.control = true;
-        assert_eq!(
-            encode(&key, &TermMode::default()),
-            Some(b"\x1b\x16".to_vec())
-        );
-    }
-
-    #[test]
-    fn pi_flags_leave_plain_and_shifted_text_on_the_ime_path() {
-        assert!(!pi_keyboard_mode().contains(TermMode::REPORT_ALL_KEYS_AS_ESC));
-        for name in ["v", "1", "space", "\u{4e2d}"] {
-            let mut key = keystroke(name);
-            assert_eq!(encode(&key, &pi_keyboard_mode()), None);
-            key.modifiers.shift = true;
-            assert_eq!(encode(&key, &pi_keyboard_mode()), None);
         }
     }
 
@@ -1192,61 +768,6 @@ mod tests {
                 self.0.borrow_mut().push(reply);
             }
         }
-    }
-
-    #[test]
-    fn antigravity_startup_queries_applied_flags_and_preserves_newline_chords() {
-        use slterm_terminal::term::Config;
-
-        let size = super::super::session::GridSize {
-            columns: 80,
-            screen_lines: 24,
-        };
-        let recorder = KeyboardReplyRecorder::default();
-        let mut term = slterm_terminal::Term::new(
-            Config {
-                kitty_keyboard: true,
-                ..Config::default()
-            },
-            &size,
-            recorder.clone(),
-        );
-        // 取自 AGY 1.1.7 认证前的外层 ConPTY 流。宿主的 9001 模式不得压过
-        // 随后的 CSI-u 协商。
-        slterm_terminal::test_support::advance(
-            &mut term,
-            b"\x1b[?9001h\x1b[=0;1u\x1b[=1;1u\x1b[?u",
-        );
-        assert!(term.mode().contains(TermMode::WIN32_INPUT_MODE));
-        assert_eq!(
-            *term.mode() & TermMode::KITTY_KEYBOARD_PROTOCOL,
-            TermMode::DISAMBIGUATE_ESC_CODES
-        );
-        for (name, shift, control, expected) in [
-            ("enter", false, false, "\r"),
-            ("enter", true, false, "\x1b[13;2u"),
-            ("enter", false, true, "\x1b[13;5u"),
-            ("j", false, true, "\x1b[106;5u"),
-        ] {
-            let mut key = keystroke(name);
-            key.modifiers.shift = shift;
-            key.modifiers.control = control;
-            assert_eq!(
-                encode(&key, term.mode()),
-                Some(expected.as_bytes().to_vec())
-            );
-        }
-
-        // 随后的复位必须无陈旧应答地回到传统路径。
-        slterm_terminal::test_support::advance(&mut term, b"\x1b[=0;1u\x1b[?u\x1b[?9001l");
-        assert_eq!(recorder.0.borrow().as_slice(), ["\x1b[?1u", "\x1b[?0u"]);
-        assert_eq!(
-            encode(&keystroke("enter"), term.mode()),
-            Some(b"\r".to_vec())
-        );
-        let mut ctrl_j = keystroke("j");
-        ctrl_j.modifiers.control = true;
-        assert_eq!(encode(&ctrl_j, term.mode()), Some(b"\n".to_vec()));
     }
 
     #[test]

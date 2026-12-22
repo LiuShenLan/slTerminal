@@ -174,17 +174,11 @@ pub(super) struct HooksEditorState {
     documents: BTreeMap<HooksDraftKey, HooksDocument>,
     loading: BTreeSet<HooksDraftKey>,
     errors: BTreeMap<HooksDraftKey, HooksPageError>,
-    /// 载入时真实目录不存在的项目根：Project／Local 层据此禁用。
     unavailable_roots: BTreeSet<ProjectId>,
-    /// 最近一次成功保存的草稿键；用于「重启 CLI 生效」提示。
     saved_hint: Option<HooksDraftKey>,
-    /// 后台复核发现磁盘已变化且草稿未保存的键。
     external_modified: BTreeSet<HooksDraftKey>,
-    /// 在途外部修改复核，合并同一文件的重复事件。
     external_checks: BTreeSet<HooksDraftKey>,
-    /// 在途保存：按钮禁用并提供明确状态。
     saving: BTreeSet<HooksDraftKey>,
-    /// 每键每类在途任务代次：丢弃/清理后旧回执必须失效。
     task_epochs: BTreeMap<(HooksDraftKey, u8), u64>,
     next_task_epoch: u64,
 }

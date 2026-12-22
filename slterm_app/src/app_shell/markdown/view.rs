@@ -117,10 +117,8 @@ pub(crate) struct MarkdownView {
     formula_images: HashMap<[u8; 32], Arc<gpui::RenderImage>>,
     formula_blocks: HashMap<[u8; 32], BTreeSet<usize>>,
     formula_failures: HashSet<[u8; 32]>,
-    /// 连续失败次数；只作有界自动重试闸门，不进入持久状态。
     formula_attempts: std::collections::HashMap<[u8; 32], u32>,
     formula_tasks: HashMap<[u8; 32], (u64, Task<()>)>,
-    /// 公式位图最近一次的界面缩放位模式；变化时释放旧缩放结果。
     formula_scale_bits: u32,
     theme_fingerprint: Option<MarkdownThemeFingerprint>,
     theme_revision: u64,

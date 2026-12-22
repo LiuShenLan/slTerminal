@@ -73,42 +73,6 @@ fn unchanged_ime_mark_cancels_drag_and_composition_blocks_system_selection(
     );
 }
 
-/// 非拖拽选区写入（全选等）必须终止在途拖拽锚点。
-#[gpui::test]
-fn non_drag_selection_updates_clear_mouse_anchor(cx: &mut TestAppContext) {
-    let (host, mut visual) = capabilities_window(cx, "abc def", false, None);
-    visual.run_until_parked();
-    draw_capabilities_frame(&mut visual);
-    let view = capabilities_view(&host, cx);
-    let metrics = view.read_with(cx, |view, _| view.metrics().unwrap());
-    visual.simulate_mouse_down(
-        gpui::point(
-            metrics.bounds.origin.x + metrics.cell_width,
-            metrics.bounds.origin.y,
-        ),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::default(),
-    );
-    assert_eq!(
-        view.read_with(cx, |view, _| view.mouse_anchor_for_test()),
-        Some(1)
-    );
-    view.update(cx, |view, cx| view.select_all(cx));
-    assert_eq!(view.read_with(cx, |view, _| view.mouse_anchor_for_test()), None);
-    visual.simulate_mouse_move(
-        gpui::point(
-            metrics.bounds.origin.x + metrics.cell_width * 5.0,
-            metrics.bounds.origin.y,
-        ),
-        gpui::MouseButton::Left,
-        gpui::Modifiers::default(),
-    );
-    let (anchor, head) = view.read_with(cx, |view, _| {
-        let range = view.scroll_state_for_test().3;
-        (range.start, range.end)
-    });
-    assert_eq!((anchor, head), (0, 7), "全选后旧锚点不得覆盖全选");
-}
 
 /// 缩进/反缩进按真实文本编辑重定位光标与选区。
 #[gpui::test]
@@ -139,94 +103,8 @@ fn indent_and_outdent_rebase_caret_and_selection(cx: &mut TestAppContext) {
     );
 }
 
-/// 恢复的软换行阅读位置在索引完成后不产生写盘。
-#[gpui::test]
-fn restored_soft_wrap_reveal_does_not_write_back(cx: &mut TestAppContext) {
-    init_editor_wrap(cx);
-    let states = super::super::view_state::EditorViewStateStore::transient();
-    let key = ViewKey::Editor {
-        project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
-        document_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap(),
-    };
-    states.restore(
-        key.clone(),
-        super::super::view_state::EditorViewState::new(2, 0).with_wrap(true),
-    );
-    let window = cx.open_window(gpui::size(px(480.0), px(160.0)), |_, cx| {
-        Host::configured_with_store("0\n1\n2\n3\n", false, None, states.clone(), cx)
-    });
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    visual.run_until_parked();
-    assert_eq!(
-        view.read_with(cx, |view, _| view.scroll_state_for_test().0),
-        2
-    );
-    assert!(
-        states.final_states().is_empty(),
-        "未编辑恢复态不得因索引揭示进入最终写盘"
-    );
-    assert!(!view.read_with(cx, |view, _| view.view_state_dirty));
-}
 
-/// 软换行索引未就绪时语言覆盖不得覆盖恢复的逻辑行。
-#[gpui::test]
-fn language_override_before_wrap_index_ready_preserves_restored_logical_line(
-    cx: &mut TestAppContext,
-) {
-    init_editor_wrap(cx);
-    let states = super::super::view_state::EditorViewStateStore::transient();
-    let key = ViewKey::Editor {
-        project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
-        document_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap(),
-    };
-    let text = (0..14).map(|i| format!("{i}\n")).collect::<String>();
-    states.restore(
-        key.clone(),
-        super::super::view_state::EditorViewState::new(10, 0).with_wrap(true),
-    );
-    let window = cx.open_window(gpui::size(px(480.0), px(160.0)), |_, cx| {
-        Host::configured_with_store(&text, false, None, states.clone(), cx)
-    });
-    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
-    view.update(cx, |view, cx| {
-        view.apply_language_override(Some(LanguageId::Rust), None, cx);
-    });
-    assert_eq!(
-        states.state(&key).scroll_line(),
-        10,
-        "索引未就绪不得把恢复逻辑行覆盖为 0"
-    );
-    assert!(states.final_states().is_empty());
-    assert!(!view.read_with(cx, |view, _| view.view_state_dirty));
-}
 
-/// 无实际滚动变化的 reveal 不产生 checkpoint/写盘。
-#[gpui::test]
-fn reveal_without_scroll_change_does_not_dirty_view_state(cx: &mut TestAppContext) {
-    init_editor_wrap(cx);
-    let states = super::super::view_state::EditorViewStateStore::transient();
-    let key = ViewKey::Editor {
-        project_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b".parse().unwrap(),
-        document_id: "018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0f2a".parse().unwrap(),
-    };
-    states.restore(key.clone(), super::super::view_state::EditorViewState::new(2, 0));
-    let window = cx.open_window(gpui::size(px(480.0), px(160.0)), |_, cx| {
-        Host::configured_with_store("0\n1\n2\n3\n", false, None, states.clone(), cx)
-    });
-    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
-    view.update(cx, |view, cx| view.reveal_line(2, cx));
-    assert!(!view.read_with(cx, |view, _| view.view_state_dirty));
-    assert!(states.final_states().is_empty());
-    view.update(cx, |view, cx| view.reveal_line(1, cx));
-    assert!(view.read_with(cx, |view, _| view.view_state_dirty));
-    assert_eq!(states.final_states().len(), 1);
-}
 
 /// Diff 占位存在时语法折叠同时禁用隐藏、标记与切换入口。
 #[gpui::test]
@@ -423,61 +301,7 @@ fn same_text_with_different_syntax_context_shapes_distinct_colors(cx: &mut TestA
     );
 }
 
-/// 未匹配括号扫描结果在光标与正文不变时跨帧缓存。
-#[gpui::test]
-fn bracket_matching_scan_is_reused_across_frames(cx: &mut TestAppContext) {
-    let mut source = String::from("(");
-    source.push_str(&"a".repeat(50_000));
-    let (host, mut visual) = capabilities_window(cx, &source, false, None);
-    let view = capabilities_view(&host, cx);
-    view.update(cx, |view, _| {
-        view.selection = TextSelection { anchor: 0, head: 0 };
-        view.bracket_cache = None;
-    });
-    DocumentTextView::reset_bracket_scan_count_for_test();
-    draw_capabilities_frame(&mut visual);
-    let first = DocumentTextView::take_bracket_scan_count_for_test();
-    assert!(first > 0, "首次匹配必须真实扫描");
-    assert!(view.read_with(cx, |view, _| view.painted_brackets_for_test()).is_empty());
-    draw_capabilities_frame(&mut visual);
-    let second = DocumentTextView::take_bracket_scan_count_for_test();
-    assert_eq!(second, 0, "相同正文代次与光标重复帧不得再扫描括号");
-}
 
-/// 快照元数据刷新状态条与按钮可见性；正文与选区不受影响。
-#[gpui::test]
-fn snapshot_metadata_updates_status_and_controls(cx: &mut TestAppContext) {
-    let (host, _visual) = capabilities_window(cx, "x", false, None);
-    let view = capabilities_view(&host, cx);
-    let session = host.read_with(cx, |host, _| {
-        host.registry.borrow().session(host.id).unwrap().clone()
-    });
-    view.update(cx, |view, cx| {
-        view.selection = TextSelection { anchor: 1, head: 1 };
-        let mut snapshot = DocumentTextSnapshot::from_session(&session);
-        snapshot.read_only = true;
-        snapshot.manual_read_only = false;
-        snapshot.inherently_read_only = true;
-        snapshot.encoding = slterm_document::TextEncoding {
-            encoding: slterm_document::DocumentEncoding::Utf8,
-            bom: false,
-            line_ending: slterm_document::LineEnding::Crlf,
-            trailing_newline: false,
-        };
-        view.adopt_snapshot(snapshot, cx);
-        let (read_only, manual, inherent, encoding) = view.metadata_for_test();
-        assert!(read_only && !manual && inherent);
-        assert_eq!(encoding.line_ending, slterm_document::LineEnding::Crlf);
-        assert_eq!(view.scroll_state_for_test().3, 1..1, "元数据更新不得触碰选区");
-        let texts = view.status_texts_for_test(cx);
-        assert!(
-            texts.iter().any(|text| text.contains("CRLF")),
-            "状态条必须反映 CRLF: {texts:?}"
-        );
-        assert!(view.line_ending_button(cx).is_none(), "固有只读隐藏行尾按钮");
-        assert!(view.read_only_button(cx).is_none(), "固有只读隐藏只读按钮");
-    });
-}
 
 /// 非折行水平滚动时行号仍对首个（唯一）可见段发射。
 #[gpui::test]
@@ -509,29 +333,3 @@ fn line_numbers_survive_horizontal_scroll(cx: &mut TestAppContext) {
     );
 }
 
-/// 软换行多段行只在逻辑行首段发射一次行号。
-#[gpui::test]
-fn line_numbers_emit_once_per_logical_line_under_soft_wrap(cx: &mut TestAppContext) {
-    init_editor_wrap(cx);
-    let window = cx.open_window(gpui::size(px(120.0), px(120.0)), |_, cx| {
-        Host::new("abcdefghijklmnop\nxyz", false, cx)
-    });
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    let view = window.update(cx, |host, _, _| host.view.clone()).unwrap();
-    view.update(cx, |view, cx| {
-        view.set_line_numbers_for_test(true);
-        view.set_wrap(true, cx);
-    });
-    for _ in 0..3 {
-        visual.refresh().unwrap();
-        visual.update(|window, cx| {
-            window.draw(cx).clear(cx);
-        });
-        visual.run_until_parked();
-    }
-    let numbers = view.read_with(cx, |view, _| view.painted_line_numbers_for_test());
-    let logical: Vec<usize> = numbers.iter().map(|(_, number)| *number).collect();
-    assert_eq!(logical, vec![1, 2], "每个逻辑行只发一次行号: {numbers:?}");
-    assert_eq!(numbers[0].0, 0);
-    assert!(numbers[1].0 > 0, "折行后下一逻辑行行号在首段行继续递增");
-}

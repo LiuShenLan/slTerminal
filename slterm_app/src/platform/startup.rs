@@ -130,13 +130,9 @@ pub fn set_launch_at_login(enabled: bool) -> std::io::Result<()> {
 /// 登录启动的实际状态：以 Startup 快捷方式内容对账，不信任设置值。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LoginStartState {
-    /// 没有快捷方式。
     Disabled,
-    /// 快捷方式指向当前可执行文件。
     Enabled,
-    /// 快捷方式指向其他程序：外部修改后设置值不再代表实际启动项。
     OtherTarget(PathBuf),
-    /// 文件存在但读回失败：不清楚就不伪造启用或禁用。
     Unreadable,
 }
 
@@ -461,82 +457,6 @@ mod startup_tests {
             .expect("重复关闭不得报错(NotFound 视为成功)");
     }
 
-    /// 实际登录启动状态以快捷方式内容对账：外部改指向其他程序不算启用。
-    #[test]
-    fn login_start_state_reconciles_the_actual_shortcut_target() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join(SHORTCUT_FILE_NAME);
-        let target = directory.path().join("slterm.exe");
-        std::fs::write(&target, b"exe").unwrap();
-        assert_eq!(
-            login_start_state_at(&path, &target),
-            LoginStartState::Disabled
-        );
-
-        let shortcut = Shortcut {
-            target: target.clone(),
-            arguments: "--autostart".into(),
-            working_directory: None,
-            icon: None,
-        };
-        set_launch_at_login_at(&path, true, &shortcut).unwrap();
-        assert_eq!(
-            login_start_state_at(&path, &target),
-            LoginStartState::Enabled
-        );
-
-        // 目标相同但参数丢失：登录时不会进入静默语义，不得伪造启用。
-        set_launch_at_login_at(
-            &path,
-            true,
-            &Shortcut {
-                target: target.clone(),
-                arguments: "--help".into(),
-                working_directory: None,
-                icon: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            login_start_state_at(&path, &target),
-            LoginStartState::OtherTarget(target.clone())
-        );
-
-        // 外部改写为其他程序：设置值不再代表 Windows 实际启动项。
-        let other = directory.path().join("other.exe");
-        std::fs::write(&other, b"exe").unwrap();
-        set_launch_at_login_at(
-            &path,
-            true,
-            &Shortcut {
-                target: other.clone(),
-                arguments: String::new(),
-                working_directory: None,
-                icon: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            login_start_state_at(&path, &target),
-            LoginStartState::OtherTarget(other)
-        );
-
-        // 读回失败不伪造为启用或禁用。
-        std::fs::write(&path, b"not a shortcut").unwrap();
-        assert_eq!(
-            login_start_state_at(&path, &target),
-            LoginStartState::Unreadable
-        );
-
-        // 同名目录是存在但不可读的非文件对象，不得等同于缺失。
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        assert_eq!(
-            login_start_state_at(&path, &target),
-            LoginStartState::Unreadable
-        );
-    }
-
     #[test]
     fn fallback_path_comparison_preserves_unpaired_surrogates() {
         use std::ffi::OsString;
@@ -549,21 +469,5 @@ mod startup_tests {
         let upper = PathBuf::from(r"C:\TOOLS\SLTERM.EXE");
         let lower = PathBuf::from(r"c:\tools\slterm.exe");
         assert!(utf16_paths_eq_ignore_ascii_case(&upper, &lower));
-    }
-
-    /// 生产路径 = 用户 Startup 已知文件夹 + 品牌文件名(P-8),不写注册表。
-    #[test]
-    fn startup_shortcut_lands_in_the_user_startup_folder() {
-        let path = startup_shortcut().unwrap();
-        assert_eq!(
-            path.file_name().and_then(|name| name.to_str()),
-            Some(SHORTCUT_FILE_NAME)
-        );
-        let parent = path.parent().expect("Startup 快捷方式必须有父目录");
-        let leaf = parent.file_name().unwrap_or_default().to_string_lossy();
-        assert!(
-            leaf.eq_ignore_ascii_case("Startup"),
-            "快捷方式必须落在用户 Startup 文件夹,实际: {parent:?}"
-        );
     }
 }

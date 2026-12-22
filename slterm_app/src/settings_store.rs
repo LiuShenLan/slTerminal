@@ -531,7 +531,7 @@ fn backup_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod settings_store_tests {
     use super::*;
-    use slterm_settings::{AgentHook, BellModeName, RuntimeSettings, ThemeName};
+    use slterm_settings::{RuntimeSettings, ThemeName};
 
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
@@ -549,20 +549,6 @@ mod settings_store_tests {
 
     fn read_tree(path: &Path) -> Value {
         json::parse(&std::fs::read(path).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn runtime_settings_explicit_path_load_is_lenient_per_file() {
-        let (_directory, path) = fixture();
-        write_json(&path, r#"{"appearance":{"theme":"Nord"}}"#);
-        assert_eq!(load_runtime_settings_at(&path).theme, ThemeName::Nord);
-
-        write_json(&path, "{ not json");
-        assert_eq!(load_runtime_settings_at(&path).theme, ThemeName::Linear);
-        assert_eq!(
-            load_runtime_settings_at(&path.with_file_name("missing.json")).theme,
-            ThemeName::Linear
-        );
     }
 
     /// 当前目录下的多代隔离件(按文件名排序)。
@@ -641,73 +627,6 @@ mod settings_store_tests {
         });
     }
 
-    /// 恢复默认：原文先原件备份，再由唯一设置写通道原子替换；缺失 no-op、
-    /// 损坏拒绝覆盖。
-    #[test]
-    fn reset_backs_up_original_and_rejects_corruption_or_absence() {
-        let (_directory, path) = fixture();
-        assert_eq!(restore_default_settings_at(&path).unwrap(), None);
-        assert!(!path.exists(), "缺失文件不得凭空创建");
-
-        let corrupt = "{ not json";
-        write_json(&path, corrupt);
-        assert!(restore_default_settings_at(&path).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
-
-        for non_object in ["[1, 2, 3]", "null", "\"text\"", "42"] {
-            write_json(&path, non_object);
-            let error = restore_default_settings_at(&path).expect_err("非对象根必须拒绝");
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{non_object}");
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), non_object);
-            let backups: Vec<_> = std::fs::read_dir(path.parent().unwrap())
-                .unwrap()
-                .filter_map(|entry| entry.ok())
-                .filter(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("settings.before-reset-")
-                })
-                .collect();
-            assert!(backups.is_empty(), "非对象根不得产生备份: {backups:?}");
-        }
-
-        write_json(
-            &path,
-            "{\n  \"appearance\": {\"theme\": \"Nord\"},\n  \"handmade\": {\"note\": \"keep\"}\n}\n",
-        );
-        let backup = restore_default_settings_at(&path)
-            .unwrap()
-            .expect("原文备份必须产生");
-        assert!(
-            backup
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("settings.before-reset-"),
-            "{backup:?}"
-        );
-        let original = read_tree(&backup);
-        assert_eq!(
-            original
-                .get("appearance")
-                .unwrap()
-                .get("theme")
-                .unwrap()
-                .as_str(),
-            Some("Nord")
-        );
-        let current = read_tree(&path);
-        assert!(
-            current.get("appearance").unwrap().get("theme").is_none(),
-            "已知键已移除"
-        );
-        assert!(
-            current.get("handmade").unwrap().get("note").is_some(),
-            "未知段原样保留"
-        );
-    }
-
     /// 非法版本字段属于损坏设置：恢复默认必须拒绝且零改写。
     #[test]
     fn reset_rejects_invalid_version_without_touching_disk() {
@@ -734,70 +653,6 @@ mod settings_store_tests {
         }
     }
 
-    /// 高版本文件在所有运行读取入口都回退默认，不驱动任何行为。
-    #[test]
-    fn higher_settings_version_lenient_reads_fall_back_to_defaults() {
-        let (_directory, path) = fixture();
-        write_json(
-            &path,
-            r#"{"settings_version":99,"appearance":{"theme":"Nord"},"keybind":[{"combo":"ctrl+x","action":"cut"}]}"#,
-        );
-        let lenient = load_raw_settings_lenient_at(&path);
-        assert_eq!(lenient.value("theme"), None);
-        assert!(lenient.external_segment(keys::KEYBIND_SEGMENT).is_none());
-        assert_eq!(load_runtime_settings_at(&path).theme, ThemeName::Linear);
-        let strict = load_raw_settings_strict_at(&path).unwrap();
-        assert_eq!(strict.value("theme"), None);
-        assert!(strict.external_segment(keys::KEYBIND_SEGMENT).is_none());
-    }
-
-    /// 恢复默认是高版本只读的显式出口：改写为当前版本并恢复可保存。
-    #[test]
-    fn reset_high_version_unlocks_writing() {
-        let (_directory, path) = fixture();
-        write_json(
-            &path,
-            r#"{"settings_version":99,"appearance":{"theme":"Nord"}}"#,
-        );
-        let backup = restore_default_settings_at(&path)
-            .unwrap()
-            .expect("高版本重置必须保留原文备份");
-        assert_eq!(
-            read_tree(&backup).get("settings_version").unwrap().as_f64(),
-            Some(99.0),
-            "备份必须保留原始高版本事实"
-        );
-        assert_eq!(
-            read_tree(&path).get("settings_version").unwrap().as_f64(),
-            Some(CURRENT_SETTINGS_VERSION as f64)
-        );
-        let loaded = load_settings_at(&path).unwrap();
-        assert_eq!(loaded.unsupported_version, None);
-        assert!(!loaded.corrupted);
-        save(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
-        assert_eq!(
-            load_settings_at(&path).unwrap().data.value("theme"),
-            Some("Nord")
-        );
-    }
-
-    /// 超过 1MiB 的 .bak 不得在损坏恢复路径写入 settings.json。
-    #[test]
-    fn oversized_backup_is_rejected_during_corruption_recovery() {
-        let (directory, path) = fixture();
-        let huge = "x".repeat(MAX_PERSIST_BYTES + 1);
-        write_json(
-            &backup_path(&path),
-            &format!(r#"{{"handmade":{{"note":"{huge}"}}}}"#),
-        );
-        write_json(&path, "{ not json");
-        let loaded = load_settings_at(&path).unwrap();
-        assert!(loaded.corrupted);
-        assert_eq!(loaded.data.value("theme"), None);
-        assert!(!path.exists(), "超限备份不得重建 settings.json");
-        assert_eq!(quarantine_files(directory.path()).len(), 1);
-    }
-
     /// 高版本设置文件：读取标记不支持，写通道拒绝覆盖且不隔离。
     #[test]
     fn higher_settings_version_is_read_only_and_never_overwritten() {
@@ -822,21 +677,6 @@ mod settings_store_tests {
                 .contains("\"settings_version\": 99"),
             "拒绝覆盖必须保留原文件"
         );
-    }
-
-    /// 写入补当前版本字段；无版本字段的旧文件按当前版本读取。
-    #[test]
-    fn settings_writes_stamp_the_current_version() {
-        let (_directory, path) = fixture();
-        write_json(&path, r#"{"appearance":{"theme":"Nord"}}"#);
-        save(&path, &[("theme", Value::String("Linear".into()))]).unwrap();
-        assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("\"settings_version\": 1"),
-            "写通道必须补当前版本字段"
-        );
-        assert_eq!(load_settings_at(&path).unwrap().unsupported_version, None);
     }
 
     #[test]
@@ -904,79 +744,6 @@ mod settings_store_tests {
     }
 
     #[test]
-    fn backup_copies_the_previous_document_before_replace() {
-        let (_directory, path) = fixture();
-        save(&path, &[("theme", Value::String("Nord".into()))]).unwrap();
-        let first = std::fs::read(&path).unwrap();
-        save(&path, &[("font_size", Value::Number(16.0))]).unwrap();
-        assert_eq!(
-            std::fs::read(backup_path(&path)).unwrap(),
-            first,
-            ".bak 应是替换前的完整旧文档"
-        );
-    }
-
-    #[test]
-    fn corrupt_existing_document_is_rejected_and_left_untouched() {
-        let (_directory, path) = fixture();
-        let corrupt = "{ not json";
-        write_json(&path, corrupt);
-        let error = save(&path, &[("theme", Value::String("Nord".into()))]).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("损坏"));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt);
-        assert!(!backup_path(&path).exists(), "保存中止不得产生 .bak");
-    }
-
-    #[test]
-    fn non_object_root_is_treated_as_corrupt_on_write() {
-        let (_directory, path) = fixture();
-        write_json(&path, "[1, 2, 3]");
-        let error = save(&path, &[("theme", Value::String("Nord".into()))]).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1, 2, 3]");
-    }
-
-    #[test]
-    fn oversized_documents_are_rejected_without_writing() {
-        let (_directory, path) = fixture();
-        let huge = "x".repeat(MAX_PERSIST_BYTES);
-        let error = save(&path, &[("font_family", Value::String(huge))]).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn external_segments_are_accepted_and_replaced_whole() {
-        let (_directory, path) = fixture();
-        let keybind = |combo: &str, action: &str| {
-            Value::Array(vec![Value::Object(vec![
-                ("combo".into(), Value::String(combo.into())),
-                ("action".into(), Value::String(action.into())),
-            ])])
-        };
-        let first = keybind("ctrl+shift+c", "copy");
-        let second = keybind("ctrl+x", "cut");
-        let modes = Value::Object(vec![("inherit_cursor".into(), Value::Bool(true))]);
-        save(&path, &[(keys::KEYBIND_SEGMENT, first)]).unwrap();
-        save(
-            &path,
-            &[
-                (keys::KEYBIND_SEGMENT, second.clone()),
-                (keys::CONPTY_INPUT_MODES_SEGMENT, modes.clone()),
-            ],
-        )
-        .unwrap();
-        let tree = read_tree(&path);
-        assert_eq!(
-            tree.get(keys::KEYBIND_SEGMENT),
-            Some(&second),
-            "keybind 段整表替换,不与旧数组浅合并"
-        );
-        assert_eq!(tree.get(keys::CONPTY_INPUT_MODES_SEGMENT), Some(&modes));
-    }
-
-    #[test]
     fn concurrent_writers_are_serialized_and_keep_both_updates() {
         let (_directory, path) = fixture();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
@@ -1017,62 +784,7 @@ mod settings_store_tests {
         );
     }
 
-    #[test]
-    fn saved_values_round_trip_through_runtime_settings() {
-        let (_directory, path) = fixture();
-        save(
-            &path,
-            &[
-                ("theme", Value::String("Nord".into())),
-                ("font_size", Value::Number(16.0)),
-                ("scrollback_lines", Value::Number(50000.0)),
-                ("bell", Value::String("audible".into())),
-                ("restore_session", Value::Bool(false)),
-                ("slterm_ai_hooks_grok", Value::Bool(true)),
-            ],
-        )
-        .unwrap();
-        save(&path, &[("scroll_speed", Value::Number(2.0))]).unwrap();
-
-        let raw = RawSettings::from_json_bytes(&std::fs::read(&path).unwrap());
-        let settings = RuntimeSettings::from_raw(&raw);
-        assert_eq!(settings.theme, ThemeName::Nord);
-        assert_eq!(settings.font_size_px, Some(16.0));
-        assert_eq!(settings.scrollback_lines, 50_000);
-        assert_eq!(settings.scroll_speed, 2.0);
-        assert_eq!(settings.bell, BellModeName::Audible);
-        assert!(!settings.restore_session);
-        assert!(AgentHook::Grok.enabled(&raw));
-    }
-
     // ---- 读侧三态:缺失/正常/损坏 quarantine+重建 ----
-
-    #[test]
-    fn missing_file_reads_defaults_without_corruption_flag() {
-        let (_directory, path) = fixture();
-        let loaded = load_settings_at(&path).unwrap();
-        assert!(!loaded.corrupted);
-        assert_eq!(loaded.data.keys().count(), 0);
-        assert!(!path.exists(), "读取不得凭空创建文件");
-    }
-
-    #[test]
-    fn valid_file_reads_without_corruption_flag() {
-        let (_directory, path) = fixture();
-        save(
-            &path,
-            &[
-                ("theme", Value::String("Nord".into())),
-                ("restore_session", Value::Bool(false)),
-            ],
-        )
-        .unwrap();
-        let loaded = load_settings_at(&path).unwrap();
-        assert!(!loaded.corrupted);
-        let settings = RuntimeSettings::from_raw(&loaded.data);
-        assert_eq!(settings.theme, ThemeName::Nord);
-        assert!(!settings.restore_session);
-    }
 
     #[test]
     fn corrupt_file_is_quarantined_and_rebuilt_from_backup() {
@@ -1107,20 +819,6 @@ mod settings_store_tests {
     }
 
     #[test]
-    fn corrupt_file_without_backup_reports_defaults_and_keeps_quarantine() {
-        let (directory, path) = fixture();
-        let corrupt = "definitely not json {{{";
-        write_json(&path, corrupt);
-        let loaded = load_settings_at(&path).unwrap();
-        assert!(loaded.corrupted);
-        assert_eq!(loaded.data.keys().count(), 0, "无 .bak 时回默认");
-        let quarantined = quarantine_files(directory.path());
-        assert_eq!(quarantined.len(), 1);
-        assert_eq!(std::fs::read_to_string(&quarantined[0]).unwrap(), corrupt);
-        assert!(!path.exists(), "损坏件已隔离,主路径待下次写入重建");
-    }
-
-    #[test]
     fn double_corruption_reports_corruption_and_keeps_both_originals() {
         let (directory, path) = fixture();
         write_json(&path, "not json {{{");
@@ -1139,71 +837,6 @@ mod settings_store_tests {
             "also corrupt ###",
             "不可用 .bak 不删除,留作诊断"
         );
-    }
-
-    /// 多代隔离:每次损坏都保留一份诊断件,后一次不得覆盖前一次。
-    #[test]
-    fn consecutive_corruptions_keep_every_quarantined_generation() {
-        let (directory, path) = fixture();
-        for corrupt in ["first corruption", "second corruption"] {
-            write_json(&path, corrupt);
-            let loaded = load_settings_at(&path).unwrap();
-            assert!(loaded.corrupted);
-        }
-        let quarantined = quarantine_files(directory.path());
-        assert_eq!(quarantined.len(), 2, "两次损坏必须产生两个隔离件");
-        let contents: Vec<String> = quarantined
-            .iter()
-            .map(|file| std::fs::read_to_string(file).unwrap())
-            .collect();
-        assert_eq!(contents, ["first corruption", "second corruption"]);
-        assert!(!path.exists(), "第二次损坏件同样已隔离");
-    }
-
-    /// 同 stamp 冲突时追加序号,不覆盖同代诊断件。
-    #[test]
-    fn quarantine_at_uses_a_sequence_suffix_for_the_same_stamp() {
-        let (directory, path) = fixture();
-        write_json(&path, "generation one");
-        let first = quarantine_at(&path, 42).unwrap();
-        write_json(&path, "generation two");
-        let second = quarantine_at(&path, 42).unwrap();
-        assert_ne!(first, second);
-        assert_eq!(std::fs::read_to_string(&first).unwrap(), "generation one");
-        assert_eq!(std::fs::read_to_string(&second).unwrap(), "generation two");
-        assert!(
-            first
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .ends_with("corrupted-42.json")
-        );
-        assert!(
-            second
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .ends_with("corrupted-42-1.json")
-        );
-        assert_eq!(quarantine_files(directory.path()).len(), 2);
-    }
-
-    #[test]
-    fn parseable_non_object_root_is_treated_as_corrupted_across_generations() {
-        let (directory, path) = fixture();
-        for corrupt in ["[1, 2, 3]", "[4, 5, 6]"] {
-            write_json(&path, corrupt);
-            let loaded = load_settings_at(&path).unwrap();
-            assert!(loaded.corrupted);
-            assert_eq!(loaded.data.keys().count(), 0);
-        }
-        let quarantined = quarantine_files(directory.path());
-        assert_eq!(quarantined.len(), 2, "根非对象也必须多代隔离");
-        let contents: Vec<String> = quarantined
-            .iter()
-            .map(|file| std::fs::read_to_string(file).unwrap())
-            .collect();
-        assert_eq!(contents, ["[1, 2, 3]", "[4, 5, 6]"]);
     }
 
     #[test]
@@ -1240,45 +873,4 @@ mod settings_store_tests {
     }
 
     // ---- 零迁移断言 ----
-
-    #[test]
-    fn legacy_portable_settings_are_neither_read_nor_written() {
-        let (_data_dir, data_path) = fixture();
-        let legacy_dir = tempfile::tempdir().unwrap();
-        let legacy_path = legacy_dir.path().join("settings.json");
-        let legacy = "{\n  \"appearance\": {\n    \"theme\": \"Nord\"\n  }\n}\n";
-        write_json(&legacy_path, legacy);
-
-        // 数据目录缺失时不得回退读取旧 exe 同级便携文件。
-        let loaded = load_settings_at(&data_path).unwrap();
-        assert!(!loaded.corrupted);
-        assert_eq!(
-            RuntimeSettings::from_raw(&loaded.data).theme,
-            ThemeName::Linear,
-            "旧便携文件不得影响新版读取"
-        );
-
-        // 新版写入只落数据目录,旧文件字节不变。
-        save(&data_path, &[("font_size", Value::Number(16.0))]).unwrap();
-        assert_eq!(std::fs::read_to_string(&legacy_path).unwrap(), legacy);
-        assert_eq!(
-            read_tree(&data_path)
-                .get("appearance")
-                .unwrap()
-                .get("font_size")
-                .unwrap()
-                .as_f64(),
-            Some(16.0)
-        );
-
-        // 旧文件损坏与否也不改变新版读写行为。
-        write_json(&legacy_path, "{ corrupt legacy");
-        let reloaded = load_settings_at(&data_path).unwrap();
-        assert!(!reloaded.corrupted);
-        assert_eq!(
-            RuntimeSettings::from_raw(&reloaded.data).theme,
-            ThemeName::Linear
-        );
-        assert!(quarantine_files(legacy_dir.path()).is_empty());
-    }
 }

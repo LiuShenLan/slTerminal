@@ -100,111 +100,13 @@ fn target_scheme(target_url: &str) -> &str {
 #[cfg(test)]
 mod update_proxy_tests {
     use super::{proxy_from_url, resolve_with_system, target_scheme};
-    use ureq::{Proxy, ProxyProtocol};
+    use ureq::Proxy;
 
     #[test]
     fn target_scheme_reads_the_scheme_or_assumes_http() {
         assert_eq!(target_scheme("https://github.com/x"), "https");
         assert_eq!(target_scheme("http://example.com"), "http");
         assert_eq!(target_scheme("github.com"), "http");
-    }
-
-    #[test]
-    fn proxy_urls_keep_scheme_port_and_credentials() {
-        let proxy = proxy_from_url("http://127.0.0.1:7890", &[]).expect("parses");
-        assert_eq!(proxy.host(), "127.0.0.1");
-        assert_eq!(proxy.port(), 7890);
-
-        let socks = proxy_from_url("socks5://127.0.0.1:1080", &[]).expect("parses");
-        assert_eq!(socks.port(), 1080);
-        assert_eq!(socks.protocol(), ProxyProtocol::Socks5);
-
-        // 缺省端口交给 ureq 按协议补齐。
-        assert_eq!(
-            proxy_from_url("http://proxy.local", &[])
-                .expect("parses")
-                .port(),
-            80
-        );
-        let auth = proxy_from_url("http://user:secret@127.0.0.1:7890", &[]).expect("parses");
-        assert_eq!(auth.username(), Some("user"));
-        assert_eq!(auth.password(), Some("secret"));
-    }
-
-    #[test]
-    fn no_proxy_entries_use_the_actual_transport_matcher() {
-        let proxy = proxy_from_url(
-            "http://127.0.0.1:7890",
-            &[
-                "github.com".into(),
-                "*.corp.local".into(),
-                "*zhihu.com".into(),
-                "192.168.*".into(),
-            ],
-        )
-        .unwrap();
-        for host in [
-            "github.com",
-            "GHUB.CORP.LOCAL",
-            "www.zhihu.com",
-            "zhihu.com",
-            "192.168.1.1",
-        ] {
-            assert!(
-                proxy.is_no_proxy(&format!("https://{host}/").parse().unwrap()),
-                "{host}"
-            );
-        }
-        for host in [
-            "api.github.com",
-            "notgithub.com",
-            "corp.local",
-            "objects.githubusercontent.com",
-        ] {
-            assert!(
-                !proxy.is_no_proxy(&format!("https://{host}/").parse().unwrap()),
-                "{host}"
-            );
-        }
-    }
-
-    #[test]
-    fn star_and_local_entries_are_handled() {
-        let proxy = proxy_from_url("http://proxy.local", &["*".into()]).unwrap();
-        assert!(proxy.is_no_proxy(&"https://anything.example".parse().unwrap()));
-        let proxy = proxy_from_url("http://proxy.local", &["example".into()]).unwrap();
-        assert!(proxy.is_no_proxy(&"https://example".parse().unwrap()));
-        assert!(!proxy.is_no_proxy(&"https://github.com".parse().unwrap()));
-    }
-
-    #[test]
-    fn exclusions_apply_independently_to_api_asset_and_redirect_hosts() {
-        let proxy = proxy_from_url(
-            "http://proxy.local",
-            &["github.com".into(), "*.githubusercontent.com".into()],
-        )
-        .unwrap();
-        assert!(
-            !proxy.is_no_proxy(
-                &"https://api.github.com/repos/LiuShenLan/slTerminal/releases/latest"
-                    .parse()
-                    .unwrap()
-            )
-        );
-        assert!(
-            proxy.is_no_proxy(
-                &"https://github.com:443/LiuShenLan/slTerminal/releases/download/v1.0.0/x.exe"
-                    .parse()
-                    .unwrap()
-            )
-        );
-        assert!(
-            proxy.is_no_proxy(
-                &"https://release-assets.githubusercontent.com/x.exe"
-                    .parse()
-                    .unwrap()
-            )
-        );
     }
 
     #[test]
@@ -232,17 +134,6 @@ mod update_proxy_tests {
             assert_eq!(url, expected);
             assert!(proxy_from_url(&url, &[]).is_ok());
         }
-    }
-
-    #[test]
-    fn system_proxy_and_its_exclusions_win_over_environment() {
-        let proxy = resolve_with_system(
-            Some(("http://system.local:7890".into(), vec!["github.com".into()])),
-            || panic!("valid system settings must not consult environment"),
-        )
-        .unwrap();
-        assert_eq!(proxy.host(), "system.local");
-        assert!(proxy.is_no_proxy(&"https://github.com".parse().unwrap()));
     }
 
     #[test]

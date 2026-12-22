@@ -16,28 +16,18 @@ pub(crate) enum SltermShellEvent {
     /// 消费(右键「在此处打开」/on_open_urls 落盘)归窗口/平台域;本模块只登记发送端。
     #[allow(dead_code)] // 打开目录载荷由平台消费，壳事件本身只负责转发。
     OpenDirectories(Vec<String>),
-    /// toast 点击回窗(统一走窗口 facade)。
-    /// 托盘左键/菜单「显示」同样走这条单窗回窗语义。
     NotificationFocus(Option<PaneId>),
-    /// 权限确认 toast 的动作按钮回传(只携回窗目标;不回写权限决定)。
-    NotificationChoice { pane_id: PaneId },
-    /// 托盘「退出」:与关窗同一条退出链(终局快照 + 退出)。
+    NotificationChoice {
+        pane_id: PaneId,
+    },
     TrayQuit,
-    /// 系统关机/注销守卫投递：复用与托盘退出相同的统一关闭链。
     SessionEndRequested,
-    /// 工作区状态后台写失败；不携带路径、SQL 或状态正文。
     WorkspaceWriteFailed,
-    /// Document 崩溃快照后台写失败；不携带路径或正文。
     DocumentSnapshotWriteFailed,
-    /// 更新检查结果；只在前台决定提示、下载或跳过。
     UpdateAvailable(crate::update_check::UpdateCheckResult),
-    /// Hook 安装自愈失败；只携带封闭类别，前台按语言呈现。
     AiHookAlert(crate::ai_hook::HookFailureKind),
-    /// 命名管道 hook 事件；前台按 pane 所有权门路由到 AgentHub。
     AiHookEvents(Vec<crate::ai_hook::AiHookEvent>),
-    /// 启动时副本恢复或双损隔离已完成；只携带封闭通知类型。
     WorkspaceRecovered(crate::persistence::startup::WorkspaceRecoveryNotice),
-    /// 第二实例意图与一次性完成回执；AppRoot 前台消费，真实完成后答复。
     Handover {
         intent: HandoverIntent,
         completion: mpsc::SyncSender<Result<(), HandoverFailure>>,

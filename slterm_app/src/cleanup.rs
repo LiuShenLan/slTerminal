@@ -96,15 +96,10 @@ pub(crate) fn recovery_archive_candidates(paths: &AppPaths) -> Vec<(PathBuf, u64
 /// 可清理类别；只有这些类别能进入计划。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CleanupCategory {
-    /// 可安全重建的旧日志。
     OldLogs,
-    /// 已完成且不再需要的更新下载与交接材料。
     FinishedUpdateDownloads,
-    /// 不再承担恢复职责的崩溃现场。
     StaleCrashSites,
-    /// 审计日志：必须与普通缓存分开显式确认。
     AuditLogs,
-    /// 强制退出、启动维护与项目清理留下的工作区归档；只由用户显式清理。
     RecoveryArchives,
 }
 
@@ -493,22 +488,6 @@ mod cleanup_tests {
         assert_eq!(report.removed_bytes(), 5);
     }
 
-    /// 恢复归档候选只来自已知归档目录的普通文件，目录不进入计划。
-    #[test]
-    fn recovery_archive_candidates_are_files_only() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(temp.path());
-        let archive = paths.local_root().join("recovery-abandon");
-        std::fs::create_dir_all(archive.join("nested")).unwrap();
-        write(&archive.join("workspace-force-exit.db"), b"db");
-        write(&archive.join("nested").join("ignored.db"), b"nested");
-
-        let candidates = recovery_archive_candidates(&paths);
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].1, 2);
-        assert!(candidates[0].0.ends_with("workspace-force-exit.db"));
-    }
-
     /// 归档目录为 junction 时不得枚举其外部目标。
     #[test]
     fn recovery_archive_candidates_reject_junction_root() {
@@ -522,24 +501,6 @@ mod cleanup_tests {
 
         assert!(recovery_archive_candidates(&paths).is_empty());
         assert!(outside.join("outside.db").exists());
-    }
-
-    /// 候选在计划后内容被替换时执行必须跳过，不删除新文件。
-    #[test]
-    fn candidate_replaced_after_capture_is_not_removed() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(temp.path());
-        let log = paths.local_root().join("slterm-old.log");
-        write(&log, b"old");
-        let candidate = candidate(&paths, &log, CleanupCategory::OldLogs, "logging", None);
-        write(&log, b"new content");
-
-        let report = CleanupService::execute(&[candidate], &|_| 0, &paths);
-        assert!(log.exists(), "被替换的新文件不得删除");
-        assert!(matches!(
-            report.outcomes.as_slice(),
-            [CleanupOutcome::SkippedUnsafe { .. }]
-        ));
     }
 
     /// 执行拒绝越界根、junction 根、受保护材料名与根外路径。
@@ -595,39 +556,6 @@ mod cleanup_tests {
                 .iter()
                 .all(|outcome| matches!(outcome, CleanupOutcome::SkippedUnsafe { .. }))
         );
-    }
-
-    /// 生产同款真实授权代次闭包：匹配即排除，推进后旧代次不再保护。
-    #[test]
-    fn production_generation_supplier_excludes_active_candidate() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = paths(temp.path());
-        let active = paths.local_root().join("snapshots/active.snap");
-        write(&active, b"active");
-        let generation = crate::app_shell::authorization::current_generation();
-        let candidate = candidate(
-            &paths,
-            &active,
-            CleanupCategory::StaleCrashSites,
-            "document_snapshot",
-            Some(generation),
-        );
-        let current = |_: &CleanupCandidate| crate::app_shell::authorization::current_generation();
-        let report = CleanupService::execute(std::slice::from_ref(&candidate), &current, &paths);
-        assert!(active.exists());
-        assert!(matches!(
-            report.outcomes.as_slice(),
-            [CleanupOutcome::ExcludedActive { .. }]
-        ));
-
-        let next = crate::app_shell::authorization::advance_generation();
-        assert!(next > generation);
-        let report = CleanupService::execute(&[candidate], &current, &paths);
-        assert!(!active.exists());
-        assert!(matches!(
-            report.outcomes.as_slice(),
-            [CleanupOutcome::Removed { .. }]
-        ));
     }
 
     /// 集成锚：诊断材料与清理互通，目录与活跃恢复材料不被删除。

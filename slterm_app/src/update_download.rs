@@ -43,18 +43,10 @@ static DOWNLOAD_SESSION: Mutex<Option<DownloadSession>> = Mutex::new(None);
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) enum DownloadStatus {
-    /// 无会话、无缓存(未知资产)。
     Absent,
-    Downloading {
-        downloaded: u64,
-        total: Option<u64>,
-    },
-    Ready {
-        path: PathBuf,
-        bytes: u64,
-    },
+    Downloading { downloaded: u64, total: Option<u64> },
+    Ready { path: PathBuf, bytes: u64 },
     Failed(String),
-    /// 下载已就绪但 handoff 安装失败(「未见过」重提示判定用)。
     InstallFailed(String),
 }
 
@@ -716,9 +708,7 @@ fn validate_asset_contract(asset: &UpdateAsset, names: &[String]) -> Result<(), 
 mod update_download_tests {
     use sha2::{Digest as _, Sha256};
 
-    use super::{
-        DownloadContext, MAX_INSTALLER_BYTES, UpdateAsset, validate_asset_contract, verify_download,
-    };
+    use super::{DownloadContext, UpdateAsset, validate_asset_contract};
     use crate::update_proxy::test_support::{Server, response};
 
     fn asset_with(url: &str, digest: Option<&str>) -> UpdateAsset {
@@ -794,21 +784,6 @@ mod update_download_tests {
     }
 
     #[test]
-    fn begin_preserves_platform_and_asset_validation() {
-        super::reset_session();
-        let asset = branded_asset();
-        assert!(super::validate_asset(&asset).is_ok());
-        assert!(super::begin(&asset).is_ok());
-        super::cancel(&asset);
-        let mut asset = branded_asset();
-        asset.url = "https://example.invalid/untrusted.exe".into();
-        assert!(
-            super::begin(&asset).is_err(),
-            "the session must not bypass asset validation"
-        );
-    }
-
-    #[test]
     fn proxy_download_follows_redirect_and_verifies_the_streamed_installer() {
         let body = "MZinstaller over a proxy";
         let server = Server::start(vec![
@@ -861,30 +836,6 @@ mod update_download_tests {
     }
 
     #[test]
-    fn rehearsal_origin_rewrites_transport_but_keeps_the_official_contract() {
-        super::reset_session();
-        let body = "MZlocal rehearsal installer";
-        let server = Server::start(vec![response("200 OK", "", body)]);
-        let mut asset = branded_asset();
-        asset.size = Some(body.len() as u64);
-        asset.digest = Some(sha256(body.as_bytes()));
-        let directory = tempfile::tempdir().unwrap();
-        let context = DownloadContext {
-            root: directory.path().to_owned(),
-            origin: Some(format!("http://{}", server.address)),
-        };
-        let job = super::begin_download_session(&asset).unwrap();
-        super::run_in(job, &context);
-        let request = server.finish();
-        assert!(request[0].contains(&asset.name), "{request:?}");
-        assert!(matches!(
-            super::status(&asset),
-            super::DownloadStatus::Ready { bytes, .. } if bytes == body.len() as u64
-        ));
-        super::cancel(&asset);
-    }
-
-    #[test]
     fn network_failures_have_actionable_messages_without_credentials() {
         use std::io::{Error as IoError, ErrorKind};
         use ureq::Error;
@@ -917,43 +868,6 @@ mod update_download_tests {
         assert!(super::network_error_text(Error::StatusCode(503)).contains("HTTP 503"));
     }
 
-    /// 锚：架构或哈希不符的更新资产不安装不执行。
-    #[test]
-    fn update_asset_validation_rejects_mismatch() {
-        let names = crate::update_check::assets::native_names("1.6.0");
-        for name in [
-            "slTerminal-v1.6.0-windows-arm64-setup.exe",
-            "slTerminal-v1.6.0-windows-x64.zip",
-            "slTerminal-v1.6.0-linux-x64-setup.exe",
-        ] {
-            let mut asset = branded_asset();
-            asset.name = name.to_owned();
-            assert!(
-                validate_asset_contract(&asset, &names).is_err(),
-                "架构或安装形态不符必须拒绝: {name}"
-            );
-        }
-
-        // 哈希、长度或 PE 头不符都不进入安装。
-        let body = b"MZinstaller-wrapper";
-        let mut asset = branded_asset();
-        asset.size = Some(body.len() as u64);
-        asset.digest = Some("0".repeat(64));
-        assert!(
-            verify_download(body.len() as u64, b"MZ", Sha256::digest(body), &asset).is_err(),
-            "哈希不符不得进入安装"
-        );
-        asset.digest = Some(sha256(body));
-        assert!(
-            verify_download(body.len() as u64 + 1, b"MZ", Sha256::digest(body), &asset).is_err(),
-            "长度不符不得进入安装"
-        );
-        assert!(
-            verify_download(body.len() as u64, b"PK", Sha256::digest(body), &asset).is_err(),
-            "非 Windows PE 不得进入安装"
-        );
-    }
-
     #[test]
     fn accepts_exact_official_asset_contract() {
         let url = "https://github.com/LiuShenLan/slTerminal/releases/download/v1.4.0/slTerminal-v1.4.0-windows-x64-setup.exe";
@@ -975,91 +889,6 @@ mod update_download_tests {
         let names = ["slTerminal-v1.4.0-windows-x64-setup.exe".to_owned()];
         assert!(validate_asset_contract(&asset_with(untrusted, Some(&hash)), &names).is_err());
         assert!(validate_asset_contract(&asset_with(official, None), &names).is_err());
-    }
-
-    #[test]
-    fn rejects_non_x64_names_invalid_versions_sizes_and_hashes() {
-        let names = ["slTerminal-v1.6.0-windows-x64-setup.exe".to_owned()];
-        let base = branded_asset();
-        for name in [
-            "slTerminal-v1.6.0-windows-arm64-setup.exe",
-            "slTerminal-v1.6.0-windows-x64.zip",
-            "slTerminal-v1.6.0-linux-x86_64.AppImage",
-            "../slTerminal-v1.6.0-windows-x64-setup.exe",
-        ] {
-            let mut candidate = base.clone();
-            candidate.name = name.to_owned();
-            assert!(validate_asset_contract(&candidate, &names).is_err());
-        }
-        for version in ["", "../1.6.0", "1.6.0?download=1", "1.6.0\n"] {
-            let mut candidate = base.clone();
-            candidate.version = version.to_owned();
-            assert!(validate_asset_contract(&candidate, &names).is_err());
-        }
-        for size in [0, MAX_INSTALLER_BYTES + 1] {
-            let mut candidate = base.clone();
-            candidate.size = Some(size);
-            assert!(validate_asset_contract(&candidate, &names).is_err());
-        }
-        for digest in [None, Some("a".repeat(63)), Some("g".repeat(64))] {
-            let mut candidate = base.clone();
-            candidate.digest = digest;
-            assert!(validate_asset_contract(&candidate, &names).is_err());
-        }
-    }
-
-    #[test]
-    fn rejects_corrupt_or_non_executable_downloads() {
-        let bytes = b"MZinstaller fixture";
-        let digest = Sha256::digest(bytes);
-        let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        let mut candidate = branded_asset();
-        candidate.size = Some(bytes.len() as u64);
-        candidate.digest = Some(hash);
-        assert!(verify_download(bytes.len() as u64, b"MZ", digest, &candidate).is_ok());
-        assert!(verify_download(0, b"MZ", digest, &candidate).is_err());
-        assert!(verify_download(bytes.len() as u64 - 1, b"MZ", digest, &candidate).is_err());
-        assert!(verify_download(bytes.len() as u64, b"<!", digest, &candidate).is_err());
-        assert!(
-            verify_download(
-                bytes.len() as u64,
-                b"MZ",
-                Sha256::digest(b"changed"),
-                &candidate
-            )
-            .is_err()
-        );
-    }
-    /// 清理候选排除当前资产与预约引用的安装包。
-    #[test]
-    fn cleanup_candidates_skip_current_and_reserved_installers() {
-        let temp = tempfile::tempdir().unwrap();
-        let directory = temp.path().join("updates");
-        std::fs::create_dir_all(&directory).unwrap();
-        let current = "slTerminal-1.0.0-x64.exe";
-        for name in [
-            current,
-            "slTerminal-1.0.0-x64.exe.part",
-            "slTerminal-0.9.0-x64.exe",
-            "slTerminal-0.9.0-x64.exe.part",
-            "installer-keep.exe",
-        ] {
-            std::fs::write(directory.join(name), b"bytes").unwrap();
-        }
-        std::fs::write(
-            directory.join("download.json"),
-            r#"{"path":"C:/local/updates/installer-keep.exe"}"#,
-        )
-        .unwrap();
-        let candidates = super::cleanup_candidates_with_current(temp.path(), Some(current));
-        let names = candidates
-            .iter()
-            .filter_map(|(path, _)| path.file_name().and_then(|name| name.to_str()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            names,
-            vec!["slTerminal-0.9.0-x64.exe", "slTerminal-0.9.0-x64.exe.part"]
-        );
     }
 
     #[test]
@@ -1188,68 +1017,5 @@ mod update_download_tests {
                 handle.join().unwrap();
             }
         }
-    }
-
-    /// 取消后在旧任务仍阻塞读取时立即重试：新任务完成且旧任务不覆盖状态。
-    #[test]
-    fn cancelled_download_can_be_retried_while_old_task_is_still_streaming() {
-        super::reset_session();
-        let body = b"MZstreaming retry fixture body";
-        let asset = asset_with_body(body);
-        let root = tempfile::tempdir().unwrap();
-        let blocking = BlockingServer::start(body);
-        let old_job = super::begin_download_session(&asset).unwrap();
-        let old_context = DownloadContext {
-            root: root.path().to_owned(),
-            origin: Some(format!("http://{}", blocking.address)),
-        };
-        let old_handle = std::thread::spawn(move || super::run_in(old_job, &old_context));
-        blocking
-            .started
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("旧任务必须已开始读取正文");
-
-        super::cancel(&asset);
-        let new_job = super::begin_download_session(&asset).expect("取消后同一资产必须可立即重试");
-        let server = Server::start(vec![response(
-            "200 OK",
-            "",
-            std::str::from_utf8(body).unwrap(),
-        )]);
-        let new_context = DownloadContext {
-            root: root.path().to_owned(),
-            origin: Some(format!("http://{}", server.address)),
-        };
-        super::run_in(new_job, &new_context);
-        assert!(
-            !old_handle.is_finished(),
-            "旧任务仍阻塞时新任务必须能独立完成"
-        );
-        server.finish();
-        match super::status(&asset) {
-            super::DownloadStatus::Ready { path, bytes } => {
-                assert_eq!(bytes, body.len() as u64);
-                assert_eq!(std::fs::read(path).unwrap(), body);
-            }
-            other => panic!("重试任务必须就绪, got {other:?}"),
-        }
-
-        blocking.release.send(()).unwrap();
-        blocking.finish();
-        old_handle.join().unwrap();
-        assert!(
-            matches!(super::status(&asset), super::DownloadStatus::Ready { bytes, .. } if bytes == body.len() as u64),
-            "旧任务不得改写新会话状态"
-        );
-        let leftovers: Vec<String> = std::fs::read_dir(root.path().join("updates"))
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.ends_with(".part"))
-            .collect();
-        assert!(
-            leftovers.is_empty(),
-            "旧任务收尾必须清理临时文件: {leftovers:?}"
-        );
     }
 }

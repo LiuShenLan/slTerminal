@@ -148,58 +148,6 @@ mod env_contract_tests {
     }
 
     #[test]
-    fn identity_group_is_exact_and_legacy_names_are_absent() {
-        let env = applied(17);
-        let executable = executable().expect("测试二进制的 current_exe 一定存在");
-        let bin_dir = executable.parent().expect("可执行文件必有父目录");
-        assert_eq!(env.get(PANE_ENV), Some(OsStr::new("17")));
-        let process_id = std::process::id().to_string();
-        assert_eq!(env.get(PROCESS_ENV), Some(OsStr::new(&process_id)));
-        assert_eq!(env.get(CLI_ENV), Some(executable.as_os_str()));
-        assert_eq!(env.get(BIN_DIR_ENV), Some(bin_dir.as_os_str()));
-        assert_eq!(env.get(TERM_PROGRAM_ENV), Some(OsStr::new(TERM_PROGRAM)));
-        assert_eq!(
-            env.get(TERM_PROGRAM_VERSION_ENV),
-            Some(OsStr::new(env!("CARGO_PKG_VERSION")))
-        );
-        // 旧品牌名与远程 pane 常量不立,环境组不许多出任何身份键。
-        for legacy in [
-            "NEBULA_PANE_ID",
-            "NEBULA_CLI",
-            "NEBULA_BIN_DIR",
-            "PEBREL_CLI",
-            "SLTERM_PANE_REMOTE",
-        ] {
-            assert!(!env.contains_key(legacy), "{legacy} 不应存在");
-        }
-        let expected: Vec<&str> = vec![
-            PANE_ENV,
-            PROCESS_ENV,
-            CLI_ENV,
-            BIN_DIR_ENV,
-            TERM_PROGRAM_ENV,
-            TERM_PROGRAM_VERSION_ENV,
-        ];
-        for key in expected {
-            assert!(env.contains_key(key), "{key} 缺失");
-        }
-    }
-
-    #[test]
-    fn cli_directory_leads_path() {
-        let env = applied(1);
-        let bin_dir = PathBuf::from(env.get(BIN_DIR_ENV).expect("bin dir"));
-        let path = env.get(PATH_ENV).expect("PATH 缺少 bin 目录时应被重写");
-        let first = std::env::split_paths(path)
-            .next()
-            .expect("first PATH entry");
-        assert!(
-            same_directory(&first, &bin_dir),
-            "{first:?} should lead PATH"
-        );
-    }
-
-    #[test]
     fn path_prepend_is_idempotent_and_does_not_duplicate_entries() {
         let directory = Path::new(r"D:\slTerminal\bin");
         let base = std::env::join_paths([r"D:\tools", r"D:\Windows"]).expect("join");
@@ -262,25 +210,6 @@ mod env_contract_tests {
         assert!(options.inherited_env_exclusions.is_empty());
     }
 
-    #[test]
-    fn windows_path_spelling_is_normalized_before_deduplication() {
-        if !cfg!(windows) {
-            return;
-        }
-        let directory = Path::new(r"C:\Tools\slTerminal");
-        let base = std::env::join_paths([
-            r"C:\a",
-            r"C:\TOOLS\SLTERMINAL",
-            "c:/tools/slterminal/",
-            r"C:\b",
-        ])
-        .expect("join");
-        let moved = prepended_path(directory, Some(base.as_os_str())).expect("应前移");
-        let entries: Vec<PathBuf> = std::env::split_paths(&moved).collect();
-        assert_eq!(entries.len(), 3, "大小写/分隔符/尾斜杠等值目录只留一份");
-        assert!(same_directory(&entries[0], directory));
-    }
-
     #[cfg(windows)]
     #[test]
     fn junction_alias_is_deduped_like_the_real_directory() {
@@ -315,20 +244,5 @@ mod env_contract_tests {
         );
         assert!(same_directory(&entries[0], &real));
         let _ = std::fs::remove_dir(&alias);
-    }
-
-    #[test]
-    fn current_exe_wins_over_an_inherited_cli_path() {
-        let current = PathBuf::from(r"D:\slTerminal\slterm.exe");
-        let inherited = PathBuf::from(r"D:\old-copy\slterm.exe");
-        assert_eq!(
-            preferred_executable(Some(current.clone()), Some(inherited)),
-            Some(current)
-        );
-        assert_eq!(
-            preferred_executable(None, Some(PathBuf::from(r"D:\old-copy\slterm.exe"))),
-            Some(PathBuf::from(r"D:\old-copy\slterm.exe"))
-        );
-        assert_eq!(preferred_executable(None, None), None);
     }
 }

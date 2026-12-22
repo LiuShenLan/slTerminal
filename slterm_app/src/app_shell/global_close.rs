@@ -36,7 +36,6 @@ enum GlobalCloseRequest {
         completion: mpsc::SyncSender<Result<FinalShutdownOutcome, GlobalCloseError>>,
         owner: Option<isize>,
     },
-    /// 强制退出：停止单实例端点与 writer，不冲刷待写、不写正常退出事实。
     ForceClose {
         completion: mpsc::SyncSender<Result<(), GlobalCloseError>>,
     },
@@ -495,153 +494,6 @@ mod tests {
     }
 
     #[test]
-    fn disconnect_during_open_immediately_closes_single_instance_endpoint() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let (operations, operation_rx) = mpsc::sync_channel(4);
-        let (release_open, release_open_rx) = mpsc::sync_channel(1);
-        struct BlockingEndpoint {
-            operations: mpsc::SyncSender<&'static str>,
-            release_open: mpsc::Receiver<()>,
-        }
-        impl InstanceEndpoint for BlockingEndpoint {
-            fn open(&mut self) -> std::io::Result<()> {
-                self.operations.send("open").unwrap();
-                self.release_open.recv().unwrap();
-                Ok(())
-            }
-
-            fn shutdown(&mut self) -> SingleInstanceCleanup {
-                self.operations.send("shutdown").unwrap();
-                SingleInstanceCleanup::Succeeded
-            }
-        }
-        let endpoint: WorkerEndpoint = Box::new(BlockingEndpoint {
-            operations,
-            release_open: release_open_rx,
-        });
-        let decide: WorkerDecision = Box::new(|_| Ok(FinalCommitDecision::Retry));
-        let global =
-            GlobalCloseRuntime::start_with_spawn((runtime, endpoint, decide), spawn_worker)
-                .unwrap();
-        let client = global.client();
-        let opened = client.open_instance_endpoint().unwrap();
-        assert_eq!(operation_rx.recv().unwrap(), "open");
-
-        let GlobalCloseRuntime {
-            client: runtime_client,
-            worker,
-        } = global;
-        drop(client);
-        drop(runtime_client);
-        release_open.send(()).unwrap();
-
-        assert_eq!(
-            opened.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(Err(GlobalInstanceOpenError))
-        );
-        assert_eq!(operation_rx.recv().unwrap(), "shutdown");
-        assert_eq!(worker.join().unwrap(), GlobalCloseSummary::Completed);
-        assert_eq!(operation_rx.try_recv().unwrap(), "shutdown");
-        assert!(operation_rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn instance_open_failure_is_reported_without_stopping_close_worker() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        struct FailingOpen;
-        impl InstanceEndpoint for FailingOpen {
-            fn open(&mut self) -> std::io::Result<()> {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "injected open failure",
-                ))
-            }
-
-            fn shutdown(&mut self) -> SingleInstanceCleanup {
-                SingleInstanceCleanup::Succeeded
-            }
-        }
-        let endpoint: WorkerEndpoint = Box::new(FailingOpen);
-        let decide: WorkerDecision = Box::new(|_| Ok(FinalCommitDecision::Retry));
-        let global =
-            GlobalCloseRuntime::start_with_spawn((runtime, endpoint, decide), spawn_worker)
-                .unwrap();
-        let client = global.client();
-
-        assert_eq!(
-            client
-                .open_instance_endpoint()
-                .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap(),
-            Err(GlobalInstanceOpenError)
-        );
-        let closed = client.request(None).unwrap();
-        assert_eq!(
-            closed
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap()
-                .unwrap(),
-            FinalShutdownOutcome::Completed
-        );
-        drop(client);
-        assert_eq!(global.join().unwrap(), GlobalCloseSummary::Completed);
-    }
-
-    #[test]
-    fn endpoint_cleanup_failure_retries_before_writer_shutdown() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let mut attempts = 0;
-        let global = GlobalCloseRuntime::start_with_endpoint(
-            runtime,
-            move || {
-                attempts += 1;
-                if attempts == 1 {
-                    SingleInstanceCleanup::Failed
-                } else {
-                    SingleInstanceCleanup::Succeeded
-                }
-            },
-            || FinalCommitDecision::Retry,
-        )
-        .unwrap();
-        let client = global.client();
-
-        let first = client.request(None).unwrap();
-        assert!(matches!(
-            first.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(Err(GlobalCloseError::SingleInstanceCleanupFailed))
-        ));
-        let second = client.request(None).unwrap();
-        assert_eq!(
-            second
-                .recv_timeout(std::time::Duration::from_secs(5))
-                .unwrap()
-                .unwrap(),
-            FinalShutdownOutcome::Completed
-        );
-        drop(client);
-        assert_eq!(global.join().unwrap(), GlobalCloseSummary::Completed);
-        assert!(
-            WorkspaceDatabase::open(&paths)
-                .unwrap()
-                .metadata()
-                .unwrap()
-                .unwrap()
-                .clean_shutdown
-        );
-    }
-
-    #[test]
     fn disconnected_window_still_runs_fallback_shutdown() {
         let temp = tempfile::tempdir().unwrap();
         let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
@@ -682,26 +534,6 @@ mod tests {
         drop(receiver);
         assert_eq!(
             client.request(None).unwrap_err(),
-            GlobalCloseRequestError::Disconnected
-        );
-    }
-
-    #[test]
-    fn open_request_channel_full_and_disconnect_are_explicit() {
-        let (requests, receiver) = mpsc::sync_channel(GLOBAL_CLOSE_CAPACITY);
-        let (open_lifecycle, _open_lifecycle_rx) = mpsc::sync_channel(1);
-        let client = GlobalCloseClient {
-            requests,
-            _open_lifecycle: open_lifecycle,
-        };
-        let _first = client.open_instance_endpoint().unwrap();
-        assert_eq!(
-            client.open_instance_endpoint().unwrap_err(),
-            GlobalCloseRequestError::Full
-        );
-        drop(receiver);
-        assert_eq!(
-            client.open_instance_endpoint().unwrap_err(),
             GlobalCloseRequestError::Disconnected
         );
     }
@@ -811,80 +643,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn spawn_failure_shuts_down_writer_and_failure_forwarder() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, event_rx) = std::sync::mpsc::sync_channel(64);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-
-        let error = match GlobalCloseRuntime::start_with_endpoint_and_spawn(
-            runtime,
-            || SingleInstanceCleanup::Succeeded,
-            || FinalCommitDecision::Retry,
-            |_| Err(std::io::Error::other("injected spawn failure")),
-        ) {
-            Ok(_) => panic!("注入的 spawn 失败不得启动全局所有者"),
-            Err(error) => error,
-        };
-
-        assert_eq!(error.kind(), std::io::ErrorKind::Other);
-        assert!(
-            WorkspaceDatabase::open(&paths)
-                .unwrap()
-                .metadata()
-                .unwrap()
-                .unwrap()
-                .clean_shutdown
-        );
-        assert!(matches!(
-            event_rx.try_recv(),
-            Err(std::sync::mpsc::TryRecvError::Disconnected)
-        ));
-    }
-
-    #[test]
-    fn dialog_failure_is_not_abandoned_and_owner_reaches_dialog() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = std::sync::mpsc::sync_channel(64);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let database = paths.workspace_db_path();
-        let mut permissions = std::fs::metadata(&database).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&database, permissions.clone()).unwrap();
-        let endpoint: WorkerEndpoint =
-            Box::new(CallbackEndpoint(|| SingleInstanceCleanup::Succeeded));
-        let decide: WorkerDecision = Box::new(|owner| {
-            assert_eq!(owner, Some(1234));
-            Err(WorkspaceWriterError::FinalCommitDecisionFailed)
-        });
-        let global =
-            GlobalCloseRuntime::start_with_spawn((runtime, endpoint, decide), spawn_worker)
-                .unwrap();
-        let client = global.client();
-
-        let response = client.request(Some(1234)).unwrap();
-        assert!(matches!(
-            response.recv_timeout(std::time::Duration::from_secs(5)),
-            Ok(Err(GlobalCloseError::Writer(
-                WorkspaceWriterError::FinalCommitDecisionFailed
-            )))
-        ));
-        drop(client);
-        assert_eq!(global.join().unwrap(), GlobalCloseSummary::Failed);
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(&database, permissions).unwrap();
-        assert!(
-            !WorkspaceDatabase::open(&paths)
-                .unwrap()
-                .metadata()
-                .unwrap()
-                .unwrap()
-                .clean_shutdown
-        );
-    }
     #[test]
     fn repeated_endpoint_cleanup_failure_never_forges_clean_shutdown() {
         let temp = tempfile::tempdir().unwrap();

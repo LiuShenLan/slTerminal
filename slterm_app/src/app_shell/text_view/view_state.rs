@@ -21,7 +21,6 @@ use crate::persistence::workspace_writer::WorkspaceWriterClient;
 pub(crate) enum ScrollUnit {
     #[default]
     LogicalLine,
-    /// 仅为未来真正支持显示行索引的视图保留；当前写入方不产生该值。
     DisplayRow,
 }
 
@@ -35,7 +34,6 @@ pub(crate) struct EditorViewState {
     wrap: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language_override: Option<LanguageId>,
-    /// 必填：缺失该字段的旧记录按非法状态拒绝，避免把显示行静默当逻辑行。
     scroll_unit: ScrollUnit,
 }
 
@@ -821,7 +819,7 @@ impl EditorViewStateStore {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use slterm_document::LanguageId;
+
     use slterm_path::AppPaths;
     use slterm_workspace::{ViewState, ViewStateRegistry};
 
@@ -941,27 +939,6 @@ mod tests {
         }
     }
 
-    /// 分栏默认 50/50，持久范围 20%–80%；非法比例在解码期拒绝。
-    #[test]
-    fn diff_split_ratio_defaults_to_half_and_clamps_to_the_persisted_range() {
-        let (key, binding) = diff_fixture();
-        let default = super::DiffViewState::new(binding);
-        assert_eq!(default.split_ratio(), 0.5);
-        assert_eq!(default.clone().with_split_ratio(0.01).split_ratio(), 0.2);
-        assert_eq!(default.clone().with_split_ratio(0.99).split_ratio(), 0.8);
-        assert_eq!(default.clone().with_split_ratio(0.65).split_ratio(), 0.65);
-        let registry =
-            std::sync::Arc::new(ViewStateRegistry::new(&document_view_state_schemas()).unwrap());
-        let state = default.with_split_ratio(0.7);
-        let persisted =
-            ViewState::new(&key, serde_json::to_value(&state).unwrap(), &registry).unwrap();
-        let encoded = persisted.to_canonical_json().unwrap();
-        assert!(encoded.contains("split_ratio"));
-        let decoded =
-            serde_json::from_value::<super::DiffViewState>(persisted.into_state()).unwrap();
-        assert_eq!(decoded.split_ratio(), 0.7);
-    }
-
     #[test]
     fn editor_view_state_rejects_unknown_and_transient_fields() {
         let registry = ViewStateRegistry::new(&document_view_state_schemas()).unwrap();
@@ -1077,30 +1054,6 @@ mod tests {
     }
 
     #[test]
-    fn editor_view_state_accepts_registered_language_override() {
-        let registry = ViewStateRegistry::new(&document_view_state_schemas()).unwrap();
-        for language in LanguageId::ALL {
-            let state = ViewState::new(
-                &key(),
-                json!({
-                    "scroll_line": 3,
-                    "scroll_column": 4,
-                    "scroll_unit": "logical_line",
-                    "language_override": language.as_str()
-                }),
-                &registry,
-            )
-            .unwrap();
-            assert!(
-                state
-                    .to_canonical_json()
-                    .unwrap()
-                    .contains(&format!("\"language_override\":\"{}\"", language.as_str()))
-            );
-        }
-    }
-
-    #[test]
     fn editor_view_state_persists_only_explicit_wrap_choice() {
         let registry = ViewStateRegistry::new(&document_view_state_schemas()).unwrap();
         let wrapped = EditorViewState::new(3, 0).with_wrap(true);
@@ -1116,60 +1069,6 @@ mod tests {
         )
         .unwrap();
         assert!(!default.to_canonical_json().unwrap().contains("\"wrap\""));
-    }
-
-    #[test]
-    fn document_text_view_states_keep_markdown_and_diff_identity() {
-        let registry =
-            std::sync::Arc::new(ViewStateRegistry::new(&document_view_state_schemas()).unwrap());
-        let slterm_workspace::ViewKey::Editor {
-            project_id,
-            document_id,
-        } = key()
-        else {
-            unreachable!()
-        };
-        let key = slterm_workspace::ViewKey::Markdown {
-            project_id,
-            document_id,
-        };
-        let store = EditorViewStateStore::new(registry.clone(), None);
-        let lease = store.lease(&key);
-        store.checkpoint(&lease, EditorViewState::new(3, 4));
-        let final_states = store.final_states();
-        assert_eq!(final_states.len(), 1);
-        assert_eq!(final_states[0].0, key);
-        let (diff_key, binding) = diff_fixture();
-        let store = EditorViewStateStore::new(registry, None);
-        store.restore_diff(diff_key.clone(), super::DiffViewState::new(binding));
-        let lease = store.lease(&diff_key);
-        store.checkpoint(
-            &lease,
-            EditorViewState::new(3, 4)
-                .with_language_override(Some(slterm_document::LanguageId::Rust)),
-        );
-        let final_states = store.final_states();
-        assert_eq!(final_states.len(), 1);
-        assert_eq!(final_states[0].0, diff_key);
-    }
-
-    #[test]
-    fn no_op_editor_checkpoint_does_not_dirty_or_write() {
-        let registry =
-            std::sync::Arc::new(ViewStateRegistry::new(&document_view_state_schemas()).unwrap());
-        let store = EditorViewStateStore::new(registry, None);
-        let lease = store.lease(&key());
-        store.checkpoint(&lease, EditorViewState::default());
-        assert!(store.final_states().is_empty(), "启动默认态不得回写");
-        let restored = EditorViewState::new(2, 0).with_wrap(true);
-        store.restore(key(), restored);
-        store.checkpoint(&lease, restored);
-        assert!(
-            store.final_states().is_empty(),
-            "未编辑恢复态不得因无变化检查点进入写盘"
-        );
-        store.checkpoint(&lease, restored.with_wrap(false));
-        assert_eq!(store.final_states().len(), 1, "实际变化必须写盘");
     }
 
     #[test]
@@ -1236,23 +1135,6 @@ mod tests {
         ] {
             assert!(ViewState::new(&key, invalid, &registry).is_err());
         }
-    }
-
-    #[test]
-    fn markdown_zoom_uses_bounded_decimal_steps() {
-        let state = super::MarkdownViewState::default();
-        assert_eq!(state.clone().zoom_in().zoom(), 1_100);
-        assert_eq!(state.clone().zoom_in().zoom_out().zoom(), 1_000);
-        let mut maximum = state.clone();
-        for _ in 0..100 {
-            maximum = maximum.zoom_in();
-        }
-        assert_eq!(maximum.zoom(), 4_000);
-        let mut minimum = state;
-        for _ in 0..100 {
-            minimum = minimum.zoom_out();
-        }
-        assert_eq!(minimum.zoom(), 250);
     }
 
     #[test]

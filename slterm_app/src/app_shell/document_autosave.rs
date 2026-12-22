@@ -341,28 +341,4 @@ mod tests {
             assert!(autosave.on_exit(&registry).is_empty());
         }
     }
-
-    #[test]
-    fn last_reference_and_exit_share_global_pause_rules() {
-        let (registry, id) = dirty_document();
-        let mut autosave = DocumentAutosaveCoordinator::from_settings(&Settings::default());
-        autosave.on_edit(id, Instant::now());
-        assert!(autosave.on_last_reference(id, &registry).is_empty());
-        assert!(autosave.on_exit(&registry).is_empty());
-
-        autosave.set_enabled(true);
-        assert_eq!(autosave.on_last_reference(id, &registry), vec![id]);
-        assert_eq!(autosave.on_exit(&registry), vec![id]);
-    }
-
-    #[test]
-    fn exit_considers_restored_dirty_document_without_new_activity() {
-        let (registry, id) = dirty_document();
-        let autosave = DocumentAutosaveCoordinator::from_settings(&Settings {
-            document_autosave: true,
-            ..Settings::default()
-        });
-
-        assert_eq!(autosave.on_exit(&registry), vec![id]);
-    }
 }

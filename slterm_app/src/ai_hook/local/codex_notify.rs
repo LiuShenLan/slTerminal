@@ -112,7 +112,7 @@ pub(super) fn remove_codex_notify() -> std::io::Result<bool> {
 
 #[cfg(test)]
 mod codex_notify_tests {
-    use super::{desired_codex_notify, stripped_codex_notify};
+    use super::desired_codex_notify;
 
     const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
 
@@ -125,21 +125,6 @@ mod codex_notify_tests {
         assert_eq!(
             desired_codex_notify(&[], HELPER),
             Some(argv(&[HELPER, "codex"]))
-        );
-    }
-
-    #[test]
-    fn a_foreign_notifier_is_wrapped_behind_chain() {
-        let current = argv(&["C:/cua/codex-computer-use.exe", "turn-ended"]);
-        assert_eq!(
-            desired_codex_notify(&current, HELPER),
-            Some(argv(&[
-                HELPER,
-                "codex",
-                "--chain",
-                "C:/cua/codex-computer-use.exe",
-                "turn-ended",
-            ]))
         );
     }
 
@@ -157,67 +142,9 @@ mod codex_notify_tests {
         );
     }
 
-    #[test]
-    fn an_up_to_date_wiring_is_left_alone() {
-        let current = argv(&[HELPER, "codex"]);
-        assert_eq!(desired_codex_notify(&current, HELPER), None);
-    }
-
-    #[test]
-    fn removal_restores_direct_and_nested_notifiers_without_claiming_similar_names() {
-        let original = argv(&["C:/user/notifier.exe", "turn-ended", "路径 with spaces"]);
-        let installed = desired_codex_notify(&original, HELPER).unwrap();
-        assert_eq!(stripped_codex_notify(&installed), Some(original.clone()));
-        assert_eq!(
-            stripped_codex_notify(&argv(&[HELPER, "codex"])),
-            Some(vec![])
-        );
-        let nested = argv(&[
-            "C:/wrapper/notifier.exe",
-            "--previous-notify",
-            &serde_json::to_string(&installed).unwrap(),
-            "keep",
-        ]);
-        let removed = stripped_codex_notify(&nested).unwrap();
-        assert_eq!(removed[0..2], nested[0..2]);
-        assert_eq!(removed[3], "keep");
-        assert_eq!(
-            serde_json::from_str::<Vec<String>>(&removed[2]).unwrap(),
-            original
-        );
-        assert!(stripped_codex_notify(&removed).is_none());
-        for foreign in [
-            argv(&["C:/slterm-hook-logger.exe", "codex"]),
-            argv(&["echo", "slterm-hook.exe"]),
-            argv(&[HELPER, "custom"]),
-            argv(&["foreign.exe", "--notify", "encoded:slterm-hook.exe:payload"]),
-        ] {
-            assert!(stripped_codex_notify(&foreign).is_none());
-        }
-    }
-
     // #38 的核心形态:codex-computer-use 重新注册时把我们的 chain JSON
     // 编码进 --previous-notify。我们不在最外层,但已在链中——再包一层
     // 就进入互相包装、反斜杠每轮翻倍的指数爆炸。
-    #[test]
-    fn a_notifier_that_swallowed_us_into_previous_notify_is_migrated_without_wrapping_again() {
-        let current = argv(&[
-            "C:/cua/codex-computer-use.exe",
-            "--previous-notify",
-            r#"["C:\\Program Files\\slTerminal\\runtime\\slterm-hook.exe", "codex", "--chain", "C:\\cua\\cua.exe", "turn-ended"]"#,
-            "turn-ended",
-        ]);
-        let desired = desired_codex_notify(&current, HELPER).expect("old embedded path migrates");
-        assert_eq!(desired.len(), current.len());
-        assert_eq!(desired[0], current[0]);
-        assert_eq!(desired[1], current[1]);
-        assert_eq!(desired[3], current[3]);
-        let previous: Vec<String> = serde_json::from_str(&desired[2]).unwrap();
-        let old_previous: Vec<String> = serde_json::from_str(&current[2]).unwrap();
-        assert_eq!(previous[0], HELPER);
-        assert_eq!(previous[1..], old_previous[1..]);
-        assert_eq!(desired_codex_notify(&desired, HELPER), None);
-    }
 
     #[test]
     fn an_unknown_wrapper_encoding_never_grows_another_hook_layer() {

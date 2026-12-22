@@ -13,7 +13,6 @@ use crate::i18n::Message;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FileTreeAction {
-    /// 键盘 Enter 对单选行的激活（文件打开、目录展开、损坏链接提示）。
     Activate,
     Open,
     OpenTerminal,

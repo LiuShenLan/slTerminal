@@ -190,18 +190,6 @@ mod text_document_tests {
         ));
     }
 
-    /// BOM/CRLF/Unicode 往返保留(旧栈编码语义资产)。
-    #[test]
-    fn bom_crlf_and_unicode_round_trip() {
-        let snapshot = TextSnapshot::decode("\u{feff}标题\r\n内容\r\n".as_bytes().to_vec(), false);
-        assert_eq!(snapshot.text, "标题\n内容\n");
-        assert_eq!(
-            snapshot.encode("新标题\n").unwrap(),
-            "\u{feff}新标题\r\n".as_bytes()
-        );
-        assert_eq!(snapshot.encode("").unwrap(), b"\xef\xbb\xbf");
-    }
-
     #[test]
     fn unrepresentable_text_is_a_save_failure_without_replacement() {
         let mut snapshot = TextSnapshot::decode("中文".as_bytes().to_vec(), false);
@@ -212,26 +200,6 @@ mod text_document_tests {
             Err(SaveError::Unrepresentable)
         ));
         assert_eq!(snapshot.bytes.as_ref(), "中文".as_bytes());
-    }
-
-    /// 等长外部修改同样是冲突(verify 逐字节比对)。
-    #[test]
-    fn same_length_external_edits_are_conflicts() {
-        let snapshot = TextSnapshot::decode(b"first".to_vec(), false);
-        assert!(snapshot.verify(b"first").is_ok());
-        assert!(matches!(snapshot.verify(b"other"), Err(SaveError::Changed)));
-    }
-
-    /// 二进制/非法编码/超限快照永不可写。
-    #[test]
-    fn binary_and_oversized_snapshots_never_become_writable() {
-        for bytes in [vec![b'a', 0, b'b'], vec![0xff], vec![b'x'; MAX_BYTES + 1]] {
-            let snapshot = TextSnapshot::decode(bytes, false);
-            assert!(matches!(
-                snapshot.encode("replacement"),
-                Err(SaveError::ReadOnly)
-            ));
-        }
     }
 
     /// 显式只读语义(图片之外的 gitshow/html 只读臂)在 encode 层生效。

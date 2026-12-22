@@ -23,7 +23,6 @@ const VISIBLE_CANDIDATES: usize = 8;
 pub(super) struct CompletionState {
     candidates: Vec<String>,
     selected: usize,
-    /// 被替换的当前词前缀；接受后插入候选。
     prefix: Range<usize>,
     prefix_text: String,
 }
@@ -283,11 +282,5 @@ impl DocumentTextView {
         self.completion
             .as_ref()
             .map(|completion| completion.candidates.clone())
-    }
-
-    pub(super) fn completion_selected_for_test(&self) -> Option<usize> {
-        self.completion
-            .as_ref()
-            .map(|completion| completion.selected)
     }
 }

@@ -43,11 +43,9 @@ pub(super) struct DocumentOpenRequest {
     session_read_grant: Option<PathGrant>,
     /// 打开方附加的只读来源（如 Agent 根能力）；打开与保存授权并集共用。
     pub(super) read_grants: Vec<PathGrant>,
-    /// 用户显式选择的编码重开；None = BOM 与本地检测。
     encoding: Option<slterm_document::DocumentEncoding>,
     /// 交互式打开允许编码选择面；handover 必须无交互回执。
     pub(super) interactive: bool,
-    /// 布局里已有同规范位置的占位 Document：重开必须复用其身份与面板。
     preferred_document_id: Option<DocumentId>,
 }
 

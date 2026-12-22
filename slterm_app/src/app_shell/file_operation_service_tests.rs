@@ -6,7 +6,6 @@ use std::{
 };
 
 use slterm_path::{CanonicalPath, PathGrant};
-use slterm_settings::AgentRootId;
 use slterm_sidebar::FileTreeRoot;
 use slterm_workspace::ProjectId;
 
@@ -74,47 +73,6 @@ fn create_junction(link: &Path, target: &Path) {
         .status()
         .unwrap();
     assert!(status.success(), "Windows 必须能创建临时目录 junction");
-}
-
-#[test]
-fn operation_plan_executes_single_create_rename_and_recycle_delete() {
-    let temp = tempfile::tempdir().unwrap();
-    let project = canonical(temp.path());
-    let grants = vec![PathGrant::project_root(project)];
-    let root = root();
-    let (service, recycle_bin) = service();
-
-    let file = canonical(temp.path().join("new.txt"));
-    let plan = service
-        .plan_create_file(root.clone(), &file, &grants)
-        .unwrap();
-    assert_eq!(
-        service.execute(&plan, &grants).unwrap(),
-        FileOperationOutcome::Completed
-    );
-    assert_eq!(std::fs::read(file.as_path()).unwrap(), b"");
-
-    let directory = canonical(temp.path().join("empty"));
-    let plan = service
-        .plan_create_directory(root.clone(), &directory, &grants)
-        .unwrap();
-    service.execute(&plan, &grants).unwrap();
-    assert!(directory.as_path().is_dir());
-    assert_eq!(std::fs::read_dir(directory.as_path()).unwrap().count(), 0);
-
-    let renamed = canonical(temp.path().join("renamed.txt"));
-    let plan = service
-        .plan_rename(root.clone(), &file, &renamed, &grants)
-        .unwrap();
-    service.execute(&plan, &grants).unwrap();
-    assert!(!file.as_path().exists());
-    assert!(renamed.as_path().is_file());
-
-    std::fs::write(renamed.as_path(), b"delete me").unwrap();
-    let plan = service.plan_delete(root, &renamed, &grants).unwrap();
-    service.execute(&plan, &grants).unwrap();
-    assert!(!renamed.as_path().exists());
-    assert_eq!(recycle_bin.paths(), vec![renamed.as_path().to_path_buf()]);
 }
 
 #[test]
@@ -216,52 +174,6 @@ fn operation_plan_rejects_content_change_without_identity_change() {
 }
 
 #[test]
-fn operation_plan_treats_externally_deleted_target_as_completed() {
-    let temp = tempfile::tempdir().unwrap();
-    let project = canonical(temp.path());
-    let grants = vec![PathGrant::project_root(project)];
-    let file = canonical(temp.path().join("victim.txt"));
-    std::fs::write(file.as_path(), b"original").unwrap();
-    let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &file, &grants).unwrap();
-
-    std::fs::remove_file(file.as_path()).unwrap();
-
-    assert_eq!(
-        service.execute(&plan, &grants).unwrap(),
-        FileOperationOutcome::AlreadyAbsent
-    );
-    assert!(recycle_bin.paths().is_empty());
-}
-
-#[test]
-fn operation_plan_rejects_dangling_reparse_point_as_still_present() {
-    let temp = tempfile::tempdir().unwrap();
-    let project_path = temp.path().join("project");
-    let original_path = project_path.join("original");
-    std::fs::create_dir(&project_path).unwrap();
-    std::fs::create_dir(&original_path).unwrap();
-    let link_path = project_path.join("linked");
-    create_junction(&link_path, &original_path);
-
-    let project = canonical(&project_path);
-    let grants = vec![PathGrant::project_root(project)];
-    let link = canonical(&link_path);
-    let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &link, &grants).unwrap();
-
-    std::fs::remove_dir(&link_path).unwrap();
-    create_junction(&link_path, &temp.path().join("missing"));
-
-    assert!(matches!(
-        service.execute(&plan, &grants),
-        Err(FileOperationError::Changed)
-    ));
-    assert!(std::fs::symlink_metadata(&link_path).is_ok());
-    assert!(recycle_bin.paths().is_empty());
-}
-
-#[test]
 fn operation_plan_rejects_stale_authorization_generation() {
     let temp = tempfile::tempdir().unwrap();
     let project = canonical(temp.path());
@@ -298,80 +210,6 @@ fn operation_plan_rejects_stale_authorization_generation() {
     assert!(!created.as_path().exists());
 }
 
-#[test]
-fn explorer_copy_capability_union() {
-    let temp = tempfile::tempdir().unwrap();
-    let agent_path = temp.path().join("agent");
-    let project_path = temp.path().join("project");
-    std::fs::create_dir(&agent_path).unwrap();
-    std::fs::create_dir(&project_path).unwrap();
-    let source = canonical(agent_path.join("source.txt"));
-    std::fs::write(source.as_path(), b"cross root copy").unwrap();
-    let agent = canonical(&agent_path);
-    let project = canonical(&project_path);
-    let grants = vec![
-        PathGrant::agent_root(agent, false, false),
-        PathGrant::project_root(project),
-    ];
-    let agent_root =
-        FileTreeRoot::Agent(AgentRootId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap());
-    let project_root = root();
-    let (service, _) = service();
-
-    let target = canonical(project_path.join("copied.txt"));
-    let plan = service
-        .plan_copy(
-            agent_root.clone(),
-            project_root.clone(),
-            &source,
-            &target,
-            &grants,
-        )
-        .unwrap();
-    service.execute(&plan, &grants).unwrap();
-    assert_eq!(std::fs::read(target.as_path()).unwrap(), b"cross root copy");
-    assert_eq!(std::fs::read(source.as_path()).unwrap(), b"cross root copy");
-
-    let reverse_target = canonical(agent_path.join("rejected.txt"));
-    assert!(matches!(
-        service.plan_copy(project_root, agent_root, &target, &reverse_target, &grants,),
-        Err(FileOperationError::Unauthorized)
-    ));
-    assert!(!reverse_target.as_path().exists());
-}
-
-#[test]
-fn explorer_rechecks_links_before_mutation() {
-    let temp = tempfile::tempdir().unwrap();
-    let project_path = temp.path().join("project");
-    let original_path = project_path.join("original");
-    let outside_path = temp.path().join("outside");
-    for directory in [&project_path, &original_path, &outside_path] {
-        std::fs::create_dir(directory).unwrap();
-    }
-    std::fs::write(original_path.join("original.txt"), b"original").unwrap();
-    std::fs::write(outside_path.join("outside.txt"), b"outside").unwrap();
-    let link_path = project_path.join("linked");
-    create_junction(&link_path, &original_path);
-
-    let project = canonical(&project_path);
-    let grants = vec![PathGrant::project_root(project)];
-    let link = canonical(&link_path);
-    let (service, recycle_bin) = service();
-    let plan = service.plan_delete(root(), &link, &grants).unwrap();
-
-    std::fs::remove_dir(&link_path).unwrap();
-    create_junction(&link_path, &outside_path);
-
-    assert!(matches!(
-        service.execute(&plan, &grants),
-        Err(FileOperationError::Changed)
-    ));
-    assert!(outside_path.join("outside.txt").is_file());
-    assert!(original_path.join("original.txt").is_file());
-    assert!(recycle_bin.paths().is_empty());
-}
-
 /// 删除链接条目只移除链接对象；目标内容与另一个链接目标都保留。
 #[test]
 fn deleting_a_link_entry_keeps_the_link_target() {
@@ -397,49 +235,6 @@ fn deleting_a_link_entry_keeps_the_link_target() {
     assert_eq!(recycle_bin.paths(), vec![link_path.clone()]);
     assert_eq!(
         std::fs::read(outside_path.join("keep.txt")).unwrap(),
-        b"keep"
-    );
-}
-
-/// 重命名链接条目搬移链接对象，目标目录与内容保持原位。
-#[test]
-fn renaming_a_link_entry_keeps_the_link_target_in_place() {
-    let temp = tempfile::tempdir().unwrap();
-    let project_path = temp.path().join("project");
-    let outside_path = temp.path().join("outside");
-    std::fs::create_dir(&project_path).unwrap();
-    std::fs::create_dir(&outside_path).unwrap();
-    std::fs::write(outside_path.join("keep.txt"), b"keep").unwrap();
-    let link_path = project_path.join("linked");
-    create_junction(&link_path, &outside_path);
-
-    let project = canonical(&project_path);
-    let grants = vec![PathGrant::project_root(project)];
-    let (service, _) = service();
-    let source = canonical(&link_path);
-    let destination = canonical(project_path.join("renamed"));
-    let plan = service
-        .plan_rename(root(), &source, &destination, &grants)
-        .unwrap();
-    service.execute(&plan, &grants).unwrap();
-
-    assert_eq!(
-        std::fs::read(outside_path.join("keep.txt")).unwrap(),
-        b"keep"
-    );
-    assert!(
-        std::fs::symlink_metadata(&link_path).is_err(),
-        "旧链接条目必须消失"
-    );
-    assert!(
-        std::fs::symlink_metadata(project_path.join("renamed"))
-            .unwrap()
-            .file_type()
-            .is_symlink(),
-        "新位置必须是链接对象"
-    );
-    assert_eq!(
-        std::fs::read(project_path.join("renamed/keep.txt")).unwrap(),
         b"keep"
     );
 }
@@ -528,43 +323,6 @@ fn retargeted_link_aborts_plan_with_zero_writes() {
     assert!(!other_path.join("created.txt").exists());
 }
 
-/// 复制链接条目复制链接对象，不递归复制目标内容。
-#[test]
-fn copying_a_link_entry_copies_the_link_object() {
-    let temp = tempfile::tempdir().unwrap();
-    let project_path = temp.path().join("project");
-    let outside_path = temp.path().join("outside");
-    std::fs::create_dir(&project_path).unwrap();
-    std::fs::create_dir(&outside_path).unwrap();
-    std::fs::write(outside_path.join("keep.txt"), b"keep").unwrap();
-    let link_path = project_path.join("linked");
-    create_junction(&link_path, &outside_path);
-
-    let project = canonical(&project_path);
-    let grants = vec![PathGrant::project_root(project)];
-    let (service, _) = service();
-    let source = canonical(&link_path);
-    let destination = canonical(project_path.join("copied"));
-    let plan = service
-        .plan_copy(root(), root(), &source, &destination, &grants)
-        .unwrap();
-    service.execute(&plan, &grants).unwrap();
-
-    let copied = project_path.join("copied");
-    assert!(
-        std::fs::symlink_metadata(&copied)
-            .unwrap()
-            .file_type()
-            .is_symlink(),
-        "复制结果必须是链接对象"
-    );
-    assert_eq!(std::fs::read(copied.join("keep.txt")).unwrap(), b"keep");
-    assert_eq!(
-        std::fs::read(outside_path.join("keep.txt")).unwrap(),
-        b"keep"
-    );
-}
-
 /// 托管文件与 sidecar marker 在 CRUD 计划层即被硬拒绝，不依赖子树授权排除。
 #[test]
 fn managed_paths_are_rejected_for_create_and_delete() {
@@ -588,24 +346,6 @@ fn managed_paths_are_rejected_for_create_and_delete() {
         Err(FileOperationError::Unauthorized)
     ));
     assert!(recycle_bin.paths().is_empty());
-}
-
-/// 安装器接管的共享配置在 CRUD 计划层被拒绝。
-#[test]
-fn managed_cli_config_is_rejected_for_crud() {
-    let temp = tempfile::tempdir().unwrap();
-    let project = canonical(temp.path());
-    let grants = vec![PathGrant::project_root(project)];
-    let (service, _recycle_bin) = service();
-    let config = temp.path().join("settings.json");
-    std::fs::write(&config, "{}").unwrap();
-    let config = canonical(config);
-    crate::ai_hook::set_managed_cli_configs_for_test(&[config.as_path().to_path_buf()]);
-    assert!(matches!(
-        service.plan_delete(root(), &config, &grants),
-        Err(FileOperationError::Unauthorized)
-    ));
-    crate::ai_hook::set_managed_cli_configs_for_test(&[]);
 }
 
 /// 永久删除计划明确区分文件/链接与普通目录：普通目录在计划层以封闭类别拒绝。

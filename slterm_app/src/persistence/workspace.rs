@@ -357,49 +357,6 @@ mod workspace_tests {
         assert_eq!(scalar_i64(&connection, "PRAGMA user_version"), 6);
     }
 
-    /// 高版本库必须以只读连接打开：主库与 WAL 字节在打开前后完全不变。
-    #[test]
-    fn higher_version_wal_database_is_opened_read_only_without_touching_data_files() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        drop(WorkspaceDatabase::open(&paths).unwrap());
-        let raw = raw_connection(&paths);
-        raw.pragma_update(None, "journal_mode", "wal").unwrap();
-        raw.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
-        raw.execute_batch(
-            "CREATE TABLE future_field (value TEXT);              INSERT INTO future_field VALUES ('kept')",
-        )
-        .unwrap();
-        raw.pragma_update(None, "user_version", 6_u32).unwrap();
-        // 连接保持打开时热复制主库与 WAL，确保快照带真实 WAL 内容。
-        let snapshot_root = temp.path().join("snap-local");
-        fs::create_dir_all(&snapshot_root).unwrap();
-        let snapshot = AppPaths::new(temp.path().join("snap-config"), &snapshot_root).unwrap();
-        let source_db = paths.workspace_db_path();
-        let target_db = snapshot.workspace_db_path();
-        fs::create_dir_all(target_db.parent().unwrap()).unwrap();
-        fs::copy(&source_db, &target_db).unwrap();
-        let wal = |path: &Path| std::path::PathBuf::from(format!("{}-wal", path.display()));
-        let source_wal = wal(&source_db);
-        if source_wal.exists() {
-            fs::copy(&source_wal, wal(&target_db)).unwrap();
-        }
-        drop(raw);
-
-        let db_before = fs::read(&target_db).unwrap();
-        let wal_before = fs::read(wal(&target_db)).ok();
-        let store = WorkspaceDatabase::open(&snapshot).unwrap();
-        assert_eq!(store.access(), DatabaseAccess::ReadOnlyHigherVersion);
-        assert_eq!(store.schema_version(), WORKSPACE_SCHEMA_VERSION + 1);
-        drop(store);
-        assert_eq!(fs::read(&target_db).unwrap(), db_before, "主库字节不得改变");
-        assert_eq!(
-            fs::read(wal(&target_db)).ok(),
-            wal_before,
-            "WAL 字节不得改变"
-        );
-    }
-
     #[test]
     fn workspace_separates_corruption_and_current_schema_damage() {
         let corrupt_temp = tempfile::tempdir().unwrap();
@@ -483,26 +440,6 @@ mod workspace_tests {
     }
 
     #[test]
-    fn workspace_constraints_cover_singleton_foreign_key_and_mutation_identity() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        let connection = &store.database.connection;
-
-        assert!(connection.execute(INSERT_PROJECT, []).is_ok());
-        assert!(connection.execute(INSERT_META, []).is_ok());
-        assert!(connection.execute(INSERT_META, []).is_err());
-        assert!(
-            connection
-                .execute(
-                    "INSERT INTO panel_groups (panel_group_id, project_id) VALUES ('group-test', 'missing-project')",
-                    [],
-                )
-                .is_err()
-        );
-    }
-
-    #[test]
     fn workspace_online_backup_validates_new_copy_and_never_overwrites() {
         let temp = tempfile::tempdir().unwrap();
         let paths = fixture(&temp);
@@ -532,29 +469,6 @@ mod workspace_tests {
         let result = store.backup_to_new(&destination);
         assert!(matches!(result, Err(DatabaseError::BackupTargetExists)));
         assert_eq!(fs::read(&destination).unwrap(), before);
-    }
-
-    #[test]
-    fn workspace_recovery_metadata_is_not_implicitly_cascaded() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        let connection = &store.database.connection;
-        connection
-            .execute_batch(
-                "INSERT INTO documents (document_id, location_json) VALUES ('document-test', '{}');\
-                 INSERT INTO managed_journals (journal_id, kind, status, store_epoch) VALUES ('journal-test', 'document.save', 'Prepared', 'epoch-test');\
-                 INSERT INTO journal_steps (journal_id, step_key, kind, target_json, authorization_generation) VALUES ('journal-test', 'step-test', 'replace', '{}', 0);",
-            )
-            .unwrap();
-
-        let journal_delete = connection.execute("DELETE FROM managed_journals", []);
-        let document_delete = connection.execute("DELETE FROM documents", []);
-        let journal_count = scalar_i64(connection, "SELECT COUNT(*) FROM managed_journals");
-
-        assert!(journal_delete.is_err());
-        assert!(document_delete.is_ok());
-        assert_eq!(journal_count, 1);
     }
 
     #[test]

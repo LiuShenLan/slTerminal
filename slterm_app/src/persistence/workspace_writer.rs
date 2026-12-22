@@ -135,23 +135,19 @@ enum Command {
         key: ViewKey,
         state: Box<ViewState>,
     },
-    /// 删除无法修复的侧栏状态；只由设置「未完成操作」区的显式确认触发。
     DeleteSideViewState {
         key: ViewKey,
         response: SyncSender<Result<bool, ViewStateStoreError>>,
     },
-    /// 强制退出准备：归档整库后按关闭意图阶段删除事实。
     PrepareForceExit {
         response: SyncSender<Result<ForceExitOutcome, AbandonError>>,
     },
-    /// 强制退出停写：不再冲刷待写副本，也不提交正常退出事实。
     ShutdownDiscard {
         response: SyncSender<Result<(), WorkspaceWriterError>>,
     },
     SaveProjectSnapshot {
         snapshot: Box<ProjectSnapshot>,
     },
-    /// 立即提交项目快照：跳过去抖提交事务，回执携带真实提交结果。
     CommitProjectSnapshot {
         snapshot: Box<ProjectSnapshot>,
         response: SyncSender<Result<(), ProjectStoreError>>,
@@ -211,11 +207,8 @@ enum Command {
 #[derive(Clone, Debug)]
 pub(crate) struct WorkspaceWriterClient {
     commands: SyncSender<Command>,
-    /// 实体退出时移交的最终状态；Flush 或 owner shutdown 时由后台排空。
     final_states: SyncSender<(ViewKey, ViewState)>,
-    /// 应用级侧栏只有一份待终态，独立于普通命令队列。
     final_sidebar_state: SyncSender<SidebarState>,
-    /// 项目聚合只有一份待终态，独立于普通命令队列。
     final_project_snapshot: SyncSender<ProjectSnapshot>,
 }
 

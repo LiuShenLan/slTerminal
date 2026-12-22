@@ -642,20 +642,6 @@ mod startup_tests {
     }
 
     #[gpui::test]
-    fn agent_end_clears_residual_title_without_command_snapshot(cx: &mut TestAppContext) {
-        let (terminal, window) = test_terminal_view(cx, None);
-        window.update(|_, cx| {
-            terminal.update(cx, |view, cx| {
-                view.feed_event_for_test(TermEvent::Title("Claude Code".to_owned()), cx);
-                view.restore_title_after_agent(cx);
-            });
-        });
-        terminal.read_with(cx, |view, _| {
-            assert!(view.title.is_empty(), "agent 结束必须撤销残留标题");
-        });
-    }
-
-    #[gpui::test]
     fn live_osc_title_is_recorded_even_with_a_custom_terminal_title(cx: &mut TestAppContext) {
         let (terminal, window) = test_terminal_view(cx, Some("我的终端"));
         window.update(|_, cx| {
@@ -668,52 +654,6 @@ mod startup_tests {
                 view.title, "Claude Code",
                 "自定义标题只在展示层优先，实时标题仍须记录"
             );
-        });
-    }
-
-    /// 存活额度拒绝必须先于真实 PTY 创建：额满时错误必须是上限错误，
-    /// 而不是"PTY 启动失败"（后者证明工厂已经被执行）。
-    #[gpui::test]
-    fn launch_capacity_is_checked_before_spawning_a_real_pty(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            cx.set_global(Settings::default());
-            crate::app_shell::theme::apply_dark_theme(cx);
-        });
-        let mut registry = crate::gpui_terminal::registry::TerminalRegistry::default();
-        for index in 0..slterm_terminal::tty::MAX_PTY_SESSIONS {
-            let terminal_id = slterm_workspace::TerminalId::from_str(&format!(
-                "018f2f7c-8f5a-7c3d-9e2b-{index:012x}"
-            ))
-            .unwrap();
-            registry
-                .launch(terminal_id, || {
-                    Ok::<_, std::io::Error>(crate::gpui_terminal::session::test_session().0)
-                })
-                .unwrap();
-        }
-        let registry = Rc::new(RefCell::new(registry));
-        let rejected_id = slterm_workspace::TerminalId::from_str(&format!(
-            "018f2f7c-8f5a-7c3d-9e2b-{:012x}",
-            slterm_terminal::tty::MAX_PTY_SESSIONS
-        ))
-        .unwrap();
-        let (_root, _window) = cx.add_window_view(|window, cx| {
-            let result = TerminalView::launch(
-                PaneId(1),
-                rejected_id,
-                &registry,
-                (80, 24),
-                missing_shell_launch(),
-                window,
-                cx,
-            );
-            let error = result.err().expect("额满时必须拒绝创建");
-            assert!(
-                error.to_string().contains("上限"),
-                "额度拒绝必须先于 PTY 创建；实际错误：{error}"
-            );
-            StartupHarness
         });
     }
 

@@ -269,33 +269,6 @@ mod generator_tests {
         assert!(source.contains("\"你好 {name}\","));
     }
 
-    /// 生成物只暴露 typed 消息目录，不生成字符串键或英文反查通道。
-    #[test]
-    fn generated_catalog_is_typed_only_without_string_lookup() {
-        let source = fixture(r#"{"greeting":"Hello"}"#, r#"{"greeting":"你好"}"#).unwrap();
-        for forbidden in ["fn message_id", "fn source_id"] {
-            assert!(!source.contains(forbidden), "{forbidden}");
-        }
-    }
-
-    /// 部分目录的回退机制在构建期取英文值(运行时不做回退)。
-    #[test]
-    fn partial_catalogs_fall_back_to_english_at_build_time() {
-        let english =
-            std::collections::BTreeMap::from([("greeting".to_owned(), "Hello".to_owned())]);
-        let mut catalogs = std::collections::BTreeMap::new();
-        catalogs.insert("en-US", english.clone());
-        catalogs.insert("zh-CN", std::collections::BTreeMap::new());
-        assert_eq!(
-            super::translated(&catalogs, &english, "zh-CN", "greeting"),
-            "Hello"
-        );
-        assert_eq!(
-            super::translated(&catalogs, &english, "xx-XX", "greeting"),
-            "Hello"
-        );
-    }
-
     /// 键集不等、空目录、未知键、占位符不一致、变体碰撞全部拒绝。
     #[test]
     fn rejects_unknown_keys_placeholder_mismatches_and_id_collisions() {

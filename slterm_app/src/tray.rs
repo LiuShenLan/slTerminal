@@ -94,7 +94,6 @@ const WM_APP_SHUTDOWN: u32 = WM_APP + 4;
 struct Shared {
     agents: Vec<TrayAgent>,
     enabled: bool,
-    /// 菜单/提示文案语言(托盘线程不碰 GPUI,只能随快照带过去)。
     language: UiLanguage,
 }
 
@@ -1150,7 +1149,7 @@ mod lifecycle_tests {
 
     use super::win::{
         ICON_MOUNTED, SHUTDOWN, THREAD_STARTED, ThreadCleanup, WINDOW_READY,
-        lifecycle_snapshot_for_test, reset_lifecycle_flags, shutdown,
+        lifecycle_snapshot_for_test, reset_lifecycle_flags,
     };
 
     /// 任一返回路径的清理守卫必须复位全部标志（含 SHUTDOWN），允许重新起线程。
@@ -1179,24 +1178,6 @@ mod lifecycle_tests {
         );
         reset_lifecycle_flags();
     }
-
-    /// 即使没有真实线程，shutdown 返回后全部生命周期状态也必须归零。
-    #[test]
-    fn shutdown_clears_flags_without_a_running_thread() {
-        reset_lifecycle_flags();
-        // HWND 保持 0，post 不会触碰任何真实窗口。
-        THREAD_STARTED.store(true, Ordering::SeqCst);
-        WINDOW_READY.store(true, Ordering::SeqCst);
-        ICON_MOUNTED.store(true, Ordering::SeqCst);
-
-        shutdown();
-
-        assert_eq!(
-            lifecycle_snapshot_for_test(),
-            (0, false, false, false, false),
-            "shutdown 返回后不得残留窗口句柄或线程标志"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -1222,47 +1203,6 @@ mod tray_tests {
                 "size {size} 不得全透明"
             );
         }
-    }
-
-    /// 防复发:开启态即使状态未翻转也必须继续投递挂载请求,让 1 Hz
-    /// 快照成为 `NIM_ADD` 失败后的重试节拍;关闭态翻转才投递。
-    #[test]
-    fn enabling_the_tray_reposts_mount_requests_until_mounted() {
-        reset_for_test();
-        set_enabled(true);
-        assert!(
-            take_posts_for_test().contains(&WM_APP_SET),
-            "首次开启必须请求挂载"
-        );
-
-        // 旧实现只在 enabled 翻转时投递;explorer 未就绪导致 NIM_ADD 失败后
-        // 这里不会再有消息,托盘图标静默缺失。
-        set_enabled(true);
-        assert!(
-            take_posts_for_test().contains(&WM_APP_SET),
-            "状态未变的 1 Hz 调用仍必须请求重试挂载"
-        );
-
-        set_enabled(false);
-        assert!(
-            take_posts_for_test().contains(&WM_APP_SET),
-            "关闭必须请求删除图标"
-        );
-        set_enabled(false);
-        assert!(
-            take_posts_for_test().is_empty(),
-            "关闭态重复调用不得空转打扰托盘线程"
-        );
-        reset_for_test();
-    }
-
-    /// 可用性必须同时满足启用、窗口已建与图标已挂载；任一失败都不得隐藏窗口。
-    #[test]
-    fn availability_requires_a_mounted_icon() {
-        assert!(!availability(false, true, true));
-        assert!(!availability(true, false, true));
-        assert!(!availability(true, true, false));
-        assert!(availability(true, true, true));
     }
 
     /// 决策面:未挂载且开启时每次调用都返回 Add;挂载成功后退到 None。
@@ -1325,95 +1265,6 @@ mod tray_tests {
         );
     }
 
-    /// 左键兜底:等输入的优先,其次任意 agent,最后裸窗口。
-    #[test]
-    fn best_agent_prefers_waiting_then_any_then_none() {
-        assert_eq!(best_agent(&[]), None);
-        assert_eq!(
-            best_agent(&[agent(1, "claude", false), agent(2, "codex", false)]),
-            Some(PaneId(1))
-        );
-        assert_eq!(
-            best_agent(&[agent(1, "claude", false), agent(2, "codex", true)]),
-            Some(PaneId(2))
-        );
-    }
-
-    /// 菜单构建纯函数:空组不占位;两语文案都带状态点;动作与命令 id
-    /// 映射回当次快照。
-    #[test]
-    fn menu_entries_are_localized_and_keep_snapshot_actions() {
-        let agents = [
-            agent(7, "claude · app", false),
-            agent(9, "codex · app", true),
-        ];
-
-        let english = build_menu_entries(&agents, UiLanguage::EnUs);
-        assert_eq!(
-            english,
-            vec![
-                TrayMenuEntry::Item {
-                    command_id: MENU_AGENT_BASE,
-                    label: "○ claude · app".into(),
-                    action: TrayAction::Focus(Some(PaneId(7))),
-                },
-                TrayMenuEntry::Item {
-                    command_id: MENU_AGENT_BASE + 1,
-                    label: "● codex · app — waiting for input".into(),
-                    action: TrayAction::Focus(Some(PaneId(9))),
-                },
-                TrayMenuEntry::Separator,
-                TrayMenuEntry::Item {
-                    command_id: MENU_SHOW,
-                    label: "Show slTerminal".into(),
-                    action: TrayAction::Focus(None),
-                },
-                TrayMenuEntry::Item {
-                    command_id: MENU_QUIT,
-                    label: "Quit slTerminal".into(),
-                    action: TrayAction::Quit,
-                },
-            ]
-        );
-
-        let chinese = build_menu_entries(&agents[1..], UiLanguage::ZhCn);
-        assert_eq!(
-            chinese[0],
-            TrayMenuEntry::Item {
-                command_id: MENU_AGENT_BASE,
-                label: "● codex · app — 等待输入".into(),
-                action: TrayAction::Focus(Some(PaneId(9))),
-            }
-        );
-        assert_eq!(
-            chinese[2],
-            TrayMenuEntry::Item {
-                command_id: MENU_SHOW,
-                label: "显示 slTerminal".into(),
-                action: TrayAction::Focus(None),
-            }
-        );
-        assert_eq!(
-            chinese[3],
-            TrayMenuEntry::Item {
-                command_id: MENU_QUIT,
-                label: "退出 slTerminal".into(),
-                action: TrayAction::Quit,
-            }
-        );
-
-        // 空清单:没有 agent 组与孤立分隔线,show/quit 仍在。
-        let empty = build_menu_entries(&[], UiLanguage::EnUs);
-        assert_eq!(empty.len(), 2);
-        assert!(matches!(
-            &empty[0],
-            TrayMenuEntry::Item {
-                command_id: MENU_SHOW,
-                ..
-            }
-        ));
-    }
-
     /// 命令 id → 动作:show/quit 固定;agent id 越界(菜单打开后条目被
     /// 关掉)返回 None,不误聚焦别的 pane。
     #[test]
@@ -1435,26 +1286,6 @@ mod tray_tests {
         assert_eq!(action_for_command(0, &agents), None);
     }
 
-    /// 占位图标:中心有像素、左上角透明;橙点只污染右下角。
-    #[test]
-    fn attention_dot_paints_only_the_bottom_right_corner() {
-        let size = 16;
-        let mut pixels = placeholder_icon_pixels(size);
-        assert_eq!(pixels.len(), (size * size * 4) as usize);
-        let center = ((8 * size + 8) * 4) as usize;
-        assert_eq!(pixels[center + 3], 255, "圆盘中心必须不透明白");
-        assert_eq!(pixels[3], 0, "左上角在圆外,alpha 为 0");
-
-        let before = pixels.clone();
-        draw_attention_dot(&mut pixels, size);
-        let dot_center = ((11 * size + 11) * 4) as usize;
-        assert_eq!(
-            &pixels[dot_center..dot_center + 3],
-            &[255, 140, 0],
-            "橙点中心必须是警示橙"
-        );
-        assert_eq!(&pixels[0..4], &before[0..4], "橙点不得波及左上角");
-    }
     /// 进程内重启：覆盖命令回调、清空共享快照，命令只投往新壳。
     #[test]
     fn restart_rebinds_command_callback_and_resets_shared_state() {

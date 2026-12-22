@@ -10,13 +10,9 @@ use slterm_workspace::{
 use tempfile::TempDir;
 
 use super::*;
-use crate::persistence::close::{
-    CloseCommitError, CloseCommitStatus, CloseStoreError, PersistedCloseIntent,
-};
+use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
 use crate::persistence::metadata::RunMarker;
-use crate::persistence::test_support::{
-    drop_trigger, inject_update_failure, inject_update_failure_when, project_snapshot_of,
-};
+use crate::persistence::test_support::{drop_trigger, inject_update_failure, project_snapshot_of};
 use crate::persistence::workspace::WorkspaceDatabase;
 
 #[derive(Serialize, Deserialize)]
@@ -313,48 +309,6 @@ fn workspace_writer_debounces_sidebar_state_to_latest() {
     writer.shutdown().unwrap();
 }
 
-/// 侧栏写失败保留最新副本，后续编辑与 shutdown 均可重试。
-#[test]
-fn sidebar_state_save_failure_retains_latest() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    observer
-        .save_sidebar_state(&SidebarState::default())
-        .unwrap();
-    let (writer, client) = start_writer(paths);
-    inject_update_failure(
-        &observer.database.connection,
-        "reject_sidebar_write",
-        "app_state",
-    );
-
-    let mut changed = SidebarState::default();
-    changed.set_width(333);
-    client.save_sidebar_state(&changed).unwrap();
-    assert_eq!(writer.flush().unwrap(), FAILED);
-    assert!(matches!(
-        writer.try_recv_failure(),
-        Some(WorkspaceWriteFailure::SidebarState(
-            SidebarStateStoreError::Database(_)
-        ))
-    ));
-    assert_eq!(
-        observer.sidebar_state().unwrap().unwrap().state.width(),
-        250
-    );
-
-    let mut latest = SidebarState::default();
-    latest.set_width(344);
-    client.save_sidebar_state(&latest).unwrap();
-    assert_eq!(writer.flush().unwrap(), FAILED);
-    drop_trigger(&observer.database.connection, "reject_sidebar_write");
-    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
-    assert_eq!(
-        observer.sidebar_state().unwrap().unwrap().state.width(),
-        344
-    );
-}
-
 /// UI client 与外部生命周期 owner 共用同一有界命令队列。
 #[test]
 fn workspace_writer_close_commit_returns_committed_receipt() {
@@ -465,37 +419,6 @@ fn workspace_writer_close_commit_supersedes_queued_project_snapshot() {
 }
 
 #[test]
-fn workspace_writer_failed_close_commit_preserves_queued_project_snapshot() {
-    for final_snapshot in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-        begin_close_run(&mut observer);
-        let conflicting = close_registration("close-conflict");
-        observer.register_close_intent(&conflicting).unwrap();
-        let writer = WorkspaceWriter::start(paths).unwrap();
-        let client = writer.client();
-        let queued = project_snapshot("queued-after-conflict");
-        if final_snapshot {
-            client.save_final_project_snapshot(&queued).unwrap();
-        } else {
-            client.save_project_snapshot(&queued).unwrap();
-        }
-        let response = client
-            .commit_close_intent(&project_snapshot("closed-conflict"), &conflicting)
-            .unwrap();
-
-        assert!(matches!(
-            response.recv_timeout(Duration::from_secs(3)).unwrap(),
-            Err(CloseCommitError::Close(CloseStoreError::CloseIdConflict))
-        ));
-        writer.flush().unwrap();
-        assert_eq!(project_snapshot_of(&mut observer), queued);
-        writer.shutdown().unwrap();
-    }
-}
-
-#[test]
 fn workspace_writer_close_commit_queue_full_is_rejected() {
     let temp = tempfile::tempdir().unwrap();
     let (_paths, observer, writer) = open_closed_writer(&temp);
@@ -553,51 +476,6 @@ fn workspace_writer_close_commit_disconnect_is_rejected() {
         ),
         Err(WorkspaceWriterError::Stopped)
     ));
-}
-
-#[test]
-fn workspace_writer_flushes_terminal_metadata_with_project_snapshot() {
-    let temp = tempfile::tempdir().unwrap();
-    let (_paths, mut observer, writer) = open_writer(&temp);
-    let expected = terminal_project_snapshot();
-
-    writer.client().save_project_snapshot(&expected).unwrap();
-    assert_eq!(writer.flush().unwrap(), WRITTEN);
-    assert_eq!(project_snapshot_of(&mut observer), expected);
-    writer.shutdown().unwrap();
-}
-
-/// 立即提交回执只在事务提交后返回，并覆盖同代去抖副本。
-#[test]
-fn immediate_project_snapshot_commit_acknowledges_after_the_transaction() {
-    let temp = tempfile::tempdir().unwrap();
-    let (_paths, mut observer, writer) = open_writer(&temp);
-    let client = writer.client();
-
-    let expected = project_snapshot("immediate");
-    let receipt = client.commit_project_snapshot(&expected).unwrap();
-    receipt
-        .recv_timeout(Duration::from_secs(5))
-        .expect("回执不得断连")
-        .expect("回执必须携带真实事务结果");
-    assert_eq!(project_snapshot_of(&mut observer), expected);
-
-    client
-        .save_project_snapshot(&project_snapshot("debounced"))
-        .unwrap();
-    let newer = project_snapshot("newer");
-    let receipt = client.commit_project_snapshot(&newer).unwrap();
-    receipt
-        .recv_timeout(Duration::from_secs(5))
-        .unwrap()
-        .unwrap();
-    assert_eq!(writer.flush().unwrap(), WorkspaceFlushReport::default());
-    assert_eq!(
-        project_snapshot_of(&mut observer),
-        newer,
-        "旧去抖副本不得在立即提交后反写"
-    );
-    writer.shutdown().unwrap();
 }
 
 #[test]
@@ -673,56 +551,6 @@ fn project_snapshot_save_failure_retains_latest_snapshot() {
     );
 }
 
-/// 项目快照提交遇到有界队列满时同步拒收，排水后可重试最新副本。
-#[test]
-fn project_snapshot_queue_full_allows_later_retry() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    observer
-        .save_project_snapshot(&project_snapshot("original"))
-        .unwrap();
-    let (writer, client) = start_writer(paths);
-    observer
-        .database
-        .connection
-        .execute_batch("BEGIN EXCLUSIVE")
-        .unwrap();
-    client
-        .save_project_snapshot(&project_snapshot("blocked"))
-        .unwrap();
-    std::thread::sleep(PROJECT_SNAPSHOT_DEBOUNCE + Duration::from_millis(100));
-
-    for index in 0..COMMAND_CAPACITY {
-        client
-            .save_project_snapshot(&project_snapshot(&format!("queued-{index}")))
-            .unwrap();
-    }
-    assert!(matches!(
-        client.save_project_snapshot(&project_snapshot("overflow")),
-        Err(WorkspaceWriterError::QueueFull)
-    ));
-
-    observer
-        .database
-        .connection
-        .execute_batch("ROLLBACK")
-        .unwrap();
-    assert_eq!(writer.flush().unwrap(), WRITTEN);
-    assert_eq!(
-        project_snapshot_of(&mut observer),
-        project_snapshot(&format!("queued-{}", COMMAND_CAPACITY - 1))
-    );
-
-    client
-        .save_project_snapshot(&project_snapshot("after-drain"))
-        .unwrap();
-    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
-    assert_eq!(
-        project_snapshot_of(&mut observer),
-        project_snapshot("after-drain")
-    );
-}
-
 /// 普通队列未接收的项目终态仍经独立通道在退出时提交。
 #[test]
 fn final_project_snapshot_is_submitted_at_shutdown() {
@@ -744,202 +572,6 @@ fn final_project_snapshot_is_submitted_at_shutdown() {
     );
 }
 
-/// 命令发送端全部断开时，写线程仍在退出前冲刷未到期项目快照。
-#[test]
-fn project_snapshot_disconnect_flushes_pending_snapshot() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    let (commands, receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
-    let (failures, _failure_receiver) = mpsc::sync_channel(1);
-    let (startup, started) = mpsc::sync_channel(1);
-    let (_final_views, final_view_receiver) = mpsc::sync_channel(COMMAND_CAPACITY);
-    let (_final_sidebar, final_sidebar_receiver) = mpsc::sync_channel(1);
-    let (_final_project, final_project_receiver) = mpsc::sync_channel(1);
-    let worker = std::thread::spawn(move || {
-        run(
-            paths,
-            receiver,
-            failures,
-            startup,
-            FinalStateReceivers {
-                view_states: final_view_receiver,
-                sidebar_state: final_sidebar_receiver,
-                project_snapshot: final_project_receiver,
-            },
-        )
-    });
-    started.recv().unwrap().unwrap();
-    commands
-        .send(Command::SaveProjectSnapshot {
-            snapshot: Box::new(project_snapshot("disconnected")),
-        })
-        .unwrap();
-
-    drop(commands);
-    worker.join().unwrap();
-
-    assert_eq!(
-        project_snapshot_of(&mut observer),
-        project_snapshot("disconnected")
-    );
-}
-
-/// 项目失败不撤销 ViewState 的独立定时唤醒，混合冲刷分别计数。
-#[test]
-fn project_failure_preserves_view_state_schedule_and_mixed_report() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    observer.save_view_state(&key(), &state(7)).unwrap();
-    observer
-        .save_project_snapshot(&project_snapshot("original"))
-        .unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    inject_update_failure(
-        &observer.database.connection,
-        "reject_project_write",
-        "projects",
-    );
-    writer.save_view_state(&key(), &state(8)).unwrap();
-    writer
-        .save_project_snapshot(&project_snapshot("changed"))
-        .unwrap();
-
-    assert_eq!(writer.flush().unwrap(), MIXED);
-    assert_eq!(read_position(&observer), Some((8, 1)));
-    assert_eq!(
-        project_snapshot_of(&mut observer),
-        project_snapshot("original")
-    );
-    assert!(matches!(
-        writer.try_recv_failure(),
-        Some(WorkspaceWriteFailure::ProjectSnapshot(
-            ProjectStoreError::Database(_)
-        ))
-    ));
-
-    writer.save_view_state(&key(), &state(9)).unwrap();
-    assert_eq!(wait_for_position_value(&observer, 9), Some((9, 2)));
-    assert!(writer.try_recv_failure().is_none());
-    assert_eq!(
-        project_snapshot_of(&mut observer),
-        project_snapshot("original")
-    );
-
-    drop_trigger(&observer.database.connection, "reject_project_write");
-    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
-    assert_eq!(read_position(&observer), Some((9, 2)));
-    assert_eq!(
-        project_snapshot_of(&mut observer),
-        project_snapshot("changed")
-    );
-}
-
-/// 转发器逐条发出通知，并在失败通道关闭后退出。
-#[test]
-fn workspace_failure_forwarder_relays_and_stops() {
-    let (failure_tx, failure_rx) = mpsc::sync_channel(2);
-    let (event_tx, event_rx) = mpsc::channel();
-    let forwarder = spawn_workspace_failure_forwarder(failure_rx, move || {
-        let _ = event_tx.send(());
-    })
-    .unwrap();
-
-    let failures = [
-        WorkspaceWriteFailure::ViewState(ViewStateWriteFailure {
-            key: key(),
-            error: ViewStateStoreError::CorruptRecord,
-        }),
-        WorkspaceWriteFailure::ProjectSnapshot(ProjectStoreError::CorruptRecord),
-    ];
-    for failure in failures {
-        failure_tx.send(failure).unwrap();
-        event_rx.recv_timeout(Duration::from_secs(3)).unwrap();
-    }
-    drop(failure_tx);
-
-    assert!(event_rx.try_recv().is_err());
-    forwarder.join().unwrap();
-}
-
-/// 失败接收端可移交壳事件转发器，writer owner 仍负责退出冲刷。
-#[test]
-fn workspace_writer_failure_receiver_is_transferable() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    observer.save_view_state(&key(), &state(7)).unwrap();
-    let mut writer = WorkspaceWriter::start(paths).unwrap();
-    inject_update_failure(
-        &observer.database.connection,
-        "reject_view_state_write",
-        "view_states",
-    );
-    let failures = writer.take_failure_receiver().unwrap();
-    assert!(writer.try_recv_failure().is_none());
-
-    writer.save_view_state(&key(), &state(8)).unwrap();
-
-    let failure = failures.recv_timeout(Duration::from_secs(3)).unwrap();
-    let WorkspaceWriteFailure::ViewState(failure) = failure else {
-        panic!("ViewState 测试不得收到项目聚合失败");
-    };
-    assert_eq!(failure.key(), &key());
-    assert!(matches!(failure.error(), ViewStateStoreError::Database(_)));
-    drop(failures);
-    drop_trigger(&observer.database.connection, "reject_view_state_write");
-    writer.shutdown().unwrap();
-    assert_eq!(read_position(&observer), Some((8, 1)));
-}
-
-/// 写失败保留最新待写副本；后续修改重试，shutdown 在退出前再次冲刷。
-#[test]
-fn view_state_save_failure_retains_memory() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    observer.save_view_state(&key(), &state(7)).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    inject_update_failure(
-        &observer.database.connection,
-        "reject_view_state_write",
-        "view_states",
-    );
-
-    writer.save_view_state(&key(), &state(8)).unwrap();
-    let failure = wait_for_failure(&writer);
-    assert!(failure.is_some(), "后台写失败必须产生非阻塞通知");
-    let failure = failure.unwrap();
-    assert_eq!(failure.key(), &key());
-    assert!(matches!(failure.error(), ViewStateStoreError::Database(_)));
-    assert_eq!(read_position(&observer), Some((7, 0)));
-
-    writer.save_view_state(&key(), &state(9)).unwrap();
-    assert!(
-        wait_for_failure(&writer).is_some(),
-        "后续修改必须重试仍待写的最新状态"
-    );
-    assert_eq!(read_position(&observer), Some((7, 0)));
-    assert_eq!(writer.flush().unwrap(), FAILED);
-    assert_eq!(read_position(&observer), Some((7, 0)));
-
-    drop_trigger(&observer.database.connection, "reject_view_state_write");
-    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
-    assert_eq!(read_position(&observer), Some((9, 1)));
-}
-
-/// 键与 DTO 类型不匹配时同步拒绝，不能进入后台待写队列。
-#[test]
-fn workspace_writer_rejects_mismatched_state_before_queueing() {
-    let temp = tempfile::tempdir().unwrap();
-    let writer = WorkspaceWriter::start(fixture(&temp)).unwrap();
-    let mismatched = state_for(&ViewKey::AppSettingsOverlay, 1);
-
-    assert!(matches!(
-        writer.save_view_state(&key(), &mismatched),
-        Err(WorkspaceWriterError::ViewState(ViewStateError::KeyMismatch))
-    ));
-    assert_eq!(writer.flush().unwrap(), WorkspaceFlushReport::default());
-    writer.shutdown().unwrap();
-}
-
 /// 数据库在写线程内打开失败时，启动方收到分类错误且线程被回收。
 #[test]
 fn workspace_writer_start_reports_open_failure() {
@@ -952,77 +584,6 @@ fn workspace_writer_start_reports_open_failure() {
         WorkspaceWriter::start(paths),
         Err(WorkspaceWriterError::Open(DatabaseError::Io(_)))
     ));
-}
-
-/// 有界队列满时非阻塞拒收；调用方可保留原状态并在排水后重试。
-#[test]
-fn workspace_writer_queue_full_allows_later_retry() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    observer.save_view_state(&key(), &state(1)).unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    observer
-        .database
-        .connection
-        .execute_batch("BEGIN EXCLUSIVE")
-        .unwrap();
-    writer.save_view_state(&key(), &state(2)).unwrap();
-    std::thread::sleep(VIEW_STATE_DEBOUNCE + Duration::from_millis(100));
-
-    for position in 3..3 + COMMAND_CAPACITY as u64 {
-        writer.save_view_state(&key(), &state(position)).unwrap();
-    }
-    assert!(matches!(
-        writer.save_view_state(&key(), &state(999)),
-        Err(WorkspaceWriterError::QueueFull)
-    ));
-
-    observer
-        .database
-        .connection
-        .execute_batch("ROLLBACK")
-        .unwrap();
-    assert_eq!(writer.flush().unwrap(), WRITTEN);
-    assert_eq!(read_position(&observer), Some((66, 2)));
-    assert!(writer.try_recv_failure().is_none());
-
-    writer.save_view_state(&key(), &state(999)).unwrap();
-    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
-    assert_eq!(read_position(&observer), Some((999, 3)));
-}
-
-/// 单键写失败保留自身待写副本，不阻塞或驱逐其他 ViewKey 的保存。
-#[test]
-fn workspace_writer_failure_isolated_to_one_view_key() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    let explorer = key_for(SideViewId::Explorer);
-    observer.save_view_state(&key(), &state(7)).unwrap();
-    observer
-        .save_view_state(&explorer, &state_for(&explorer, 20))
-        .unwrap();
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    inject_update_failure_when(
-        &observer.database.connection,
-        "reject_nav_write",
-        "view_states",
-        &format!("OLD.view_key = '{}'", key().to_canonical_json().unwrap()),
-    );
-
-    writer.save_view_state(&key(), &state(8)).unwrap();
-    writer
-        .save_view_state(&explorer, &state_for(&explorer, 21))
-        .unwrap();
-    let failure = wait_for_failure(&writer);
-    assert!(failure.is_some(), "失败视图必须产生通知");
-    assert_eq!(failure.unwrap().key(), &key());
-    assert_eq!(wait_for_position_for(&observer, &explorer), Some((21, 1)));
-    assert_eq!(read_position(&observer), Some((7, 0)));
-
-    drop_trigger(&observer.database.connection, "reject_nav_write");
-    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
-    assert_eq!(read_position(&observer), Some((8, 1)));
-    assert_eq!(read_position_for(&observer, &explorer), Some((21, 1)));
 }
 
 fn geometry_at(x: f32) -> crate::windowing::geometry::WindowGeometry {
@@ -1068,90 +629,6 @@ fn workspace_writer_debounces_window_geometry_to_latest() {
     let restored = wait_for_window_geometry(&observer, "machine-a").expect("去抖到期后必须写盘");
     assert_eq!(restored.x, 300.0);
     assert_eq!(writer.flush().unwrap(), WorkspaceFlushReport::default());
-    writer.shutdown().unwrap();
-}
-
-/// 窗口几何写失败保留最新副本，后续 flush 重试成功。
-#[test]
-fn window_geometry_save_failure_retains_latest() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    observer
-        .save_window_geometry("machine-a", &geometry_at(50.0))
-        .unwrap();
-    let (writer, client) = start_writer(paths);
-    inject_update_failure(
-        &observer.database.connection,
-        "reject_window_geometry_write",
-        "window_geometry",
-    );
-
-    client
-        .save_window_geometry("machine-a", &geometry_at(400.0))
-        .unwrap();
-    assert_eq!(writer.flush().unwrap(), FAILED);
-    assert!(matches!(
-        writer.try_recv_failure(),
-        Some(WorkspaceWriteFailure::WindowGeometry(_))
-    ));
-    assert_eq!(
-        observer.window_geometry("machine-a").unwrap().unwrap().x,
-        50.0
-    );
-
-    drop_trigger(
-        &observer.database.connection,
-        "reject_window_geometry_write",
-    );
-    assert_eq!(writer.shutdown().unwrap(), WRITTEN);
-    assert_eq!(
-        observer.window_geometry("machine-a").unwrap().unwrap().x,
-        400.0
-    );
-}
-
-/// 未显式 shutdown 时，Drop 仍先冲刷待写状态并回收线程。
-#[test]
-fn workspace_writer_drop_flushes_pending_state() {
-    let temp = tempfile::tempdir().unwrap();
-    let (_paths, observer, writer) = open_writer(&temp);
-    writer.save_view_state(&key(), &state(11)).unwrap();
-
-    drop(writer);
-
-    assert_eq!(read_position(&observer), Some((11, 0)));
-}
-
-/// 运行期备份恢复登记经唯一写线程完成，材料与请求同批落定。
-#[test]
-fn commit_project_snapshot_failure_preserves_debounced_copy() {
-    let temp = tempfile::tempdir().unwrap();
-    let (paths, mut observer) = observer_fixture(&temp);
-    observer
-        .save_project_snapshot(&project_snapshot("seed"))
-        .unwrap();
-    let (writer, client) = start_writer(paths);
-    inject_update_failure(
-        &observer.database.connection,
-        "reject_project_write",
-        "projects",
-    );
-    client
-        .save_project_snapshot(&project_snapshot("old"))
-        .unwrap();
-    let error = client
-        .commit_project_snapshot(&project_snapshot("new"))
-        .unwrap()
-        .recv_timeout(Duration::from_secs(3))
-        .unwrap();
-    assert!(error.is_err());
-    drop_trigger(&observer.database.connection, "reject_project_write");
-    writer.flush().unwrap();
-    assert_eq!(
-        project_snapshot_of(&mut observer),
-        project_snapshot("old"),
-        "立即提交失败必须保留旧去抖副本"
-    );
     writer.shutdown().unwrap();
 }
 

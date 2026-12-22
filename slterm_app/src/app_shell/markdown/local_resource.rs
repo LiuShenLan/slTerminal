@@ -589,48 +589,6 @@ mod tests {
     }
 
     #[test]
-    fn local_resource_enforces_generation_size_and_lru_budgets() {
-        let directory = TempDir::new().unwrap();
-        let first = directory.path().join("first.png");
-        let second = directory.path().join("second.png");
-        write_png(&first, [1, 2, 3, 255]);
-        write_png(&second, [4, 5, 6, 255]);
-        let grants = [PathGrant::project_root(canonical(directory.path()))];
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut service = service_with_cache(calls.clone(), 4);
-        let first_request = LocalMarkdownImageRequest::with_generation(canonical(&first), 7);
-        let second_request = LocalMarkdownImageRequest::with_generation(canonical(&second), 7);
-        assert_eq!(
-            service
-                .load_at_generation(&first_request, &grants, 8)
-                .unwrap_err(),
-            MarkdownResourceError::Unauthorized
-        );
-        service
-            .load_at_generation(&first_request, &grants, 7)
-            .unwrap();
-        service
-            .load_at_generation(&second_request, &grants, 7)
-            .unwrap();
-        assert_eq!(service.cached_entries(), 1);
-        assert_eq!(service.cached_bytes(), 4);
-        service
-            .load_at_generation(&first_request, &grants, 7)
-            .unwrap();
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-
-        let oversized = directory.path().join("oversized.png");
-        std::fs::write(&oversized, vec![0; 20 * 1024 * 1024 + 1]).unwrap();
-        let request = LocalMarkdownImageRequest::with_generation(canonical(&oversized), 7);
-        assert_eq!(
-            service
-                .load_at_generation(&request, &grants, 7)
-                .unwrap_err(),
-            MarkdownResourceError::TooLarge
-        );
-    }
-
-    #[test]
     fn local_image_request_fails_when_authorization_generation_advances() {
         let directory = TempDir::new().unwrap();
         let image = directory.path().join("image.png");

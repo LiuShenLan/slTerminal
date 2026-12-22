@@ -38,10 +38,7 @@ pub(crate) struct AgentActivity {
     idle_samples: u8,
     turn_observed: bool,
     pending_submit: bool,
-    /// completion-only 的 hook 把结果锁存,直到一次空闲屏幕或一次显式提交
-    /// 把旧帧与新回合分开。
     screen_armed: bool,
-    /// 显式 shell 边界;同时拒绝旧 CLI 的迟到事件。
     command_ended: bool,
     native_codex: bool,
     turn_id: Option<String>,

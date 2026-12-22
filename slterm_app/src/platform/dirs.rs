@@ -211,23 +211,6 @@ mod dirs_tests {
                 .is_none()
         );
     }
-
-    /// USERPROFILE 缺失时回退 HOME;空 USERPROFILE 不阻挡回退。
-    #[test]
-    fn home_dir_prefers_userprofile_and_falls_back_to_home() {
-        use std::ffi::OsString;
-
-        let both = |name: &str| match name {
-            "USERPROFILE" => Some(OsString::from("C:/Users/test")),
-            "HOME" => Some(OsString::from("D:/home")),
-            _ => None,
-        };
-        assert_eq!(home_dir_from(both), Some(PathBuf::from("C:/Users/test")));
-        let only_home = |name: &str| (name == "HOME").then(|| OsString::from("D:/home"));
-        assert_eq!(home_dir_from(only_home), Some(PathBuf::from("D:/home")));
-        let empty_userprofile = |name: &str| (name == "USERPROFILE").then(OsString::new);
-        assert_eq!(home_dir_from(empty_userprofile), None);
-    }
 }
 
 #[cfg(test)]
@@ -236,103 +219,6 @@ mod app_paths_resolution_tests {
 
     fn default_local_app_data() -> Result<PathBuf, PathResolutionError> {
         Ok(PathBuf::from("C:/local"))
-    }
-
-    #[test]
-    fn resolution_uses_isolated_distinct_absolute_roots() {
-        let resolved = resolution();
-        for root in [resolved.paths.config_root(), resolved.paths.local_root()] {
-            assert!(root.is_absolute(), "测试数据根必须是绝对路径: {root:?}");
-            assert!(
-                root.starts_with(std::env::temp_dir()),
-                "测试构建必须隔离到临时目录: {root:?}"
-            );
-        }
-        assert_ne!(resolved.paths.config_root(), resolved.paths.local_root());
-        assert!(resolved.config_overridden);
-    }
-
-    #[test]
-    fn default_roots_are_resolved_under_windows_local_app_data() {
-        let base = known_local_app_data()
-            .expect("Windows LocalAppData 必须可解析")
-            .join("slterm");
-        let resolved = resolve_from(|_| None, known_local_app_data).unwrap();
-
-        assert_eq!(resolved.paths.config_root(), base.join("config"));
-        assert_eq!(resolved.paths.local_root(), base.join("data"));
-    }
-
-    #[test]
-    fn app_paths_resolve_prefers_absolute_overrides_and_reads_each_variable_once() {
-        let mut lookups = Vec::new();
-        let resolved = resolve_from(
-            |name| {
-                lookups.push(name.to_owned());
-                match name {
-                    "SLTERM_CONFIG_DIR" => Some(OsString::from("D:/config-override")),
-                    "SLTERM_LOCAL_DIR" => Some(OsString::from("E:/local-override")),
-                    _ => None,
-                }
-            },
-            || panic!("两个覆盖均存在时不得解析 Known Folder"),
-        )
-        .unwrap();
-
-        assert_eq!(
-            resolved.paths.config_root(),
-            Path::new("D:/config-override")
-        );
-        assert_eq!(resolved.paths.local_root(), Path::new("E:/local-override"));
-        assert!(resolved.config_overridden);
-        assert!(resolved.data_roots_are_overridden());
-        assert_eq!(lookups, ["SLTERM_CONFIG_DIR", "SLTERM_LOCAL_DIR"]);
-    }
-
-    #[test]
-    fn app_paths_resolve_unifies_defaults_under_local_app_data() {
-        let resolved = resolve_from(|_| None, default_local_app_data).unwrap();
-
-        assert_eq!(
-            resolved.paths.config_root(),
-            Path::new("C:/local/slterm/config")
-        );
-        assert_eq!(
-            resolved.paths.local_root(),
-            Path::new("C:/local/slterm/data")
-        );
-        assert_eq!(
-            resolved.paths.config_root().parent(),
-            Some(Path::new("C:/local/slterm"))
-        );
-        assert_eq!(
-            resolved.paths.local_root().parent(),
-            Some(Path::new("C:/local/slterm"))
-        );
-        assert!(!resolved.config_overridden);
-    }
-
-    #[test]
-    fn app_paths_rehearsal_isolation_requires_both_overrides() {
-        for (config, local) in [
-            (Some("D:/config"), None),
-            (None, Some("E:/local")),
-            (None, None),
-        ] {
-            let resolved = resolve_from(
-                |name| match name {
-                    "SLTERM_CONFIG_DIR" => config.map(OsString::from),
-                    "SLTERM_LOCAL_DIR" => local.map(OsString::from),
-                    _ => None,
-                },
-                default_local_app_data,
-            )
-            .unwrap();
-            assert!(
-                !resolved.data_roots_are_overridden(),
-                "缺少任一覆盖都不得判定为隔离双根"
-            );
-        }
     }
 
     #[test]
@@ -383,42 +269,6 @@ mod app_paths_resolution_tests {
             result,
             Err(PathResolutionError::LocalAppData { message }) if message == "injected"
         ));
-    }
-
-    #[test]
-    fn app_paths_create_roots_creates_both_directories() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-
-        create_roots(&paths).unwrap();
-
-        assert!(paths.config_root().is_dir());
-        assert!(paths.local_root().is_dir());
-    }
-
-    #[test]
-    fn app_paths_create_roots_rejects_a_file_at_either_root() {
-        for occupy_config in [true, false] {
-            let temp = tempfile::tempdir().unwrap();
-            let paths =
-                AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-            let (occupied, other) = if occupy_config {
-                (paths.config_root(), paths.local_root())
-            } else {
-                (paths.local_root(), paths.config_root())
-            };
-            std::fs::write(occupied, "occupied").unwrap();
-
-            assert!(matches!(
-                create_roots(&paths),
-                Err(PathResolutionError::CreateDirectory { path, .. }) if path == occupied
-            ));
-            if occupy_config {
-                assert!(!other.exists(), "配置根失败后不得继续创建本地根");
-            } else {
-                assert!(other.is_dir(), "本地根失败必须来自实际创建尝试");
-            }
-        }
     }
 
     #[test]

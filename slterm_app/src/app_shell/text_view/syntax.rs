@@ -17,7 +17,6 @@ pub(crate) struct DocumentSyntax {
     worker: SyntaxWorker,
     highlighter: SyntaxHighlighter,
     tree: Option<SyntaxTree>,
-    /// 同步应用输入编辑的临时树；后台新树到达前维持未受影响行的着色。
     provisional: Option<SyntaxTree>,
     revision: u64,
     closed: bool,

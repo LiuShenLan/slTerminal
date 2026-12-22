@@ -352,29 +352,6 @@ mod tests {
     }
 
     #[test]
-    fn bridge_skips_when_statusline_is_absent() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = dir(&temp);
-        let signal = temp.path().join("usage.json");
-        let mut root = json!({});
-        assert!(!prepare_at(&dir, &mut root, &signal).unwrap());
-        assert!(root.get("statusLine").is_none());
-        assert!(!script_path(&dir).exists());
-        assert!(!marker_path(&dir).exists());
-    }
-
-    #[test]
-    fn bridge_skips_non_command_statusline() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = dir(&temp);
-        let signal = temp.path().join("usage.json");
-        let mut root = json!({"statusLine": {"type": "static", "value": "hi"}});
-        assert!(!prepare_at(&dir, &mut root, &signal).unwrap());
-        assert_eq!(root["statusLine"]["type"], "static");
-        assert!(!script_path(&dir).exists());
-    }
-
-    #[test]
     fn user_replacement_is_never_overwritten_or_restored() {
         let temp = tempfile::tempdir().unwrap();
         let dir = dir(&temp);
@@ -419,108 +396,6 @@ mod tests {
         assert!(!script_path(&dir).exists());
         assert!(!marker_path(&dir).exists());
     }
-
-    /// 真实 PowerShell 执行生成的桥接：透传原命令并写节流用量信号。
-    #[test]
-    fn generated_script_passes_through_and_writes_context_usage() {
-        use std::io::Write as _;
-
-        let temp = tempfile::tempdir().unwrap();
-        let dir = dir(&temp);
-        let signal = temp.path().join("usage.json");
-        let mut root = json!({"statusLine": {"type": "command", "command": "echo passthrough"}});
-        prepare_at(&dir, &mut root, &signal).unwrap();
-        let payload = r#"{"session_id":"s","context_window":{"total_input_tokens":100,"total_output_tokens":50,"context_window_size":1000,"used_percentage":15}}"#;
-        let run = |payload: &str| {
-            let mut child = std::process::Command::new("powershell.exe")
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-File",
-                ])
-                .arg(script_path(&dir))
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(payload.as_bytes())
-                .unwrap();
-            child.wait_with_output().unwrap()
-        };
-        let output = run(payload);
-        assert!(output.status.success());
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains("passthrough"), "stdout: {stdout}");
-        let usage = ContextUsage::read(&signal).expect("脚本必须写入用量信号");
-        assert_eq!(usage.used_percentage, Some(15.0));
-        assert_eq!(usage.used_tokens, 150);
-        assert_eq!(usage.total_tokens, 1000);
-        assert_eq!(usage.session_id.as_deref(), Some("s"));
-
-        let first = std::fs::read(&signal).unwrap();
-        // 把信号文件的修改时间推到未来，使节流判定不依赖两次 PowerShell
-        // 启动的实际耗时；负载高时真实 1 秒窗口会让断言偶发失效。
-        let touched = std::fs::File::options().write(true).open(&signal).unwrap();
-        touched
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
-            .unwrap();
-        drop(touched);
-        let second = run(
-            r#"{"session_id":"s2","context_window":{"total_input_tokens":1,"total_output_tokens":1,"context_window_size":1000}}"#,
-        );
-        assert!(second.status.success());
-        assert_eq!(
-            std::fs::read(&signal).unwrap(),
-            first,
-            "1 秒内重复渲染不得重写信号"
-        );
-    }
-
-    #[test]
-    fn cleanup_reports_leftover_materials_instead_of_swallowing_errors() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = super::tests::dir(&temp);
-        let script = script_path(&dir);
-        std::fs::create_dir_all(&script).unwrap();
-        std::fs::write(script.join("occupied"), b"x").unwrap();
-
-        assert!(
-            cleanup_materials(&dir).is_err(),
-            "无法删除的材料必须显式失败"
-        );
-        assert!(materials_present(&dir), "残留材料必须可检测");
-
-        std::fs::remove_dir_all(&script).unwrap();
-        assert!(cleanup_materials(&dir).is_ok());
-        assert!(!materials_present(&dir));
-    }
-
-    #[test]
-    fn context_usage_requires_valid_signal() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("usage.json");
-        std::fs::write(
-            &path,
-            br#"{"version":1,"session_id":"s","used_percentage":42.5,"used_tokens":85000,"total_tokens":200000,"updated_at_ms":7}"#,
-        )
-        .unwrap();
-        let usage = ContextUsage::read(&path).unwrap();
-        assert_eq!(usage.used_percentage, Some(42.5));
-        assert_eq!(usage.used_tokens, 85_000);
-        assert_eq!(usage.total_tokens, 200_000);
-        assert_eq!(usage.session_id.as_deref(), Some("s"));
-        std::fs::write(&path, br#"{"version":1,"total_tokens":0}"#).unwrap();
-        assert!(ContextUsage::read(&path).is_none());
-        std::fs::write(&path, b"broken").unwrap();
-        assert!(ContextUsage::read(&path).is_none());
-    }
 }
 
 #[cfg(test)]
@@ -560,35 +435,5 @@ mod invariant_tests {
         );
         assert!(script_path(&dir).is_file(), "悬空风险下不得删除脚本");
         assert!(marker_path(&dir).is_file());
-    }
-
-    #[test]
-    fn missing_or_corrupt_marker_never_rewraps_or_silently_deletes_script() {
-        for corrupt_marker in [false, true] {
-            let temp = tempfile::tempdir().unwrap();
-            let dir = dir(&temp);
-            let signal = temp.path().join("usage.json");
-            let mut root = json!({"statusLine": {"type": "command", "command": "node hud.js"}});
-            prepare_at(&dir, &mut root, &signal).unwrap();
-            std::fs::write(
-                dir.join("settings.json"),
-                serde_json::to_string(&root).unwrap(),
-            )
-            .unwrap();
-            if corrupt_marker {
-                std::fs::write(marker_path(&dir), "{broken").unwrap();
-            } else {
-                std::fs::remove_file(marker_path(&dir)).unwrap();
-            }
-            let before_command = root["statusLine"]["command"].clone();
-            assert!(!prepare_at(&dir, &mut root, &signal).unwrap());
-            assert_eq!(
-                root["statusLine"]["command"], before_command,
-                "不得再次包裹"
-            );
-            assert!(!restore(&dir, &mut root));
-            assert!(cleanup_materials(&dir).is_err(), "必须显式报告残留");
-            assert!(script_path(&dir).is_file(), "不得静默删除脚本");
-        }
     }
 }

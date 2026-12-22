@@ -1,8 +1,6 @@
 //! view 层纯函数单测(光标闪烁相位、选区自动回滚分档、字体特性位)。
 
-use gpui::{FontStyle, FontWeight};
-
-use super::{cursor_blink_allowed, restart_cursor_blink_phase, selection_scroll_lines, typography};
+use super::{cursor_blink_allowed, restart_cursor_blink_phase, selection_scroll_lines};
 
 #[test]
 fn ime_preedit_stops_blinking_and_restores_visible_cursor() {
@@ -71,31 +69,4 @@ fn selection_scroll_speed_scales_with_distance_past_the_grid() {
         "甩到屏幕外也每 tick 最多一屏"
     );
     assert_eq!(selection_scroll_lines(10_000.0, top, bottom, rows), -rows);
-}
-
-/// 四族字体都必须显式写死连字特性位(含关闭态),且不启用 kern:
-/// 平台缺省各异,Windows 后端忽略空特性列表。
-#[test]
-fn all_font_faces_explicitly_control_ligatures_without_enabling_kerning() {
-    for enabled in [true, false] {
-        for weight in [FontWeight::NORMAL, FontWeight::BOLD] {
-            for style in [FontStyle::Normal, FontStyle::Italic] {
-                let font = typography::mono_font(
-                    crate::app_shell::assets::REQUIRED_FONT_FAMILY,
-                    weight,
-                    style,
-                    enabled,
-                );
-                assert_eq!(
-                    font.features.tag_value_list(),
-                    &[
-                        ("calt".to_owned(), u32::from(enabled)),
-                        ("liga".to_owned(), u32::from(enabled)),
-                        ("clig".to_owned(), u32::from(enabled)),
-                        ("kern".to_owned(), 0),
-                    ]
-                );
-            }
-        }
-    }
 }

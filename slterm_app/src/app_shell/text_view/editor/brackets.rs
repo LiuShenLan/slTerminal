@@ -17,16 +17,6 @@ fn record_scan() {
     SCAN_COUNT.with(|count| count.set(count.get() + 1));
 }
 
-#[cfg(all(test, feature = "gpui-test-support"))]
-pub(super) fn reset_scan_count_for_test() {
-    SCAN_COUNT.with(|count| count.set(0));
-}
-
-#[cfg(all(test, feature = "gpui-test-support"))]
-pub(super) fn take_scan_count_for_test() -> usize {
-    SCAN_COUNT.with(|count| count.take())
-}
-
 /// 开括号 → 期望的闭括号。
 fn expected_closing(character: char) -> Option<char> {
     match character {

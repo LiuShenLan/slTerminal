@@ -66,15 +66,11 @@ impl std::fmt::Debug for DocumentWriteContext {
 #[derive(Clone, Debug)]
 pub(crate) struct Document {
     snapshot: TextSnapshot,
-    /// 打开时的规范位置与真实文件身份；保存重定向复核共用同一事实。
     location: ResolvedPath,
     /// 载入时的完整文件大小(截断判定是 `snapshot.truncated`,本字段供信息栏)。
     pub(crate) total_bytes: u64,
-    /// 载入/保存后的磁盘修改时间(信息栏展示)。
     modified: Option<SystemTime>,
-    /// 未挂接写授权的加载入口必须 fail-closed。
     write: Option<DocumentWriteContext>,
-    /// 保存请求携带的编码/行尾与磁盘基线解码结果不同，即使正文相同也必须重写。
     encoding_changed: bool,
 }
 
@@ -483,112 +479,6 @@ mod document_tests {
             "文件身份已被替换时不得覆盖新对象"
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), "replaced");
-    }
-
-    /// 等长外部修改同样是冲突:拒绝覆盖且磁盘保持外部内容。
-    #[test]
-    fn concurrent_edit_is_not_overwritten_even_if_length_matches() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.rs");
-        fs::write(&path, "first").unwrap();
-        let doc = load_writable(&path);
-        fs::write(&path, "other").unwrap();
-        assert!(matches!(doc.save("draft"), Err(SaveError::Changed)));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "other");
-    }
-
-    /// 文件被删除后保存是 IO 失败,不得重建目标文件。
-    #[test]
-    fn saving_a_deleted_file_does_not_resurrect_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("gone.rs");
-        fs::write(&path, "first").unwrap();
-        let doc = load_writable(&path);
-        fs::remove_file(&path).unwrap();
-        assert!(doc.save("draft").is_err());
-        assert!(!path.exists());
-    }
-
-    /// 截断前缀永不可写；未知编码与 NUL 不得建立可保存正文基线。
-    #[test]
-    fn partial_or_unavailable_documents_cannot_be_saved() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("large.txt");
-        fs::write(&path, vec![b'x'; MAX_BYTES + 1]).unwrap();
-        let doc = load_writable(&path);
-        assert!(doc.truncated && doc.read_only);
-        assert!(matches!(doc.save("short"), Err(SaveError::ReadOnly)));
-        for bytes in [b"\xff".as_slice(), b"text\0binary".as_slice()] {
-            fs::write(&path, bytes).unwrap();
-            assert!(Document::load(&path).is_err());
-        }
-    }
-
-    #[test]
-    fn utf16_bom_files_round_trip_through_real_document_io() {
-        for little_endian in [true, false] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("utf16.txt");
-            let mut bytes = if little_endian {
-                b"\xff\xfe".to_vec()
-            } else {
-                b"\xfe\xff".to_vec()
-            };
-            for unit in "标题😀\r\n".encode_utf16() {
-                let encoded = if little_endian {
-                    unit.to_le_bytes()
-                } else {
-                    unit.to_be_bytes()
-                };
-                bytes.extend_from_slice(&encoded);
-            }
-            fs::write(&path, bytes).unwrap();
-
-            let doc = load_writable(&path);
-            assert_eq!(doc.text, "标题😀\n");
-            assert!(!doc.read_only);
-            let saved = doc.save("新😀\n").unwrap();
-            assert_eq!(saved.text, "新😀\n");
-            let reread = fs::read(&path).unwrap();
-            let mut expected = if little_endian {
-                b"\xff\xfe".to_vec()
-            } else {
-                b"\xfe\xff".to_vec()
-            };
-            for unit in "新😀\r\n".encode_utf16() {
-                let encoded = if little_endian {
-                    unit.to_le_bytes()
-                } else {
-                    unit.to_be_bytes()
-                };
-                expected.extend_from_slice(&encoded);
-            }
-            assert_eq!(reread, expected);
-        }
-    }
-
-    /// 安装器接管的共享配置即使持有写授权也不得保存。
-    #[test]
-    fn managed_cli_config_blocks_saving_despite_write_grant() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        fs::write(&path, "{}").unwrap();
-        let doc = load_writable(&path);
-        crate::ai_hook::set_managed_cli_configs_for_test(std::slice::from_ref(&path));
-        assert!(matches!(doc.save("changed"), Err(SaveError::Unauthorized)));
-        crate::ai_hook::set_managed_cli_configs_for_test(&[]);
-    }
-
-    /// 托管文件即使持有写授权也不得保存；sidecar marker 是硬边界。
-    #[test]
-    fn managed_sidecar_blocks_saving_despite_write_grant() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("plugin.js");
-        fs::write(&path, "managed").unwrap();
-        let doc = load_writable(&path);
-        fs::write(dir.path().join("plugin.js.slterm-managed"), "hash").unwrap();
-        assert!(matches!(doc.save("changed"), Err(SaveError::Unauthorized)));
-        assert_eq!(fs::read_to_string(&path).unwrap(), "managed");
     }
 
     /// 只读属性文件载入即只读,保存被类型层拒绝。

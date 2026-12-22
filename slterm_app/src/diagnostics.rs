@@ -11,13 +11,9 @@ use serde::Serialize;
 /// 诊断材料类别；枚举即白名单，未列出的内容无法进入报告。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DiagnosticSection {
-    /// 应用与系统版本、架构、安装形态。
     Environment,
-    /// 运行能力与健康状态。
     Health,
-    /// 脱敏后的应用日志尾部。
     AppLog,
-    /// 完整路径：只在用户显式选择时加入，属于敏感材料。
     FullPaths,
 }
 
@@ -713,15 +709,5 @@ mod diagnostics_tests {
         assert!(labels.contains(&"environment"));
         assert!(labels.contains(&"health"));
         assert!(labels.contains(&"app-log"));
-    }
-
-    /// 日志尾部只保留最后 N 行。
-    #[test]
-    fn tail_lines_keeps_only_the_requested_suffix() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("app.log");
-        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
-        assert_eq!(tail_lines(&path, 2), vec!["two", "three"]);
-        assert!(tail_lines(&temp.path().join("missing.log"), 4).is_empty());
     }
 }

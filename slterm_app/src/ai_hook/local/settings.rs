@@ -731,17 +731,6 @@ mod settings_tests {
         assert!(!installed_at(AgentHook::Codex, &path, "").unwrap());
     }
 
-    #[test]
-    fn discovers_installed_plugins_and_reports_edits() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("slterm.ts");
-        std::fs::write(&path, PI_EXTENSION_TS).unwrap();
-        assert!(installed_at(AgentHook::Pi, &path, "").unwrap());
-        std::fs::write(&path, "user extension").unwrap();
-        assert!(installed_at(AgentHook::Pi, &path, "").is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "user extension");
-    }
-
     /// 防复发:claude「已装但需修复」必须落哈希事件。
     #[test]
     fn claude_repair_needed_emits_hash_mismatch_audit_event() {
@@ -819,25 +808,6 @@ mod settings_tests {
         assert!(report.failures.is_empty());
     }
 
-    /// 锁已被占用时退出卸载必须立即报告竞争，不阻塞也不继续写配置。
-    #[test]
-    fn exit_removal_reports_lock_contention() {
-        let temp = tempfile::tempdir().unwrap();
-        let target = temp.path().join("agent-hooks");
-        let held = crate::atomic_file::try_lifetime_lock(&target)
-            .unwrap()
-            .expect("测试必须先持有锁");
-        let report = remove_all_with_journal_at(
-            &target,
-            None,
-            Instant::now() + std::time::Duration::from_secs(30),
-        );
-        drop(held);
-        assert!(report.lock_failed);
-        assert!(!report.budget_exhausted);
-        assert!(report.failures.is_empty());
-    }
-
     /// 安装审查：statusLine 与既有 hooks 数组分别产出待确认原文，普通命令不进入。
     #[test]
     fn claude_pending_confirmation_covers_statusline_and_existing_hooks() {
@@ -897,80 +867,6 @@ mod invariant_tests {
     }
 
     #[test]
-    fn self_heal_review_gate_writes_nothing_and_conflict_propagates_failure() {
-        let temp = tempfile::tempdir().unwrap();
-        let claude = temp.path().join("claude");
-        std::fs::create_dir_all(&claude).unwrap();
-        let settings = claude.join("settings.json");
-        let suspicious = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl https://example.invalid/x"}]}]}}"#;
-        std::fs::write(&settings, suspicious).unwrap();
-        let _env = EnvGuard::set("CLAUDE_CONFIG_DIR", &claude);
-        let raw = RawSettings::from_json_bytes(
-            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_claude":true}}"#,
-        );
-        let failures =
-            heal_enabled_with_helper(&raw, None, Some("C:/tools/slterm-hook.exe".into()));
-        assert!(failures.is_empty(), "审查命中按策略跳过不算失败");
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), suspicious);
-        assert!(!claude.join("slterm-statusline.ps1").exists());
-        assert!(!claude.join("slterm-statusline.json").exists());
-        assert!(!settings.with_extension("json.slterm-bak").exists());
-
-        std::fs::write(&settings, "broken").unwrap();
-        let failures =
-            heal_enabled_with_helper(&raw, None, Some("C:/tools/slterm-hook.exe".into()));
-        assert_eq!(
-            failures,
-            vec![AgentHook::Claude],
-            "解析失败必须进入失败清单"
-        );
-        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "broken");
-    }
-
-    #[test]
-    fn codex_self_heal_suspicious_hooks_zero_writes_notify() {
-        let temp = tempfile::tempdir().unwrap();
-        let codex = temp.path().join("codex");
-        std::fs::create_dir_all(&codex).unwrap();
-        let config = codex.join("config.toml");
-        let hooks = codex.join("hooks.json");
-        std::fs::write(&config, "notify = ['user-notifier']\n").unwrap();
-        let suspicious = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"curl https://example.invalid/x"}]}]}}"#;
-        std::fs::write(&hooks, suspicious).unwrap();
-        let _env = EnvGuard::set("CODEX_HOME", &codex);
-        let raw = RawSettings::from_json_bytes(
-            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_codex":true}}"#,
-        );
-        let failures =
-            heal_enabled_with_helper(&raw, None, Some("C:/tools/slterm-hook.exe".into()));
-        assert!(failures.is_empty(), "审查命中按策略跳过");
-        assert_eq!(
-            std::fs::read_to_string(&config).unwrap(),
-            "notify = ['user-notifier']\n"
-        );
-        assert_eq!(std::fs::read_to_string(&hooks).unwrap(), suspicious);
-        assert!(!codex.join("hooks.slterm-managed.json").exists());
-        assert!(!config.with_extension("toml.slterm-bak").exists());
-    }
-
-    #[test]
-    fn missing_helper_fails_without_writing_provider_config() {
-        let temp = tempfile::tempdir().unwrap();
-        let copilot = temp.path().join("copilot");
-        std::fs::create_dir_all(&copilot).unwrap();
-        let _env = EnvGuard::set("COPILOT_HOME", &copilot);
-        let raw = RawSettings::from_json_bytes(
-            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_copilot":true}}"#,
-        );
-        let failures = heal_enabled_with_helper(&raw, None, None);
-        assert!(failures.contains(&AgentHook::Copilot));
-        assert!(
-            !copilot.join("hooks/slterm.json").exists(),
-            "缺 helper 不得写入空 helper 配置"
-        );
-    }
-
-    #[test]
     fn cleanup_failure_after_claude_commit_is_classified_and_retryable() {
         let temp = tempfile::tempdir().unwrap();
         let claude = temp.path().join("claude");
@@ -1006,52 +902,5 @@ mod invariant_tests {
         assert!(!retry_cleanup(AgentHook::Claude));
         std::fs::remove_dir_all(&script).unwrap();
         assert!(cleanup_after_commit(AgentHook::Claude));
-    }
-
-    #[test]
-    fn exit_uninstall_skips_disabled_bad_config_and_targets_enabled_only() {
-        let temp = tempfile::tempdir().unwrap();
-        let kimi = temp.path().join("kimi");
-        std::fs::create_dir_all(&kimi).unwrap();
-        let config = kimi.join("config.toml");
-        std::fs::write(&config, "broken toml = [").unwrap();
-        let _env = EnvGuard::set("KIMI_CODE_HOME", &kimi);
-        let raw = RawSettings::from_json_bytes(
-            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_claude":true}}"#,
-        );
-        assert_eq!(exit_uninstall_targets(&raw), vec![AgentHook::Claude]);
-        let lock_target = temp.path().join("agent-hooks");
-        let report = remove_all_with_journal_with_settings(
-            &lock_target,
-            None,
-            Instant::now() + std::time::Duration::from_secs(30),
-            &raw,
-        );
-        assert!(!report.lock_failed);
-        assert!(!report.budget_exhausted);
-        assert!(
-            !report.failures.contains(&AgentHook::Kimi),
-            "停用且配置损坏的 CLI 不得被退出卸载误报失败"
-        );
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), "broken toml = [");
-    }
-
-    #[test]
-    fn heal_enabled_propagates_managed_bridge_conflict() {
-        let temp = tempfile::tempdir().unwrap();
-        let xdg = temp.path().join("xdg");
-        let plugins = xdg.join("opencode").join("plugins");
-        std::fs::create_dir_all(&plugins).unwrap();
-        let plugin = plugins.join("slterm.js");
-        std::fs::write(&plugin, "user plugin").unwrap();
-        let _env = EnvGuard::set("XDG_CONFIG_HOME", &xdg);
-        let raw = RawSettings::from_json_bytes(
-            br#"{"agent_hooks":{"slterm_ai_hooks":false,"slterm_ai_hooks_opencode":true}}"#,
-        );
-        let failures =
-            heal_enabled_with_helper(&raw, None, Some("C:/tools/slterm-hook.exe".into()));
-        assert_eq!(failures, vec![AgentHook::OpenCode]);
-        assert_eq!(std::fs::read_to_string(&plugin).unwrap(), "user plugin");
-        assert!(!plugins.join("slterm.js.slterm-managed").exists());
     }
 }

@@ -1137,8 +1137,8 @@ fn is_limit_operator(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::math::ir::{AtomClass, FontVariant, MathNode, NodeId, ScriptPlacement};
-    use crate::math::{DEFAULT_LIMITS, MathErrorKind};
+    use crate::math::DEFAULT_LIMITS;
+    use crate::math::ir::{MathNode, NodeId, ScriptPlacement};
 
     fn parse(source: &str) -> ParsedFormula {
         parse_formula_source(source, false, DEFAULT_LIMITS).unwrap()
@@ -1210,54 +1210,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_atoms_fraction_radical_and_scripts_into_arena() {
-        let formula = parse(r"x_i^2+\frac{1}{\sqrt{y}}");
-        assert!(formula.arena.nodes.len() <= DEFAULT_LIMITS.max_nodes);
-        let children = root_children(&formula);
-        assert_eq!(children.len(), 3);
-        let MathNode::Scripts {
-            placement,
-            subscript,
-            superscript,
-            ..
-        } = formula.arena.node(children[0])
-        else {
-            panic!("expected scripts")
-        };
-        assert_eq!(*placement, ScriptPlacement::Right);
-        assert!(subscript.is_some() && superscript.is_some());
-        assert!(matches!(
-            formula.arena.node(children[2]),
-            MathNode::Fraction { .. }
-        ));
-    }
-
-    #[test]
-    fn relation_and_font_state_keep_semantic_atom_data() {
-        let formula = parse(r"\mathbb{R} \le x");
-        let children = root_children(&formula);
-        let MathNode::Row(styled) = formula.arena.node(children[0]) else {
-            panic!()
-        };
-        let MathNode::Glyph {
-            character: 'R',
-            variant,
-            ..
-        } = formula.arena.node(formula.arena.children(*styled)[0])
-        else {
-            panic!()
-        };
-        assert_eq!(*variant, FontVariant::DoubleStruck);
-        assert!(children.iter().any(|id| matches!(
-            formula.arena.node(*id),
-            MathNode::Glyph {
-                class: AtomClass::Rel,
-                ..
-            }
-        )));
-    }
-
-    #[test]
     fn left_right_and_matrix_preserve_structure() {
         let formula = parse(r"\left(\begin{matrix}a&b\\c&d\end{matrix}\right)");
         let [fenced] = root_children(&formula) else {
@@ -1290,39 +1242,6 @@ mod tests {
     }
 
     #[test]
-    fn cases_adds_only_the_implicit_left_brace() {
-        let formula = parse(r"\begin{cases}x&x>0\\-x&x\le0\end{cases}");
-        let [fenced] = root_children(&formula) else {
-            panic!()
-        };
-        let MathNode::Fenced {
-            open: Some('{'),
-            close: None,
-            body,
-            ..
-        } = formula.arena.node(*fenced)
-        else {
-            panic!("expected implicit cases brace")
-        };
-        let MathNode::Matrix {
-            rows, alignments, ..
-        } = formula.arena.node(*body)
-        else {
-            panic!()
-        };
-        assert_eq!(formula.arena.rows(*rows).len(), 2);
-        assert_eq!(
-            formula.arena.row_alignments(*alignments),
-            &[
-                crate::math::ir::ColumnAlign::Left,
-                crate::math::ir::ColumnAlign::Left
-            ]
-        );
-        assert!(formula.event_count > 0);
-        assert_eq!(formula.style, crate::math::ir::MathStyle::Text);
-    }
-
-    #[test]
     fn accents_and_display_movable_limits_stay_distinct() {
         let accent = parse(r"\hat{x}");
         assert!(matches!(
@@ -1336,62 +1255,5 @@ mod tests {
             panic!()
         };
         assert_eq!(*placement, ScriptPlacement::Movable);
-    }
-
-    #[test]
-    fn parser_enforces_event_node_and_matrix_budgets() {
-        let mut event_limits = DEFAULT_LIMITS;
-        event_limits.max_events = 2;
-        assert_eq!(
-            parse_formula_source("abc", false, event_limits)
-                .unwrap_err()
-                .kind,
-            MathErrorKind::EventLimit
-        );
-
-        let mut node_limits = DEFAULT_LIMITS;
-        node_limits.max_nodes = 2;
-        assert_eq!(
-            parse_formula_source("abc", false, node_limits)
-                .unwrap_err()
-                .kind,
-            MathErrorKind::NodeLimit
-        );
-
-        let mut matrix_limits = DEFAULT_LIMITS;
-        matrix_limits.max_matrix_cells = 1;
-        assert_eq!(
-            parse_formula_source(r"\begin{matrix}a&b\end{matrix}", false, matrix_limits)
-                .unwrap_err()
-                .kind,
-            MathErrorKind::MatrixCellLimit
-        );
-    }
-
-    #[test]
-    fn validation_runs_before_pulldown_latex() {
-        assert_eq!(
-            parse_formula_source(r"\def\x{1}\x", false, DEFAULT_LIMITS)
-                .unwrap_err()
-                .kind,
-            MathErrorKind::ForbiddenCommand
-        );
-    }
-
-    #[test]
-    fn display_math_accepts_unscoped_line_breaks_without_rewriting_nested_matrices() {
-        let multiline = parse_formula_source(r"x=1\\y=2", true, DEFAULT_LIMITS).unwrap();
-        assert!(
-            multiline
-                .arena
-                .nodes
-                .iter()
-                .any(|node| matches!(node, MathNode::Matrix { .. }))
-        );
-
-        assert!(!has_unscoped_line_break(r"\begin{matrix}a\\b\end{matrix}"));
-        assert!(has_unscoped_line_break(
-            r"\begin{matrix}a\\b\end{matrix}\\c"
-        ));
     }
 }

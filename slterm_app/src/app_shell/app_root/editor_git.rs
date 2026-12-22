@@ -19,7 +19,6 @@ pub(super) struct EditorGitState {
     head: Option<GitShowSnapshot>,
     generation: u64,
     pending: bool,
-    /// 在途任务期间要求过位置刷新：合并后的下一次调度不得复用旧绑定。
     pending_refresh_head: bool,
 }
 

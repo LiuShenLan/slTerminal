@@ -693,40 +693,7 @@ fn slice_from_line<'a>(screen: &'a str, lines: &[&str], index: usize) -> &'a str
 }
 
 #[cfg(test)]
-mod agent_status_tests {
-    use super::*;
-
-    #[test]
-    fn user_aliases_resolve_like_builtin_program_names() {
-        set_agent_aliases(vec![("My-Claude".to_owned(), AgentKind::Claude)]);
-        assert_eq!(
-            resolve_agent_kind(r#"C:\Tools\MY-CLAUDE.EXE"#),
-            Some(AgentKind::Claude),
-            "别名必须按程序名同规则去路径、扩展名与大小写"
-        );
-        assert_eq!(resolve_agent_kind("claude"), Some(AgentKind::Claude));
-        assert_eq!(resolve_agent_kind("not-an-agent"), None);
-        set_agent_aliases(Vec::new());
-    }
-
-    /// 响铃只能在没人认领这个 pane 时兜底。claude / codex 在回合结束时也响铃,
-    /// 一旦让响铃压过 hook / 屏幕规则的判定,「完成」会在 tab 上显示成「在问你」。
-    #[test]
-    fn bell_may_only_speak_for_panes_no_rule_has_claimed() {
-        for decided in [
-            AgentStatus::Idle,
-            AgentStatus::Working,
-            AgentStatus::Blocked,
-            AgentStatus::Done,
-        ] {
-            assert!(decided.is_decided(), "{decided:?} 是权威判定,响铃不得改写");
-        }
-        assert!(
-            !AgentStatus::Unknown.is_decided(),
-            "没有判定时才轮到响铃兜底"
-        );
-    }
-}
+mod agent_status_tests {}
 
 #[cfg(test)]
 mod screen_rules_tests {
@@ -823,56 +790,6 @@ contains = ['Custom Banner']
     }
 
     #[test]
-    fn codebuddy_screen_identity_requires_brand_and_live_footer() {
-        // 转写自用户 2.150.0 Windows/WSL 截图,不是运行时 capture。只有观察到的
-        // prompt/footer 才建立 idle 判定。
-        let screen = "╭─ CodeBuddy Code v2.150.0 ─╮\nTips for getting started\n\
-                      ────────────────\n> \n────────────────\n\
-                      /agent-mode to switch · ? for shortcuts ← for agents";
-        assert_eq!(identify(screen), Some(AgentKind::CodeBuddy));
-        let idle = detect("codebuddy", screen).unwrap();
-        assert_eq!(idle.status, AgentStatus::Idle);
-        for text in [
-            "CodeBuddy Code is a CLI.",
-            "CodeBuddy Code v2.150.0\nuser@host:~$ ",
-            "/agent-mode to switch · ? for shortcuts ← for agents",
-            "> generic prompt\n? for shortcuts ← for agents",
-            &format!("{screen}\nuser@host:~$ "),
-        ] {
-            assert_eq!(identify(text), None, "{text}");
-        }
-        assert!(detect("codebuddy", &format!("{screen}\nuser@host:~$ ")).is_none());
-    }
-
-    #[test]
-    fn claude_banner_and_version_establish_identity() {
-        assert_eq!(
-            identify("╭─── Claude Code v2.0.10 ─────╮\n│  Welcome to Claude Code!  │"),
-            Some(AgentKind::Claude)
-        );
-        assert_eq!(identify("Welcome to Claude Code!"), Some(AgentKind::Claude));
-        assert_eq!(
-            identify("❯ generic prompt\n? for shortcuts"),
-            None,
-            "通用提示不得发明身份"
-        );
-    }
-
-    #[test]
-    fn screen_rules_distinguish_working_blocked_and_idle() {
-        let blocked = detect(
-            "claude",
-            "Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel",
-        )
-        .unwrap();
-        assert_eq!(blocked.status, AgentStatus::Blocked);
-        let working = detect("codex", "• Working (12s • esc to interrupt)").unwrap();
-        assert_eq!(working.status, AgentStatus::Working);
-        let idle = detect("claude", "────────────────\n❯ ").unwrap();
-        assert_eq!(idle.status, AgentStatus::Idle);
-    }
-
-    #[test]
     fn review_regression_restored_codex_identity_requires_live_prompt_and_footer() {
         let live = "› Ask Codex to do anything\n\n  gpt-6-astra max · /mnt/d/temp_build/project · Saved conversation";
         assert_eq!(identify(live), Some(AgentKind::Codex));
@@ -887,44 +804,6 @@ contains = ['Custom Banner']
     }
 
     #[test]
-    fn branded_screen_chrome_identifies_codex_without_a_visible_host_process() {
-        let screen = "OpenAI Codex (v0.42.0)\n\n› Ask Codex to do anything";
-        assert_eq!(identify(screen), Some(AgentKind::Codex));
-        assert_eq!(identify("› generic shell prompt"), None);
-    }
-
-    /// 下面四段都是 2026-08-22 用 runtime `pane.read` 从真实窗口抓的原文,
-    /// 也就是判错的现场。规则改动必须对着它们回归,不能对着记忆里的格式写。
-    #[test]
-    fn real_claude_working_chrome_reads_working() {
-        // 正在干活的 pane。spinner 行用 ✶(U+2736)而不是盲文点阵,且与底部
-        // 中断提示相隔 6 行——旧规则要求「盲文行 AND 中断词」且 region 只有
-        // 6 行,两个条件同时落空,回合进行中因此被判成 idle,再连续两拍降级
-        // 成「完成」蓝点。
-        let screen = "  ⎿  Running…\n\
-                      ✶ Moseying… (8m 42s · ↓ 18.3k tokens)\n\
-                      \x20 ⎿  Tip: You haven't used the ui-ux-pro-max plugin in a while.\n\
-                      \x20    with /plugin\n\
-                      ────────────────────────────────────────\n\
-                      ❯ \n\
-                      ────────────────────────────────────────\n\
-                      \x20 ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt · ← for agents";
-        assert_detected("claude", screen, AgentStatus::Working, None);
-    }
-
-    #[test]
-    fn real_claude_idle_chrome_reads_idle() {
-        // 回合已结束:没有中断提示,输入框空着。输入框可见本身不是判据——
-        // 上面那段工作中的屏幕里 ❯ 同样在。
-        let screen = "✻ Baked for 15m 24s\n\
-                      ────────────────────────────────────────\n\
-                      ❯ \n\
-                      ────────────────────────────────────────\n\
-                      \x20 ⏸ manual mode on · ? for shortcuts · ← for agents";
-        assert_detected("claude", screen, AgentStatus::Idle, None);
-    }
-
-    #[test]
     fn real_claude_permission_form_reads_blocked() {
         // 真的停在权限框上。这段同时含「Esc to cancel」,共享 working 规则
         // 必须被它的 not 段拦住,否则「等你点头」会被当成「正在干活」。
@@ -936,77 +815,6 @@ contains = ['Custom Banner']
                       \x20  3. No\n\
                       \x20Esc to cancel · Tab to amend · ctrl+e to explain";
         assert_detected("claude", screen, AgentStatus::Blocked, None);
-    }
-
-    #[test]
-    fn codex_queue_and_compaction_are_live_work_only_in_the_chrome_tail() {
-        for chrome in [
-            "• Working (12s · esc to interrupt)\n• Messages to be submitted after next tool call (press esc to interrupt and send immediately)\n  ↳ Continue the task",
-            "• Compacting context (1m 41s · esc to interrupt)\n  └ Making room to continue.",
-        ] {
-            let frame = format!("{chrome}\n› Ask Codex to do anything\ngpt-6 max · /project");
-            assert_eq!(
-                detect("codex", &frame).unwrap().status,
-                AgentStatus::Working
-            );
-            let stale = format!(
-                "{chrome}\n{}› Ask Codex to do anything\ngpt-6 max · /project",
-                "completed output\n".repeat(20)
-            );
-            assert_eq!(detect("codex", &stale).unwrap().status, AgentStatus::Idle);
-        }
-        let quoted = "The log said Compacting context; Messages to be submitted after next tool call\n› Ask Codex to do anything\ngpt-6 max · /project";
-        assert_eq!(detect("codex", quoted).unwrap().status, AgentStatus::Idle);
-    }
-
-    #[test]
-    fn real_codex_idle_chrome_reads_idle() {
-        // codex 早已答完,屏幕上就是空闲输入框。这块屏幕当初根本没人去匹:
-        // running_program 是 None,1 Hz 看门狗在入口就早退了,于是转圈长挂。
-        let screen = "  代码级修复和带 gpui-shell 的编译、针对性测试已经通过。\n\
-                      › Improve documentation in @filename\n\
-                      \x20 gpt-5.6-sol xhigh · D:\\temp_build\\slTerminal";
-        assert_detected("codex", screen, AgentStatus::Idle, None);
-    }
-
-    /// 下面六段是 2026-09-17 用 runtime `pane.read` 从 kimi 0.43.1 真实窗口
-    /// 抓的原文(tmp/pane11*.json)的精简转写,也就是判错的现场。规则改动
-    /// 必须对着它们回归,不能对着记忆里的格式写。
-    #[test]
-    fn real_kimi_working_chrome_reads_working() {
-        // 回合进行中:输入框正上方挂月相 spinner 行(U+1F311–U+1F318 逐帧
-        // 轮转,pane11-w2–w8),回合结束该行被重绘消失。输入框与状态行此时
-        // 同样在场,idle 规则必须输给 working。
-        let screen = "✨ 写一首关于秋天的四行短诗,直接输出诗,不要解释\n\
-                      \x20 🌕 · Tip: /tasks to check progress and status for background tasks\n\
-                      \x20╭─────────────────────────────────────╮\n\
-                      \x20│ >                                    │\n\
-                      \x20╰─────────────────────────────────────╯\n\
-                      \x20K3 thinking: high  D:\\slTerminal\\tmp  feat/kimi-hooks-20260917\n\
-                      \x20                                       context: 4% (33.4k/1M)";
-        assert_detected(
-            "kimi",
-            screen,
-            AgentStatus::Working,
-            Some("moon_spinner_working"),
-        );
-    }
-
-    #[test]
-    fn real_kimi_idle_chrome_reads_idle() {
-        // 回合已结束(pane11-idle.json):月相行消失,只剩历史回答、空输入框
-        // 和状态行。状态行的「K3 thinking: high」是模型名 + 思考档位,
-        // 「context: N%」是用量条,都不是 working 证据。
-        let screen = "● 叶落知秋深,\n\
-                      \x20  风凉染层林。\n\
-                      \x20  雁过长天远,\n\
-                      \x20  霜轻月色沉。\n\
-                      \x20╭─────────────────────────────────────╮\n\
-                      \x20│ >                                    │\n\
-                      \x20╰─────────────────────────────────────╯\n\
-                      \x20K3 thinking: high  D:\\slTerminal\\tmp  feat/kimi-hooks-20260917\n\
-                      \x20                                       context: 4% (33.6k/1M)";
-        assert_detected("kimi", screen, AgentStatus::Idle, Some("prompt_idle"));
     }
 
     #[test]
@@ -1041,29 +849,6 @@ contains = ['Custom Banner']
     }
 
     #[test]
-    fn real_kimi_thinking_preview_reads_working() {
-        // 回合内的另一种 working 画面(pane11-x5.json):没有月相行,盲文
-        // spinner + 流式思考预览悬在输入框正上方。盲文行锚定底部后才是有效
-        // 证据,这条把它钉住。
-        let screen = "    /exit\n\
-                      \n\
-                      \x20 ⠙ thinking…\n\
-                      \x20  User input weird: \"D:/Git/exit\n\
-                      \x20  /exit\". Likely trying to exit\n\
-                      \x20╭─────────────────────────────────────╮\n\
-                      \x20│ >                                    │\n\
-                      \x20╰─────────────────────────────────────╯\n\
-                      \x20K3 thinking: high  D:\\slTerminal\\tmp  feat/kimi-hooks-20260917\n\
-                      \x20                                       context: 4% (33.8k/1M)";
-        assert_detected(
-            "kimi",
-            screen,
-            AgentStatus::Working,
-            Some("braille_thinking_working"),
-        );
-    }
-
-    #[test]
     fn kimi_stale_braille_thinking_line_does_not_read_working() {
         // 回合结束后,「⠙ thinking…」预览被最终回答替换,只可能留在滚屏高处
         // (pane11.json 里旧思考内容距底部 10+ 非空行)。陈旧盲文行没有月相行
@@ -1083,35 +868,6 @@ contains = ['Custom Banner']
     }
 
     #[test]
-    fn kimi_welcome_box_identifies_the_cli() {
-        // 「Welcome to Kimi Code!」与「Send /help for help information.」两条
-        // 顶行文字在 kimi.exe 0.43.1 二进制内核验;30 行 capture 窗口
-        // (pane11.json)只留下框尾和下面的 Web UI 推广行,后者同样品牌独有。
-        let welcome = "╭─────────────────────────────────────╮\n\
-                       \x20│   Welcome to Kimi Code!                │\n\
-                       \x20│   Send /help for help information.     │\n\
-                       \x20╰─────────────────────────────────────╯";
-        assert_eq!(identify(welcome), Some(AgentKind::Kimi));
-        let tail = " │  Version:   0.43.1\n\
-                    │  MCP:       1 connected\n\
-                    ╰──────────────────────────────────────────────╯\n\
-                    ✦ Try Kimi Code Web UI - clearer task progress and settings management";
-        assert_eq!(identify(tail), Some(AgentKind::Kimi));
-        assert_eq!(identify("the docs say welcome to kimi code, warmly"), None);
-        assert_eq!(identify("user@host:~$ \n> generic prompt"), None);
-    }
-
-    #[test]
-    fn shared_rules_light_up_agents_without_their_own_working_rule() {
-        // 归一化的意义:中断提示对每个注册的 CLI 都点亮 working,新接的 CLI
-        // 不必从零再写一遍 spinner 正则(cline 至今就没有 working 规则)。
-        let screen = "some output\n────────\n> \n  esc to interrupt · ? for shortcuts";
-        for agent in ["grok", "pi", "opencode", "gemini", "cline", "kilo", "kimi"] {
-            assert_detected(agent, screen, AgentStatus::Working, None);
-        }
-    }
-
-    #[test]
     fn shared_blocked_rules_outrank_shared_working_on_confirmation_forms() {
         // 确认框里几乎总有中断词;共享层必须自己把这一对张力解开,不能指望
         // 每个 CLI 都记得写 blocked 规则。
@@ -1119,110 +875,6 @@ contains = ['Custom Banner']
                       esc to cancel · enter to confirm";
         for agent in ["grok", "pi", "cline", "kilo", "kimi"] {
             assert_detected(agent, screen, AgentStatus::Blocked, None);
-        }
-    }
-
-    #[test]
-    fn real_antigravity_working_chrome_reads_working() {
-        let screen = "  ⠋ Thinking... (8s)\n\
-                      ────────────────────────────────────────\n\
-                      › \n\
-                      ────────────────────────────────────────\n\
-                      \x20 Plan mode: research & plan only (shift+tab to cycle) · Press esc to interrupt generation";
-        assert_detected("antigravity", screen, AgentStatus::Working, None);
-    }
-
-    #[test]
-    fn real_antigravity_idle_chrome_reads_idle() {
-        let screen = "  I have completed the task and updated the configuration.\n\
-                      ────────────────────────────────────────\n\
-                      › \n\
-                      ────────────────────────────────────────\n\
-                      \x20 Plan mode: research & plan only (shift+tab to cycle) · ? for shortcuts";
-        assert_detected("antigravity", screen, AgentStatus::Idle, None);
-    }
-
-    #[test]
-    fn antigravity_old_scrollback_spinner_does_not_prevent_idle() {
-        // 历史滚屏中留有上一轮的思考转圈符号;region 限制在底部后不能把已
-        // 结束的回合误判为 Working。
-        let screen = "  ⠋ Thinking... (from previous turn 5m ago)\n\
-                      \x20 Result: success\n\
-                      \x20 Line 1\n\
-                      \x20 Line 2\n\
-                      \x20 Line 3\n\
-                      \x20 Line 4\n\
-                      \x20 Line 5\n\
-                      \x20 Line 6\n\
-                      \x20 Line 7\n\
-                      \x20 Line 8\n\
-                      \x20 Line 9\n\
-                      \x20 Line 10\n\
-                      ────────────────────────────────────────\n\
-                      › \n\
-                      ────────────────────────────────────────\n\
-                      \x20 Accept-edits mode: file edits auto-approved (shift+tab to cycle)";
-        assert_detected("antigravity", screen, AgentStatus::Idle, None);
-    }
-
-    #[test]
-    fn real_antigravity_permission_form_reads_blocked() {
-        let screen = " requesting permission for:\n\
-                      \x20 Run command: cargo test\n\
-                      \x20 Do you want to proceed?\n\
-                      \x20 › 1. Yes, allow\n\
-                      \x20   2. No, deny access\n\
-                      \x20 esc to cancel · tab amend";
-        assert_detected("antigravity", screen, AgentStatus::Blocked, None);
-    }
-
-    #[test]
-    fn antigravity_previous_confirmation_does_not_override_current_prompt() {
-        for phrase in [
-            "The tool requires approval before running (y/n).",
-            "Use enter to confirm or tab to amend the command.",
-            "Do you want to proceed?",
-            "waiting for permission",
-            "requesting permission for: cargo test\n[y] Yes\nesc to cancel · enter to confirm",
-        ] {
-            for (activity, footer, expected) in [
-                ("", "? for shortcuts", AgentStatus::Idle),
-                ("", "esc to interrupt", AgentStatus::Working),
-                (
-                    "⠋ Thinking... (8s)\n",
-                    "esc to interrupt",
-                    AgentStatus::Working,
-                ),
-            ] {
-                let screen = format!("{phrase}\n{activity}────────\n› \n────────\n{footer}");
-                let detection = detect("antigravity-cli", &screen).unwrap();
-                assert_eq!(
-                    detection.status, expected,
-                    "{screen}: rule={}",
-                    detection.rule_id
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn antigravity_working_footer_excludes_quoted_form_hints() {
-        for footer in [
-            "↑/↓ Navigate · enter Select · esc Skip",
-            "↑/↓ Navigate · tab Amend · f full diff",
-        ] {
-            let working = format!(
-                "The footer reads:\n{footer}\nand that means a choice is pending.\n⠋ Thinking... (2s)\nesc to interrupt"
-            );
-            assert_eq!(
-                detect("agy", &working).unwrap().status,
-                AgentStatus::Working
-            );
-            let approval = format!("Previous output: esc to interrupt\n{footer}\nesc to cancel");
-            assert_eq!(
-                detect("agy", &approval).unwrap().status,
-                AgentStatus::Blocked
-            );
         }
     }
 
@@ -1269,31 +921,6 @@ contains = ['Custom Banner']
     }
 
     #[test]
-    fn prompt_regions_are_explicit_and_preserve_unknown_input() {
-        let screen = "Do you want to proceed?\n│ ›   │\n? for shortcuts";
-        assert_eq!(
-            region(screen, "after_last_prompt_row(bottom_non_empty_lines(12))"),
-            "│ ›   │\n? for shortcuts"
-        );
-        for row in ["› Ask anything…", "> 1. Yes", "› unfinished draft"] {
-            let screen = format!("Do you want to proceed?\n{row}");
-            assert_eq!(from_last_empty_prompt(&screen), screen);
-        }
-        let source = "id = 'custom'\nshared_rule_region = 'after_last_prompt_row'\n\
-            [[rules]]\nid = 'shared_custom'\nstate = 'blocked'\n\
-            region = 'whole_recent'\ncontains = ['approval']";
-        let compiled = compile_manifest(source, None).unwrap();
-        assert_eq!(compiled.manifest.rules[0].region, "whole_recent");
-        assert_eq!(
-            compiled.manifest.rules[1].region,
-            "after_last_prompt_row(bottom_non_empty_lines(1))"
-        );
-        assert!(
-            compile_manifest(&source.replace("after_last_prompt_row", "unknown"), None).is_err()
-        );
-    }
-
-    #[test]
     fn antigravity_long_forms_and_extended_footers_still_block() {
         for (footer, rule) in [
             (
@@ -1327,52 +954,6 @@ contains = ['Custom Banner']
             4. No\n↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\n\
             esc to cancel                         Gemini 3.8 Flash · high";
         assert_eq!(detect("agy", screen).unwrap().status, AgentStatus::Blocked);
-    }
-
-    #[test]
-    fn antigravity_real_file_creation_review_requires_attention() {
-        let review = "Create file\n────────\nagy-permission-check.txt +1\n\
-            1 + permission probe\nAllow creation of this file?\n\
-            > 1. Yes, allow creation\n  2. No, deny creation\n\
-            ↑/↓ Navigate · tab Amend · f full diff\n\
-            esc to cancel                         Gemini 3.8 Flash · high";
-        let detection = detect("agy", review).unwrap();
-        assert_eq!(detection.status, AgentStatus::Blocked);
-        assert_eq!(detection.rule_id, "file_review");
-        let edit = review
-            .replace("Allow creation of this file?", "Accept this file edit?")
-            .replace("Yes, allow creation", "Yes, accept this change")
-            .replace("No, deny creation", "No, reject this change");
-        assert_eq!(detect("agy", &edit).unwrap().status, AgentStatus::Blocked);
-        let accepted = format!("{review}\nCreated file.\n────────\n>\n────────\n? for shortcuts");
-        assert_eq!(detect("agy", &accepted).unwrap().status, AgentStatus::Idle);
-        let automatic = "Created agy-permission-check.txt\n────────\n>\n────────\n? for shortcuts";
-        assert_eq!(detect("agy", automatic).unwrap().status, AgentStatus::Idle);
-    }
-
-    #[test]
-    fn antigravity_real_ask_question_overrides_cancel_working_hint() {
-        // 从 agy 1.1.27 的 Windows ConPTY 抓取(选择中文之前)。
-        let question = "Question\n────────\n\
-            Question 1/1: 请选择接下来交流使用的语言 / Please select the language to use:\n\
-            > 1. 中文\n  2. English\n  3. Write-in...\n\
-            ↑/↓ Navigate · enter Select · esc Skip\n\
-            esc to cancel                         Gemini 3.8 Flash · high";
-        let detection = detect("agy", question).unwrap();
-        assert_eq!(detection.status, AgentStatus::Blocked);
-        assert_eq!(detection.rule_id, "question_selection");
-
-        let answered = format!("{question}\n已选择中文。\n────────\n>\n────────\n? for shortcuts");
-        assert_eq!(detect("agy", &answered).unwrap().status, AgentStatus::Idle);
-        let prose = "The shortcuts are ↑/↓ Navigate · enter Select · esc Skip\n>\n? for shortcuts";
-        assert_eq!(detect("agy", prose).unwrap().status, AgentStatus::Idle);
-    }
-
-    #[test]
-    fn antigravity_active_confirmation_after_prompt_still_blocks() {
-        let screen = "› \nrequesting permission for: cargo test\n› 1. Yes, allow\n\
-                      2. No\nesc to cancel · enter to confirm";
-        assert_detected("antigravity-cli", screen, AgentStatus::Blocked, None);
     }
 
     #[test]

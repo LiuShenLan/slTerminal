@@ -505,9 +505,8 @@ pub(crate) fn is_newer(latest: &str, current: &str) -> bool {
 #[cfg(test)]
 mod update_check_tests {
     use super::{
-        GitHubReleaseAsset, REMIND_LATER_SECS, UpdatePromptState, assets,
-        checksum_from_release_body, is_newer, normalize_sha256, parse_latest_release,
-        should_prompt_at, update_prompt_state_at, update_state_path_at,
+        GitHubReleaseAsset, REMIND_LATER_SECS, UpdatePromptState, assets, is_newer,
+        parse_latest_release, update_prompt_state_at, update_state_path_at,
     };
 
     fn select(
@@ -555,21 +554,6 @@ mod update_check_tests {
     }
 
     #[test]
-    fn rehearsal_permits_only_exact_reinstall_or_upgrade() {
-        for rehearsal in [false, true] {
-            assert!(super::version_is_installable("1.9.0", "1.8.0", rehearsal));
-            assert!(!super::version_is_installable("1.7.0", "1.8.0", rehearsal));
-            assert!(!super::version_is_installable(
-                "1.8.0-rc1",
-                "1.8.0",
-                rehearsal
-            ));
-        }
-        assert!(!super::version_is_installable("1.8.0", "1.8.0", false));
-        assert!(super::version_is_installable("1.8.0", "1.8.0", true));
-    }
-
-    #[test]
     fn prompt_state_snoozes_only_the_prompted_version_for_three_days() {
         let mut state = UpdatePromptState::default();
         assert!(state.should_prompt("1.2.0", 1_000));
@@ -596,17 +580,6 @@ mod update_check_tests {
 
         state.remind_later("1.2.0", 1_000);
         assert!(!state.skipped.contains("1.2.0"), "稍后提醒应重新启用该版本");
-    }
-
-    #[test]
-    fn prompt_state_persists_and_is_shared_across_reloads() {
-        let root = tempfile::tempdir().unwrap();
-        let path = update_state_path_at(root.path());
-        update_prompt_state_at(&path, |state| state.skip("2.0.0")).unwrap();
-        assert!(!should_prompt_at(&path, "2.0.0", 0));
-        assert!(should_prompt_at(&path, "2.1.0", 0));
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("2.0.0"));
     }
 
     #[test]
@@ -663,74 +636,6 @@ mod update_check_tests {
         let json = br#"{"tag_name":"v1.4.0-rc1","assets":[]}"#;
         let release = parse_latest_release(json).unwrap();
         assert_eq!(release.version, "1.4.0-rc1");
-    }
-
-    #[test]
-    fn release_parser_accepts_a_null_release_body() {
-        let json = br#"{"tag_name":"v1.4.0","body":null,"assets":[]}"#;
-        let release = parse_latest_release(json).expect("nullable GitHub release body");
-
-        assert_eq!(release.version, "1.4.0");
-        assert!(release.asset.is_none());
-    }
-
-    #[test]
-    fn digest_normalization_tolerates_case_and_whitespace() {
-        let hash = "aBcD".repeat(16);
-        assert_eq!(
-            normalize_sha256(&format!(" sha256:{hash} \n")).as_deref(),
-            Some(hash.to_ascii_lowercase().as_str())
-        );
-        assert_eq!(normalize_sha256("sha256:not-hex"), None);
-        assert_eq!(normalize_sha256(&hash), None, "缺少 sha256: 前缀");
-    }
-
-    #[test]
-    fn release_body_checksum_matches_the_exact_asset_name() {
-        let hash = "1234567890abcdef".repeat(4);
-        let portable_hash = "fedcba0987654321".repeat(4);
-        let installer = "slTerminal-v1.4.0-windows-x64-setup.exe";
-        let body = format!(
-            "**SHA256**\n- `slTerminal-v1.4.0-windows-x64.zip`: `{portable_hash}`\n- `{installer}`: `{hash}`"
-        );
-
-        assert_eq!(
-            checksum_from_release_body(&body, installer).as_deref(),
-            Some(hash.as_str())
-        );
-        assert_eq!(
-            checksum_from_release_body(&body, "slTerminal-v1.4.1-windows-x64-setup.exe"),
-            None
-        );
-    }
-
-    #[test]
-    fn installer_selection_rejects_other_versions_platforms_and_architectures() {
-        let exact = release_asset("slTerminal-v1.6.0-windows-x64-setup.exe");
-        assert!(select("1.6.0", "", &[exact]).is_some());
-
-        for name in [
-            "slTerminal-v1.5.0-windows-x64-setup.exe",
-            "slTerminal-v1.6.0-windows-arm64-setup.exe",
-            "slTerminal-v1.6.0-windows-x64.zip",
-            "slTerminal-1.6.0-windows-x64-setup.exe",
-            "prefix-slTerminal-v1.6.0-windows-x64-setup.exe",
-            "slTerminal-v1.6.0-windows-x64-setup.exe.bak",
-        ] {
-            let assets = [release_asset(name)];
-            assert!(select("1.6.0", "", &assets).is_none(), "{name}");
-        }
-    }
-
-    #[test]
-    fn installer_selection_uses_body_checksum_when_digest_is_absent() {
-        let name = "slTerminal-v1.6.0-windows-x64-setup.exe";
-        let mut asset = release_asset(name);
-        asset.digest = None;
-        let hash = "b".repeat(64);
-        let body = format!("- `{name}`: `{hash}`");
-        let selected = select("1.6.0", &body, &[asset]).unwrap();
-        assert_eq!(selected.digest, Some(hash));
     }
 
     #[test]

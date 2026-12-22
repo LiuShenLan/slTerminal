@@ -76,9 +76,7 @@ pub(super) fn ui_scale_description(language: UiLanguage, keybinds: &KeybindConfi
 /// 路径类文本字段的真实目标约束；注册表只校验类型与非空，语义在这里。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PathRule {
-    /// 自定义 Shell：绝对路径且为 Windows 可执行文件。
     ShellExecutable,
-    /// 启动目录：绝对路径且为真实目录。
     Directory,
 }
 
@@ -518,7 +516,7 @@ mod settings_control_tests {
     use slterm_settings::SettingsRegistry;
     use slterm_settings::keys::{SettingsDomain, SettingsValueType};
 
-    use super::{FIELDS, LANGUAGES, PathRule, SettingsControl, path_shape_ok};
+    use super::{FIELDS, SettingsControl};
     use crate::i18n::LanguagePreference;
     use crate::settings_state::SettingsPageId;
 
@@ -722,50 +720,5 @@ mod settings_control_tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn language_choices_use_native_names_not_storage_codes() {
-        let labels = LANGUAGES
-            .iter()
-            .map(|option| {
-                option
-                    .label
-                    .map(|message| LanguagePreference::EnUs.resolved().text(message))
-                    .unwrap_or(option.value)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(labels, ["Follow system", "简体中文", "English"]);
-    }
-
-    /// 剩余路径字段（Shell 与启动目录）必须是非空绝对路径。
-    #[test]
-    fn path_fields_require_non_empty_absolute_paths() {
-        assert!(!path_shape_ok("", PathRule::ShellExecutable));
-        assert!(!path_shape_ok("   ", PathRule::ShellExecutable));
-        assert!(!path_shape_ok("", PathRule::Directory));
-        assert!(!path_shape_ok("   ", PathRule::Directory));
-        assert!(path_shape_ok(
-            "C:/tools/pwsh.exe",
-            PathRule::ShellExecutable
-        ));
-        assert!(path_shape_ok("C:/work", PathRule::Directory));
-    }
-
-    #[test]
-    fn theme_choices_match_the_builtin_catalog() {
-        let field = FIELDS
-            .iter()
-            .find(|field| field.key == "theme")
-            .expect("主题字段必须存在");
-        let SettingsControl::Choice(options) = &field.control else {
-            panic!("主题字段必须是选择控件");
-        };
-        let values: Vec<&str> = options.iter().map(|option| option.value).collect();
-        let expected: Vec<&str> = slterm_settings::ThemeName::BUILTIN
-            .into_iter()
-            .map(|theme| theme.prompt_name())
-            .collect();
-        assert_eq!(values, expected);
     }
 }

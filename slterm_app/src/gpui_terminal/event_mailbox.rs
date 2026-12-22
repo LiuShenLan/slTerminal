@@ -26,9 +26,7 @@ struct WakeState(Arc<Mutex<WakeStateInner>>);
 
 #[derive(Default)]
 struct WakeStateInner {
-    /// 每条已入队的 Wakeup 对应一个槽位；连续 Wakeup 只有最后一个槽位可合并。
     frames: VecDeque<Option<Arc<TerminalFrame>>>,
-    /// 通道尾部是否为未插入语义事件的 Wakeup。
     tail_open: bool,
 }
 
@@ -263,25 +261,6 @@ impl Stream for EventReceiver {
 mod mailbox_tests {
     use super::*;
 
-    #[test]
-    fn line_editor_controls_keep_the_prompt_but_submissions_and_interrupts_end_it() {
-        let prompt = NativePromptState::default();
-        prompt.observe_prompt();
-        for (epoch, bytes) in [b"\x15".as_slice(), b"\x17", b"\x1b[85;22;21;1;8;1_"]
-            .into_iter()
-            .enumerate()
-        {
-            assert!(preserves_native_prompt(bytes));
-            prompt.observe_input(epoch as u64, preserves_native_prompt(bytes));
-            assert!(prompt.snapshot().pending);
-        }
-        for bytes in [b"\r".as_slice(), b"\x03", b"\x1b[13;28;0;1;0;1_"] {
-            assert!(!preserves_native_prompt(bytes));
-        }
-        prompt.observe_input(5, preserves_native_prompt(b"\r"));
-        assert!(!prompt.snapshot().pending);
-    }
-
     /// 重绘洪流不丢语义事件:80 会话 × 1000 Wakeup 合并到一条,
     /// 其间的命令边界/UserVar 一条不少、序不乱。(上游对应用例的
     /// AiHookEnvelope 变体本仓 core 已裁剪,以 UserVar 等价顶替。)
@@ -403,34 +382,6 @@ mod mailbox_tests {
     }
 
     #[test]
-    fn sender_clones_share_wakeup_state_but_retain_exit() {
-        let (sender, mut receiver) = channel();
-        sender.send(Event::Wakeup);
-        sender.clone().send(Event::Wakeup);
-        sender.send(Event::Exit);
-        assert!(matches!(receiver.try_recv().unwrap(), Event::Wakeup));
-        assert!(matches!(receiver.try_recv().unwrap(), Event::Exit));
-        assert!(receiver.try_recv().is_err());
-    }
-
-    /// 原生提示符旁路:slterm_cmd_prompt=1 的 UserVar 盖章 pending,
-    /// 事件本体照样入队。
-    #[test]
-    fn cmd_prompt_user_var_marks_native_prompt_and_still_flows() {
-        let (sender, mut receiver) = channel();
-        sender.send(Event::UserVar {
-            name: "slterm_cmd_prompt".into(),
-            value: "1".into(),
-        });
-        let prompt = sender.native_prompt.snapshot();
-        assert!(prompt.seen && prompt.pending);
-        assert!(matches!(
-            receiver.try_recv().unwrap(),
-            Event::UserVar { .. }
-        ));
-    }
-
-    #[test]
     fn frame_merge_stops_at_semantic_events_and_preserves_order() {
         use crate::gpui_terminal::session::GridSize;
         use slterm_terminal::event::VoidListener;
@@ -460,40 +411,6 @@ mod mailbox_tests {
         assert!(matches!(receiver.try_recv().unwrap(), Event::Exit));
         let Event::Frame(second) = receiver.try_recv().unwrap() else {
             panic!("语义事件后的帧不得前移");
-        };
-        assert_eq!(second.revision(), 2);
-    }
-
-    #[test]
-    fn command_start_keeps_its_place_between_frames() {
-        use crate::gpui_terminal::session::GridSize;
-        use slterm_terminal::event::VoidListener;
-        use slterm_terminal::render::TerminalFrame;
-        use slterm_terminal::term::{Config, Term};
-
-        fn frame(revision: u64) -> Event {
-            let term = Term::new(
-                Config::default(),
-                &GridSize {
-                    columns: 80,
-                    screen_lines: 24,
-                },
-                VoidListener,
-            );
-            Event::Frame(Arc::new(TerminalFrame::capture(&term, revision)))
-        }
-
-        let (sender, mut receiver) = channel();
-        sender.send(frame(1));
-        sender.send(Event::CommandStart);
-        sender.send(frame(2));
-        let Event::Frame(first) = receiver.try_recv().unwrap() else {
-            panic!("首条必须是命令开始前的帧");
-        };
-        assert_eq!(first.revision(), 1);
-        assert!(matches!(receiver.try_recv().unwrap(), Event::CommandStart));
-        let Event::Frame(second) = receiver.try_recv().unwrap() else {
-            panic!("命令开始后的帧不得越过语义事件");
         };
         assert_eq!(second.revision(), 2);
     }

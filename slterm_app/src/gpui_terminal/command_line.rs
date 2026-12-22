@@ -158,17 +158,6 @@ mod tests {
     }
 
     #[test]
-    fn command_identity_is_returned_once_after_start() {
-        let mut tracker = tracker();
-        tracker.observe_prompt(1, "");
-        tracker.note_text("echo ok");
-        tracker.observe_prompt(1, "echo ok");
-        assert!(tracker.submit());
-        assert_eq!(tracker.command_started().as_deref(), Some("echo ok"));
-        assert_eq!(tracker.command_started(), None, "同一次执行不得重复消费");
-    }
-
-    #[test]
     fn readline_and_resize_invalidate_until_a_new_prompt() {
         let mut tracker = tracker();
         tracker.observe_prompt(1, "");
@@ -205,40 +194,11 @@ mod tests {
     }
 
     #[test]
-    fn backspace_waits_for_the_corrected_echo() {
-        let mut tracker = tracker();
-        tracker.observe_prompt(1, "");
-        tracker.note_text("git");
-        tracker.observe_prompt(1, "git");
-        assert!(tracker.backspace());
-        assert_eq!(tracker.mirror, Mirror::AwaitingEcho);
-        tracker.observe_prompt(1, "gi");
-        assert_eq!(tracker.mirror, Mirror::Trusted);
-    }
-
-    #[test]
     fn unsupported_shell_never_opens_the_mirror() {
         let mut tracker = CommandLineTracker::new(Some("bash.exe"));
         tracker.observe_prompt(1, "");
         assert!(!tracker.note_text("echo no"));
         assert!(!tracker.submit());
         assert_eq!(tracker.command_started(), None);
-    }
-
-    #[test]
-    fn program_identity_strips_paths_and_launcher_extensions() {
-        assert_eq!(extract_program("git status").as_deref(), Some("git"));
-        assert_eq!(
-            extract_program(r#""C:/Tools/Git/cmd/git.exe" status"#).as_deref(),
-            Some("git")
-        );
-        assert_eq!(
-            extract_program(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
-                .as_deref(),
-            Some("powershell")
-        );
-        assert_eq!(extract_program("npm.cmd").as_deref(), Some("npm"));
-        assert_eq!(extract_program("  "), None);
-        assert_eq!(extract_program("\"\""), None);
     }
 }

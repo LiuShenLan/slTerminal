@@ -49,7 +49,6 @@ pub(super) struct BatchTerminalMember {
 pub(super) struct LocalTerminalBatchClose {
     pub(super) project_id: ProjectId,
     pub(super) group_id: PanelGroupId,
-    /// 原交互作用域：重收集缺新决定时按同一 scope 重开决定面。
     decision_scope: super::close_decision::CloseDecisionScope,
     pub(super) members: BTreeMap<TerminalId, BatchTerminalMember>,
     pub(super) panels: Vec<(ViewKey, PanelId)>,

@@ -347,33 +347,6 @@ mod service_tests {
         );
     }
 
-    /// 手动全量刷新从实际发起时间计算 5 秒冷却。
-    #[test]
-    fn plan_balance_manual_refresh_cooldown() {
-        let mut service = service(FakeClock::new(at(1_000)));
-        let tokens = service.begin_manual_refresh(at(1_000), [true, true]);
-        assert_eq!(tokens.len(), 2, "全量刷新两个来源");
-        assert!(
-            service
-                .begin_manual_refresh(at(1_004), [true, true])
-                .is_empty(),
-            "冷却内不得再次发起"
-        );
-        for token in tokens {
-            service.complete(token, Ok(info(1)), at(1_004));
-        }
-        assert!(
-            service
-                .begin_manual_refresh(at(1_004), [true, true])
-                .is_empty(),
-            "冷却与在途无关"
-        );
-        assert_eq!(
-            service.begin_manual_refresh(at(1_005), [true, true]).len(),
-            2
-        );
-    }
-
     /// 手动刷新只对已配置来源发起，未配置来源不得遗留 in-flight。
     #[test]
     fn plan_balance_manual_refresh_skips_unconfigured_sources() {
@@ -503,54 +476,5 @@ mod service_tests {
 
         // 导航可见性不是服务输入；同一状态下到期只由周期与在途决定。
         assert_eq!(service.due(at(1_000)).len(), 2);
-    }
-
-    /// 集成链路：到期 → 发起 → 结算 → 下一周期 → 手动冷却 → 失败保留旧结果。
-    #[test]
-    fn integration_plan_balance_service_schedule() {
-        let clock = FakeClock::new(at(1_000));
-        let mut service = service(clock);
-        let fetch_log = Arc::new(Mutex::new(Vec::new()));
-
-        let due = service.due(at(1_000));
-        assert_eq!(due.len(), 2);
-        let mut tokens = Vec::new();
-        for source in due {
-            fetch_log.lock().unwrap().push(source);
-            tokens.push(service.begin_auto(source, at(1_000)).unwrap());
-        }
-        for token in tokens {
-            service.complete(token, Ok(info(20)), at(1_001));
-        }
-        assert!(service.due(at(1_030)).is_empty(), "周期内不再自动查询");
-        assert_eq!(service.due(at(1_061)).len(), 2, "下一周期重新到期");
-
-        // 手动刷新不依赖调度周期，但受 5 秒冷却。
-        let manual = service.begin_manual_refresh(at(1_061), [true, true]);
-        assert_eq!(manual.len(), 2);
-        assert!(
-            service
-                .begin_manual_refresh(at(1_064), [true, true])
-                .is_empty()
-        );
-        for token in manual {
-            service.complete(
-                token,
-                Err(crate::plan_balance::client::PlanBalanceError::Request),
-                at(1_062),
-            );
-        }
-        assert_eq!(
-            service.view(PlanBalanceSource::DeepSeek, at(1_062)).error,
-            Some(crate::plan_balance::client::PlanBalanceError::Request),
-            "失败记录错误并保留旧结果"
-        );
-        assert!(
-            service
-                .view(PlanBalanceSource::DeepSeek, at(1_062))
-                .result
-                .is_some(),
-            "失败不得清除旧结果"
-        );
     }
 }

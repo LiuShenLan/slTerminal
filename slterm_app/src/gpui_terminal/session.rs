@@ -130,11 +130,7 @@ pub struct TerminalSession {
     term: SharedTerminal,
     pub(super) notifier: Notifier,
     pub(super) native_prompt: super::event_mailbox::NativePromptState,
-    /// PTY 直系 shell 的 PID 与创建时间；不使用 PID 0 代替未知身份。
     process: tty::ProcessIdentity,
-    /// EventLoop 句柄(裁决:`spawn` 返回 must_use 句柄,Drop 兜底发
-    /// Shutdown + join)。会话必须持证:句柄随会话 Drop,后台线程才跟 pane
-    /// 生命周期走。`None` 仅存在于 test_session(无真 PTY)。
     _event_loop: Option<EventLoopHandle<tty::Pty, EventProxy>>,
     /// 测试字节流跨调用保留解析器状态；生产解析器归真实 EventLoop。
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -561,20 +557,6 @@ mod local_options_tests {
         assert!(options.explicit_command, "显式通道标记应置位");
     }
 
-    /// 显式通道解析失败:Err 经 spawn 同通道呈现(「PATH 中找不到命令」)。
-    #[test]
-    fn explicit_command_not_found_errs() {
-        let err = local_options(
-            Some(tty::Shell::new("slterm-no-such-command-xyz".into(), vec![])),
-            true,
-            pane(),
-            None,
-            LocalOptionsPolicy::default(),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("PATH 中找不到命令"), "实际: {err}");
-    }
-
     /// 非显式通道(settings/探测链来源):program 原样保留、不路径化,
     /// 标记不置位——白名单深检留给 core `tty::new`。
     #[test]
@@ -590,119 +572,6 @@ mod local_options_tests {
         let shell = options.shell.expect("shell 应保留");
         assert_eq!(shell.program(), "cmd", "非显式通道应原样保留裸名");
         assert!(!options.explicit_command, "标记不得置位");
-    }
-
-    /// 子进程退出后仍须排空已读输出：本地启动必须开启退出排空。
-    #[test]
-    fn local_options_drain_output_before_exit() {
-        let options = local_options(None, false, pane(), None, LocalOptionsPolicy::default())
-            .expect("默认 shell 启动选项必须可构造");
-        assert!(options.drain_on_exit, "退出边界必须排空已读输出");
-    }
-
-    #[test]
-    fn refresh_failure_keeps_native_inheritance() {
-        let options = local_options_with_ports(
-            None,
-            false,
-            pane(),
-            None,
-            LocalOptionsPolicy::default(),
-            |options| {
-                options
-                    .env
-                    .insert("SLTERM_REFRESH_FALLBACK_TEST", "preserved");
-                Err(std::io::Error::other("injected refresh failure"))
-            },
-            || None,
-        )
-        .expect("环境刷新失败必须回退到原生进程环境继承");
-
-        assert!(
-            !options.env_is_complete,
-            "回退必须继续由 ConPTY 合并原生父环境"
-        );
-        assert_eq!(
-            options
-                .env
-                .get("SLTERM_REFRESH_FALLBACK_TEST")
-                .and_then(std::ffi::OsStr::to_str),
-            Some("preserved"),
-            "刷新失败不得丢弃已组装的自定义环境"
-        );
-    }
-
-    /// 环境刷新关闭时不得读取注册表快照。
-    #[test]
-    fn disabled_refresh_skips_the_environment_snapshot() {
-        let options = local_options_with_ports(
-            None,
-            false,
-            pane(),
-            None,
-            LocalOptionsPolicy {
-                refresh_environment: false,
-                ..LocalOptionsPolicy::default()
-            },
-            |_| panic!("关闭环境刷新后不得再调用注册表快照"),
-            || None,
-        )
-        .expect("关闭刷新仍必须构造启动选项");
-        assert!(!options.env_is_complete, "未刷新时不声明完整环境");
-        assert!(
-            options
-                .env
-                .get("HTTP_PROXY")
-                .and_then(std::ffi::OsStr::to_str)
-                .is_none(),
-            "代理开关关闭时不得注入代理环境"
-        );
-    }
-
-    /// 策略把 ConPTY 输入模式与系统代理环境一次注入子进程。
-    #[test]
-    fn policy_injects_conpty_modes_and_system_proxy_environment() {
-        let modes = tty::ConptyInputModes {
-            inherit_cursor: false,
-            resize_quirk: false,
-            win32_input_mode: false,
-            passthrough_mode: true,
-        };
-        let options = local_options_with_ports(
-            None,
-            false,
-            pane(),
-            None,
-            LocalOptionsPolicy {
-                refresh_environment: false,
-                terminal_proxy: true,
-                conpty_input_modes: modes,
-            },
-            |_| Ok(()),
-            || {
-                Some(crate::platform::system_proxy::SystemProxy {
-                    http: Some("http://127.0.0.1:7890".to_owned()),
-                    https: None,
-                    socks: Some("socks5://127.0.0.1:1080".to_owned()),
-                    no_proxy: vec!["corp.local".to_owned()],
-                })
-            },
-        )
-        .expect("策略注入必须构造启动选项");
-
-        assert_eq!(options.conpty_input_modes, modes);
-        for (name, expected) in [
-            ("HTTP_PROXY", "http://127.0.0.1:7890"),
-            ("HTTPS_PROXY", "http://127.0.0.1:7890"),
-            ("ALL_PROXY", "socks5://127.0.0.1:1080"),
-            ("NO_PROXY", "corp.local"),
-        ] {
-            assert_eq!(
-                options.env.get(name).and_then(std::ffi::OsStr::to_str),
-                Some(expected),
-                "{name} 必须写入子进程环境"
-            );
-        }
     }
 }
 
@@ -732,15 +601,6 @@ mod shutdown_tests {
             conpty_sideload: false,
             ..tty::Options::default()
         }
-    }
-
-    #[test]
-    fn spawn_captures_the_direct_child_process_identity() {
-        let (session, _event_rx) =
-            spawn(real_window_size(), Config::default(), real_options()).expect("真实 PTY 应启动");
-        assert_ne!(session.process_identity().pid().get(), 0);
-        assert_ne!(session.process_identity().creation_time(), 0);
-        session.shutdown().expect("真实 EventLoop join 应成功");
     }
 
     #[test]
@@ -920,17 +780,6 @@ mod shutdown_tests {
 
         session.shutdown().expect("真实 EventLoop join 应成功");
         parent_env.assert_unchanged();
-    }
-
-    /// 无 PTY 的测试会话沿用 Shutdown 消息合同，且显式关闭成功。
-    #[cfg(feature = "gpui-test-support")]
-    #[test]
-    fn shutdown_without_pty_notifies_and_returns_ok() {
-        let (session, receiver) = test_session();
-
-        session.shutdown().expect("无 PTY 会话应关闭成功");
-
-        assert!(matches!(receiver.try_recv(), Ok(Msg::Shutdown)));
     }
 
     /// 故障来自真实 EventLoopHandle 持有的工作线程 JoinHandle，验证

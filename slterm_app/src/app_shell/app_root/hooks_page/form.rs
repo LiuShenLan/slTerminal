@@ -84,7 +84,6 @@ pub(in crate::app_shell::app_root) struct HooksFormState {
     errors: BTreeMap<FormInputKey, String>,
     pending: Option<PendingHandler>,
     pending_error: Option<String>,
-    /// 事件节点折叠只是表单瞬态；不进入草稿或持久状态。
     collapsed_events: BTreeSet<String>,
     synced_key: Option<HooksDraftKey>,
     synced_generation: u64,

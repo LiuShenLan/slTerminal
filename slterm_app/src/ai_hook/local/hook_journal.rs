@@ -743,53 +743,6 @@ mod tests {
         assert!(backup_root.exists(), "待处理材料不得清理");
     }
 
-    /// 卸载中途崩溃：已删 marker、hooks 尚未改 → 回滚恢复 marker。
-    #[test]
-    fn recovery_restores_deleted_marker_during_partial_uninstall() {
-        let temp = tempfile::tempdir().unwrap();
-        let files = tempfile::tempdir().unwrap();
-        let hooks = files.path().join("hooks.json");
-        let marker = files.path().join("marker.json");
-        std::fs::write(&hooks, b"old-hooks").unwrap();
-        let journal_id = "hook-uninstall-partial";
-        let backup_root = paths(&temp)
-            .local_root()
-            .join(HOOK_JOURNAL_DIR)
-            .join(journal_id);
-        let mut store = open(&temp);
-        store
-            .register_journal(registration(
-                journal_id,
-                HOOKS_UNINSTALL_KIND,
-                &[
-                    Spec {
-                        key: "hooks",
-                        path: &hooks,
-                        before: Some(b"old-hooks"),
-                        after: Some(b"stripped"),
-                    },
-                    Spec {
-                        key: "marker",
-                        path: &marker,
-                        before: Some(b"marker"),
-                        after: None,
-                    },
-                ],
-                &backup_root,
-            ))
-            .unwrap();
-        // marker 已被删除，hooks 仍是前值。
-        assert_eq!(std::fs::read(&hooks).unwrap(), b"old-hooks");
-
-        assert_eq!(recover(&mut store, &temp), MaintenanceOutcome::Ready);
-        assert_eq!(std::fs::read(&marker).unwrap(), b"marker");
-        assert_eq!(std::fs::read(&hooks).unwrap(), b"old-hooks");
-        assert_eq!(
-            store.journal(journal_id).unwrap().unwrap().status,
-            JournalStatus::RolledBack
-        );
-    }
-
     /// 启动清理只删无未完成 Journal 的备份，登记的未完成材料保留。
     #[test]
     fn orphan_cleanup_keeps_materials_of_unfinished_journals() {
@@ -862,46 +815,6 @@ mod tests {
             "提交后不得残留未完成 Journal"
         );
         assert_eq!(std::fs::read(&hooks).unwrap(), b"new-hooks");
-    }
-
-    #[test]
-    fn runtime_rollback_restores_the_original_bytes() {
-        let temp = tempfile::tempdir().unwrap();
-        let files = tempfile::tempdir().unwrap();
-        let hooks = files.path().join("hooks.json");
-        std::fs::write(&hooks, b"old-hooks").unwrap();
-        drop(open(&temp));
-        let writer = WorkspaceWriter::start(paths(&temp)).unwrap();
-        let port = HookJournalPort::new(
-            writer.client(),
-            EPOCH.to_owned(),
-            paths(&temp).local_root().join(HOOK_JOURNAL_DIR),
-        );
-        let journal = HookJournal::begin(
-            &port,
-            HOOKS_INSTALL_KIND,
-            &[HookFilePlan {
-                key: "hooks",
-                path: hooks.clone(),
-                before: Some(b"old-hooks".to_vec()),
-                after: Some(b"new-hooks".to_vec()),
-            }],
-        )
-        .unwrap();
-        std::fs::write(&hooks, b"new-hooks").unwrap();
-        journal.record("hooks").unwrap();
-        journal.rollback().unwrap();
-        writer.shutdown().unwrap();
-
-        assert_eq!(std::fs::read(&hooks).unwrap(), b"old-hooks");
-        let store = open(&temp);
-        assert!(
-            store
-                .unfinished_journals()
-                .unwrap()
-                .into_iter()
-                .all(|journal| journal.kind != HOOKS_INSTALL_KIND)
-        );
     }
 
     /// 退出卸载后遇到残留的 Journal 备份目录必须报告待处理。

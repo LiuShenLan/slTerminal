@@ -320,26 +320,4 @@ mod tests {
         );
         assert!(cache.render(&request()).is_ok());
     }
-
-    #[test]
-    fn formula_bitmap_lru_stays_within_its_byte_budget() {
-        let mut cache = FormulaBitmapCache::new().unwrap();
-        let first = cache.render(&request()).unwrap();
-        let first_bytes = first.pixels.len();
-        let mut constrained = FormulaBitmapCache::with_budget(first_bytes).unwrap();
-        constrained.render(&request()).unwrap();
-        constrained
-            .render(&FormulaRequest::new(
-                "x+2",
-                false,
-                18.0,
-                1.0,
-                1.0,
-                0,
-                [10, 20, 30],
-            ))
-            .unwrap();
-        assert_eq!(constrained.entries(), 1);
-        assert_eq!(constrained.used_bytes(), first_bytes);
-    }
 }

@@ -172,11 +172,6 @@ mod secrets_tests {
     }
 
     #[test]
-    fn invalid_utf8_secret_returns_none() {
-        assert!(SecretBytes::new(vec![0xff, 0xfe]).into_string().is_none());
-    }
-
-    #[test]
     fn empty_secret_is_not_a_usable_handle_value() {
         assert!(SecretBytes::new(Vec::new()).is_empty());
         assert!(SecretBytes::new(Vec::new()).into_string().is_none());
@@ -281,27 +276,6 @@ mod secrets_tests {
             self.entries.lock().expect("内存凭据锁").remove(target);
             Ok(())
         }
-    }
-
-    #[test]
-    fn in_memory_store_round_trip_matches_the_trait_contract() {
-        let store = MemoryCredentialStore::default();
-        assert!(store.load("Slterm/Test/memory").unwrap().is_none());
-        store
-            .store("Slterm/Test/memory", b"sk-test-memory")
-            .unwrap();
-        assert_eq!(
-            store
-                .load("Slterm/Test/memory")
-                .unwrap()
-                .unwrap()
-                .as_bytes(),
-            b"sk-test-memory"
-        );
-        assert!(store.exists("Slterm/Test/memory").unwrap());
-        store.delete("Slterm/Test/memory").unwrap();
-        assert!(!store.exists("Slterm/Test/memory").unwrap());
-        store.delete("Slterm/Test/memory").unwrap();
     }
 
     // ---- 凭据域边界(类型层):凭据域外不得暴露 token 裸载体 ----

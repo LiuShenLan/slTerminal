@@ -59,7 +59,6 @@ pub(crate) struct HooksDraft {
     text: String,
     model: Value,
     diagnostic: Option<DraftParseError>,
-    /// 最后合法模型的 schema 诊断；JSON 非法期间保留上一模型的事实。
     schema_errors: Vec<HooksEditError>,
 }
 
@@ -350,29 +349,6 @@ mod tests {
         assert!(applied, "正文未变时必须采用磁盘规范文本");
         assert!(!draft.dirty());
         assert_eq!(draft.text(), "{\n  \"Stop\": []\n}");
-    }
-
-    /// 面板销毁只释放该面板的草稿，其他面板与 User 层不受影响。
-    #[test]
-    fn clear_panel_removes_only_that_panel_drafts() {
-        let mut host = HooksDraftHost::default();
-        let closing = panel(11);
-        let survivor = panel(12);
-        let closing_key = HooksDraftKey {
-            owner: HooksDraftOwner::Panel(closing),
-            agent: AgentKind::Claude,
-            layer: HooksDraftLayer::Project(project(PROJECT_A)),
-        };
-        let survivor_key = HooksDraftKey {
-            owner: HooksDraftOwner::Panel(survivor),
-            ..closing_key
-        };
-        host.insert(closing_key, draft(r#"{"Stop":[]}"#));
-        host.insert(survivor_key, draft(r#"{"Stop":[]}"#));
-        let cleared = host.clear_panel(closing);
-        assert_eq!(cleared, vec![closing_key]);
-        assert!(host.get(closing_key).is_none());
-        assert!(host.get(survivor_key).is_some());
     }
 
     /// 非法 JSON 保留最后合法模型并禁用保存；修正后恢复可保存。

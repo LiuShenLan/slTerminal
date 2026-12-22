@@ -48,9 +48,7 @@ pub(super) enum HistoryEntryGroup {
         root: CanonicalPath,
     },
     Path {
-        /// 归一化词法根路径，用作持久展开身份。
         key: String,
-        /// 分组根目录名；根无目录名时回退完整路径。
         label: String,
         root: CanonicalPath,
     },
@@ -117,10 +115,8 @@ pub(super) struct AgentHistoryRuntime {
     _filter_change: Option<Subscription>,
     selected: Option<PathBuf>,
     scroll_handle: ScrollHandle,
-    /// 当前渲染顺序中的 (来源路径, 列表子元素下标)；键盘只在该序列移动。
     rendered: Vec<(PathBuf, usize)>,
     restored_scroll: Option<f64>,
-    /// 当前项目导航顺序；项目分组只按该顺序渲染。
     project_order: Vec<ProjectId>,
     scan_state: HistoryScanState,
     truncated: bool,
@@ -1231,13 +1227,6 @@ fn render_history_row(
 }
 
 impl SideView {
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn agent_history_selected_for_test(&self) -> Option<PathBuf> {
-        self.agent_history
-            .as_ref()
-            .and_then(|runtime| runtime.selected.clone())
-    }
-
     /// 关闭检查点前把滚动位置写回持久状态。
     pub(super) fn checkpoint_agent_history_scroll(&mut self) {
         let Some(runtime) = &self.agent_history else {
@@ -1366,7 +1355,6 @@ impl super::AppRoot {
 pub(super) struct AgentHistoryAttributionCache {
     generation: Option<u64>,
     by_cwd: std::collections::BTreeMap<String, Option<(ProjectId, String, CanonicalPath)>>,
-    /// 代次内按路径深度降序的根索引，避免每个新 cwd 重复扫描全部项目。
     roots: Vec<(ProjectId, CanonicalPath)>,
     names: std::collections::BTreeMap<ProjectId, String>,
 }

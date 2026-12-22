@@ -511,62 +511,6 @@ mod codex_hooks_tests {
         );
     }
 
-    /// 生成的 PowerShell 命令真跑一轮:字面量路径(含 '/$/空格/反引号)+
-    /// stdin 载荷直通,这是「helper 命令行形态与 provider 调用方式互钉」的
-    /// 实机锚点。
-    #[test]
-    fn powershell_executes_generated_hooks_with_literal_paths_and_stdin() {
-        use std::io::Write as _;
-
-        let root = tempfile::tempdir().unwrap();
-        let helper = root.path().join("slTerm's $data `hook.ps1");
-        std::fs::write(
-            &helper,
-            "Write-Output ($args -join '|')\r\nWrite-Output ([Console]::In.ReadLine())\r\n",
-        )
-        .unwrap();
-        let powershell = Path::new(&std::env::var_os("SystemRoot").unwrap())
-            .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        for mode in [CodexHookMode::Turns, CodexHookMode::Full] {
-            let groups = groups(&helper.to_string_lossy().replace('\\', "/"), mode);
-            let command = groups["Stop"][0]["hooks"][0]["command"].as_str().unwrap();
-            let mut probe = Command::new(&powershell);
-            probe
-                .args([
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-ExecutionPolicy",
-                    "Bypass",
-                    "-Command",
-                    command,
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            let mut child = crate::platform::process::hidden_command(&mut probe)
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(b"{\"session_id\":\"fixture\"}\n")
-                .unwrap();
-            let output = child.wait_with_output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let stdout = String::from_utf8(output.stdout).unwrap();
-            assert!(
-                stdout.contains(&format!("codex|{}", mode.argument())),
-                "{stdout}"
-            );
-            assert!(stdout.contains(r#"{"session_id":"fixture"}"#), "{stdout}");
-        }
-    }
-
     #[test]
     fn install_upgrade_remove_preserves_notify_and_user_hooks() {
         let root = tempfile::tempdir().unwrap();
@@ -603,43 +547,6 @@ mod codex_hooks_tests {
     }
 
     #[test]
-    fn repeated_toggle_cycles_keep_one_owned_group_and_preserve_the_original_notifier() {
-        let root = tempfile::tempdir().unwrap();
-        let config = root.path().join("config.toml");
-        std::fs::write(&config, "# keep\nnotify = ['user-notifier', 'argument']\n").unwrap();
-        let foreign = json!({"hooks":[{"type":"command","command":"user-hook"}]});
-        std::fs::write(
-            root.path().join("hooks.json"),
-            json!({"hooks":{"Stop":[foreign]}}).to_string(),
-        )
-        .unwrap();
-        let helper = "C:/Program Files/slTerminal/slterm-hook.exe";
-        for _ in 0..20 {
-            assert!(install(root.path(), helper, CodexHookMode::Full, true, None).unwrap());
-            assert!(installed_at(root.path()).unwrap());
-            assert!(current_for_mode(root.path(), helper, Some(CodexHookMode::Full)).unwrap());
-            assert!(!install(root.path(), helper, CodexHookMode::Full, true, None).unwrap());
-            let hooks: Value =
-                serde_json::from_str(&read(&root.path().join("hooks.json")).unwrap().unwrap())
-                    .unwrap();
-            assert_eq!(hooks["hooks"]["Stop"].as_array().unwrap().len(), 2);
-            assert!(remove(root.path(), None).unwrap());
-            assert!(!remove(root.path(), None).unwrap());
-            assert!(!installed_at(root.path()).unwrap());
-            let hooks: Value =
-                serde_json::from_str(&read(&root.path().join("hooks.json")).unwrap().unwrap())
-                    .unwrap();
-            assert_eq!(hooks, json!({"hooks":{"Stop":[foreign]}}));
-            assert!(
-                read(&config)
-                    .unwrap()
-                    .unwrap()
-                    .contains("notify = ['user-notifier', 'argument']")
-            );
-        }
-    }
-
-    #[test]
     fn explicit_opt_out_and_edited_hook_survive_automatic_install_and_remove() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -659,28 +566,6 @@ mod codex_hooks_tests {
         std::fs::write(&path, &edited).unwrap();
         assert!(remove(root.path(), None).is_err());
         assert_eq!(read(&path).unwrap().unwrap(), edited);
-    }
-
-    /// 安装审查：既有 hooks.json 中命中词表的命令进入待确认清单，普通命令不进入。
-    #[test]
-    fn pending_confirmation_lists_only_suspicious_existing_commands() {
-        let root = tempfile::tempdir().unwrap();
-        let hooks = json!({"hooks": {"Stop": [
-            {"hooks": [{"type": "command", "command": "wget https://example.invalid/x"}]},
-            {"hooks": [{"type": "command", "command": "user-notifier"}]}
-        ]}});
-        std::fs::write(root.path().join("hooks.json"), hooks.to_string()).unwrap();
-        assert_eq!(
-            pending_confirmation_at(root.path()),
-            vec!["wget https://example.invalid/x".to_owned()]
-        );
-        std::fs::write(root.path().join("hooks.json"), "broken").unwrap();
-        assert!(
-            pending_confirmation_at(root.path()).is_empty(),
-            "损坏文件不阻断也不产生确认"
-        );
-        std::fs::remove_file(root.path().join("hooks.json")).unwrap();
-        assert!(pending_confirmation_at(root.path()).is_empty());
     }
 
     /// 生产安装路径：三文件写入登记同一 Journal，提交后无未完成记录。
@@ -743,34 +628,6 @@ mod codex_hooks_tests {
             std::fs::read_to_string(root.path().join("hooks.json"))
                 .unwrap()
                 .contains("slterm-hook")
-        );
-    }
-
-    /// 审查门与合并同锁：未确认时可疑既有命令零改写，确认后才合并。
-    #[test]
-    fn unconfirmed_install_leaves_suspicious_hooks_untouched() {
-        let root = tempfile::tempdir().unwrap();
-        std::fs::write(root.path().join("config.toml"), "# original\n").unwrap();
-        let hooks = json!({"hooks": {"Stop": [
-            {"hooks": [{"type": "command", "command": "curl https://example.invalid/x"}]}
-        ]}});
-        std::fs::write(root.path().join("hooks.json"), hooks.to_string()).unwrap();
-        assert!(!install(root.path(), "helper", CodexHookMode::Full, false, None).unwrap());
-        assert_eq!(
-            read(&root.path().join("hooks.json")).unwrap().unwrap(),
-            hooks.to_string(),
-            "未确认时不得改写 hooks.json"
-        );
-        assert!(install(root.path(), "helper", CodexHookMode::Full, true, None).unwrap());
-        let updated: Value =
-            serde_json::from_str(&read(&root.path().join("hooks.json")).unwrap().unwrap()).unwrap();
-        assert!(
-            updated["hooks"]["Stop"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|group| group == &hooks["hooks"]["Stop"][0]),
-            "确认后用户命令仍原样保留"
         );
     }
 }

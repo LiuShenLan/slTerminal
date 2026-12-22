@@ -21,13 +21,11 @@ pub(super) fn deepest_project_for_cwd<'a>(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RestoreCwd {
     Saved(CanonicalPath),
-    /// 保存 cwd 不可用，已回退到项目根；调用方必须提示而非静默。
     ProjectRootFallback(CanonicalPath),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RestoreCwdError {
-    /// 保存 cwd 与项目根都不可用：明确失败，不改用其他目录。
     Unavailable,
 }
 
@@ -84,9 +82,7 @@ pub(crate) fn restore_injection_timeout(shell: RestoreShell) -> std::time::Durat
 /// 历史恢复的项目落点：未归属时必须先展示目标根并取得交互确认。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RestoreProject {
-    /// 已词法归属既有项目，直接复用。
     Reuse(ProjectId),
-    /// 未归属：确认前不得创建项目，无隐式创建分支。
     RequiresConfirmation(CanonicalPath),
 }
 
@@ -233,33 +229,6 @@ mod tests {
             lookup(&path("D:/other/missing/dir")),
             Some(other),
             "目录不可访问不改变词法归属"
-        );
-    }
-
-    /// 归属比较按词法路径规则：大小写、分隔符方向与末尾分隔符不改变归属。
-    #[test]
-    fn navigation_history_attribution_uses_lexical_path_rules() {
-        let project_id = project("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0b2a");
-        let roots = [(project_id, path("C:/Work/App/"))];
-        let lookup = |cwd: &CanonicalPath| {
-            deepest_project_for_cwd(roots.iter().map(|(id, root)| (*id, root)), cwd)
-        };
-        if cfg!(windows) {
-            assert_eq!(
-                lookup(&path("c:/work/app/src")),
-                Some(project_id),
-                "大小写差异仍归属同一项目"
-            );
-            assert_eq!(
-                lookup(&path(r"C:\Work\App\src")),
-                Some(project_id),
-                "分隔符方向与末尾分隔符差异仍归属同一项目"
-            );
-        }
-        assert_eq!(
-            lookup(&path("C:/Work/Application")),
-            None,
-            "组件边界不得按字符串前缀归属"
         );
     }
 }

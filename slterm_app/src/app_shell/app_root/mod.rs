@@ -316,7 +316,6 @@ struct TerminalCloseConfirm {
     resume: TerminalCloseResume,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
-    /// 动作顺序：取消、确认；默认取消。
     action_focus: modal_actions::ActionFocus,
 }
 
@@ -428,7 +427,6 @@ type AgentHookCleanupPort = fn(slterm_settings::AgentHook) -> bool;
 pub(crate) struct AppRoot {
     snapshot: ProjectSnapshot,
     snapshot_generation: u64,
-    /// 项目根运行期状态投影；不写回 `ProjectSnapshot`，复核失败保留上次值。
     root_status_runtime: std::collections::BTreeMap<
         ProjectId,
         (
@@ -437,23 +435,16 @@ pub(crate) struct AppRoot {
             slterm_workspace::ProjectRootStatus,
         ),
     >,
-    /// Windows 集成端口：设置页对账与平台副作用只经此访问。
     windows: std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
-    /// 本机窗口几何的最近值与去抖保存任务；无 writer 时只观察不写盘。
     window_geometry: Option<crate::windowing::geometry::WindowGeometry>,
     window_geometry_save_task: Option<gpui::Task<()>>,
     window_geometry_subscription: Option<gpui::Subscription>,
-    /// IME 组合期按键拦截：命令派发前停止传播，字符输入仍走事件路径。
     _ime_interceptor: Subscription,
     _keybind_interceptor: Subscription,
     machine_key: String,
-    /// 更新安装的关闭守卫；关闭完成前不留下安装预约。
     update_install: Option<crate::update_download::handoff::UpdateInstallGuard>,
-    /// 关闭决定期间保留的更新结果：取消关闭时恢复提示并撤销预约。
     update_install_resume: Option<crate::update_check::UpdateCheckResult>,
-    /// 模态占用期间排队的更新结果：提示真正打开前不得写入 prompted。
     pending_update_prompt: Option<crate::update_check::UpdateCheckResult>,
-    /// 最近一次打开过的更新提示结果：下载完成通知据此重开安装入口。
     last_update_result: Option<crate::update_check::UpdateCheckResult>,
     /// 测试注入的预约端口：只写待定文件，绕过分发形态检查。
     #[cfg(all(test, feature = "gpui-test-support"))]
@@ -470,7 +461,6 @@ pub(crate) struct AppRoot {
     /// 虚拟窗口没有原生系统菜单；测试只记录请求次数。
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) titlebar_system_menu_requests: usize,
-    /// 最近一次 Explorer 根同步对应的快照代次；渲染只在差异时延迟接线。
     side_view_roots_generation: Option<u64>,
     project_writer: Option<WorkspaceWriterClient>,
     startup_close_report: crate::persistence::startup::CloseIntentReport,
@@ -482,7 +472,6 @@ pub(crate) struct AppRoot {
             >,
         >,
     >,
-    /// 崩溃快照写线程 client 与本次运行身份；None = 只保留内存正文。
     snapshot_client: Option<crate::persistence::document_snapshot::writer::DocumentSnapshotClient>,
     snapshot_run_id: String,
     store_epoch: Option<String>,
@@ -492,7 +481,6 @@ pub(crate) struct AppRoot {
     close_completed: bool,
     application_close: Option<application_close::ApplicationClose>,
     pending_application_close: Option<gpui::AnyWindowHandle>,
-    /// Deferred 应用关闭所携带的 Hooks 丢弃决定。
     pending_application_close_hooks_discard: bool,
     global_close: Option<GlobalCloseClient>,
     terminal_closes: BTreeMap<slterm_workspace::TerminalId, terminal_close::LocalTerminalClose>,
@@ -507,15 +495,10 @@ pub(crate) struct AppRoot {
     project_open_draining: bool,
     nav_project_menu: Option<NavProjectMenu>,
     nav_history_menu: Option<NavHistoryMenu>,
-    /// 侧栏动作菜单：PopupMenu 实体、焦点模态与位置。
     sidebar_menu: Option<sidebar_menu::SidebarMenuState>,
-    /// 导航投影跳过计数；仅诊断，不进入持久状态。
     nav_gate_skips: nav::NavGateSkips,
-    /// 导航历史行：扫描结果与词法归属，不进入持久状态。
     agent_history: Vec<agent_history::AgentHistoryRow>,
-    /// 历史视图可见性：只在首次可见时发起扫描，隐藏时取消在途扫描。
     agent_history_visible: bool,
-    /// 历史归属派生缓存；项目快照代次变化即失效。
     agent_history_attribution: agent_history::AgentHistoryAttributionCache,
     nav_history_generation: u64,
     nav_restore_confirm: Option<nav::NavRestoreConfirm>,
@@ -527,30 +510,18 @@ pub(crate) struct AppRoot {
     /// 测试注入的子进程探针：生产默认走 PTY 进程树快照。
     #[cfg(all(test, feature = "gpui-test-support"))]
     terminal_busy_probe_for_test: Option<Rc<dyn Fn(u32) -> bool>>,
-    /// 行内重命名的输入框焦点注册；关闭编辑或失焦时注销。
     nav_rename_focus: Option<FocusRegistration>,
     build_directory_notice: Option<build_directory_notice::BuildDirectoryNotice>,
-    /// 导航历史删除确认面：确认后才把来源移入系统回收站。
     nav_history_delete_confirm: Option<nav_history_delete::NavHistoryDeleteConfirm>,
     settings_import: Option<settings_import::PendingSettingsImport>,
-    /// 加密备份导出对话框：类别、口令与导出进度。
-    /// 诊断导出对话框：显式完整路径与导出进度。
     diagnostics_dialog: Option<settings_diagnostics::DiagnosticsDialog>,
-    /// 清理对话框：分类候选预览与逐项执行结果。
     cleanup_dialog: Option<settings_cleanup::CleanupDialog>,
-    /// AgentRoot 管理对话框：自定义根增删、改名、换目录与能力开关。
     agent_roots_dialog: Option<settings_agent_roots::AgentRootsDialog>,
-    /// 屏幕看门狗与托盘快照的存活订阅：1 Hz `run_once` 通过订阅闸门。
     _watchdog_subscription: Option<crate::background_tasks::TaskSubscription>,
-    /// 主窗原生 HWND 发布票据：随 AppRoot 销毁撤销，避免陈旧句柄残留。
     _window_hwnd_ticket: Option<crate::windowing::focus::WindowHwndTicket>,
-    /// 套餐余量运行期协调器：状态机、凭据端口与注册表订阅。
     plan_balance: Option<settings_plan_balance::PlanBalanceRuntime>,
-    /// 套餐凭据与结果对话框。
     plan_balance_dialog: Option<settings_plan_balance::PlanBalanceDialog>,
-    /// AgentHooks 安装审查门命中的待确认原文；按 agent 分别保留。
     agent_hook_confirmations: Vec<settings_agents::AgentHookConfirmation>,
-    /// 已提交但材料清理失败、等待只重试清理的 agent。
     agent_hook_cleanup_failures: std::collections::BTreeSet<slterm_settings::AgentHook>,
     #[cfg(all(test, feature = "gpui-test-support"))]
     plan_balance_store_for_test:
@@ -577,24 +548,17 @@ pub(crate) struct AppRoot {
     #[cfg(all(test, feature = "gpui-test-support"))]
     agent_files_load_blocked_for_test: bool,
     update_prompt: Option<update_prompt::UpdatePrompt>,
-    /// 重定位事务在途：候选根尚未被事务确认，其他快照命令不得覆盖。
     project_relocation_in_flight: Option<ProjectId>,
-    /// 添加项目在途守卫：覆盖目录选择与打开 FIFO 提交两个阶段。
     project_add_in_flight: bool,
-    /// 已选定新根、等待 Hooks 草稿处置的重定位目标。
     pending_project_relocation: Option<(ProjectId, CanonicalPath)>,
-    /// 在途项目重定位提交成功后落地的 Hooks 丢弃决定。
     project_relocation_hooks_discard: bool,
     panel_ids: PanelIdAllocator,
     documents: DocumentRegistry,
     editor_git: BTreeMap<PanelId, editor_git::EditorGitState>,
     pending_commit_diffs: BTreeMap<CanonicalPath, commit::PendingCommitDiff>,
-    /// Commit 破坏性写的唯一确认面；脏 Document 处置也在此完成。
     commit_confirmation: Option<commit::CommitConfirmation>,
-    /// 保存完成后继续同一 Git 写；任一保存失败即取消。
     commit_write_after_save: Option<commit::CommitWriteAfterSave>,
     document_session_read_grants: BTreeMap<slterm_document::DocumentId, PathGrant>,
-    /// 另存为成功后的精确单文件运行期写授权；仅本进程会话有效，不持久化。
     document_runtime_write_grants: BTreeMap<slterm_document::DocumentId, PathGrant>,
     document_autosave: crate::app_shell::document_autosave::DocumentAutosaveCoordinator,
     focused_document_view: Option<(slterm_document::DocumentId, slterm_workspace::ViewKey)>,
@@ -609,62 +573,35 @@ pub(crate) struct AppRoot {
     markdown_render_services: crate::app_shell::markdown::MarkdownRenderServices,
     page_cache: Rc<RefCell<DocumentPageCache>>,
     git: Arc<crate::git::GitFacade>,
-    /// 真实位置解析端口；Explorer 终端 cwd 与其它打开链共用同一实现。
     path_resolver: Arc<dyn crate::platform::document_paths::DocumentPathResolver>,
-    /// 文件树单项操作唯一执行体；含阻塞 I/O，只在后台调用。
     file_operations: Arc<crate::app_shell::file_operation_service::FileOperationService>,
-    /// Agent 全局目录快照；由后台任务在首帧后加载，前台不触碰 home。
     agent_global_dirs: Option<Vec<crate::agent_dirs::AgentGlobalDir>>,
-    /// 自定义 Agent 根配置快照（与 `agent_global_dirs` 同批加载）。
     custom_agent_roots: Vec<slterm_settings::AgentRoot>,
-    /// 内置根写能力；设置段投影与授权构造共用同一事实。
     builtin_agent_root_writes: std::collections::BTreeMap<slterm_settings::AgentRootId, bool>,
-    /// 内置与自定义共用的真实目录查重与能力视图；加载失败时只保留内置根。
     agent_root_registry: Option<crate::agent_root_service::AgentRootRegistry>,
-    /// 自定义根加载／查重失败的显式状态；不得伪装为空配置。
     agent_roots_error: Option<crate::agent_root_service::AgentRootLoadError>,
-    /// 根快照是否已由后台加载完成；未完成时 Agent 树与授权保持空集。
     agent_roots_loaded: bool,
-    /// 最近一次成功扫描的根基准；缺失根继续保留在「未发现」组。
     agent_roots_base: agent_files_roots::AgentRootsBase,
-    /// 自定义根值非法或真实目录解析失败的未解析项；设置页显示专用错误。
     unresolved_agent_roots: Vec<slterm_settings::UnresolvedAgentRoot>,
-    /// 上次扫描中词法合法但真实目录缺失的根身份（id + 词法路径）。
     missing_agent_roots: std::collections::BTreeSet<(slterm_settings::AgentRootId, String)>,
-    /// 根集合中因路径非法或登记冲突而无法解析的根身份。
     unresolved_root_identities: std::collections::BTreeSet<(slterm_settings::AgentRootId, String)>,
-    /// 已删除自定义根待清理的运行时清单；保存成功前保留待处理身份。
     pending_runtime_cleanup: std::collections::BTreeSet<slterm_settings::AgentRootId>,
-    /// 正在写盘的运行时清单清理身份；失败时回退到待清理集合。
     runtime_cleanup_in_flight: std::collections::BTreeSet<slterm_settings::AgentRootId>,
-    /// 当前配置声明的根身份；用于删除设置中已撤销根的分区。
     agent_root_identities: std::collections::BTreeSet<(slterm_settings::AgentRootId, String)>,
-    /// 根扫描单任务闸门与合并位；手动与自动请求共用。
     agent_roots_scan_in_flight: bool,
     agent_roots_scan_again: bool,
     agent_roots_scan_manual: bool,
     agent_roots_scan_pending_manual: bool,
-    /// Agent 文件视图上次是否可见；隐藏到可见触发自动扫描。
     agent_files_visible_last: bool,
-    /// Agent 基础配置快照：按 CLI 展示过滤/别名与按根运行时清单。
     agent_files_config: slterm_settings::AgentFilesConfig,
-    /// 配置解码或写盘失败的显式状态；不伪装成默认配置。
     agent_files_config_error: Option<settings_agents::AgentFilesConfigError>,
-    /// 配置是否已由后台加载或测试注入；避免迟到回投覆盖新值。
     agent_files_config_loaded: bool,
-    /// 配置保存单任务闸门；同页并发写只保留当前一次。
     agent_files_config_saving: bool,
-    /// Explorer 与 Agent 文件树共享的应用会话内剪贴板；不在系统文本剪贴板。
     file_clipboard: Option<slterm_sidebar::FileClipboard>,
-    /// Agent 粘贴冲突预检结果；等待用户决定时保留。
     agent_files_paste: Option<agent_files_ops::AgentFilesPastePending>,
-    /// Agent 文件删除确认面；目标快照在打开时捕获。
     agent_files_delete_confirm: Option<agent_files::AgentFilesDeleteConfirm>,
-    /// Explorer 粘贴冲突预检结果；与 Agent 共用 PasteService，不共用视图。
     explorer_paste: Option<explorer::ExplorerPastePending>,
-    /// Explorer 删除确认面；回收站不可用时携带永久标记。
     explorer_delete_confirm: Option<explorer::ExplorerDeleteConfirm>,
-    /// 回收站不可用后等待再次确认永久删除的目标集合。
     explorer_pending_permanent_delete: Option<Vec<CanonicalPath>>,
     system_open: Arc<dyn Fn(CanonicalPath) + Send + Sync>,
     document_open_service: Arc<crate::app_shell::documents::DocumentOpenService>,
@@ -677,7 +614,6 @@ pub(crate) struct AppRoot {
         documents::DocumentOpenRequest,
         crate::app_shell::documents::ResolvedDocument,
     )>,
-    /// 实时打开的后台读取占位：读取完成或失败后清理。
     opening_placeholders:
         BTreeMap<slterm_document::DocumentId, (ProjectId, PanelId, slterm_workspace::ViewKey)>,
     document_external_service: Arc<crate::app_shell::document_external::DocumentExternalService>,
@@ -691,7 +627,6 @@ pub(crate) struct AppRoot {
         crate::app_shell::watcher_service::WatchRoot,
     >,
     pending_document_saves: std::collections::BTreeSet<slterm_document::DocumentId>,
-    /// 关闭在途工作期间挂起的应用关闭所携带的 Document 决定。
     pending_application_close_decisions:
         BTreeMap<slterm_document::DocumentId, slterm_workspace::CloseDecision>,
     panel_subscriptions: BTreeMap<PanelId, Subscription>,
@@ -707,7 +642,6 @@ pub(crate) struct AppRoot {
     side_views: SideViewHost<Entity<SideView>>,
     side_view_focus: BTreeMap<SideViewId, FocusRegistration>,
     side_buttons: BTreeMap<SideViewId, SideButtonFocus>,
-    /// 固定设置按钮的焦点注册；位于视图按钮顺序之外但可单独到达。
     settings_button_focus: SideButtonFocus,
     side_dividers: BTreeMap<SidebarDivider, SideDividerFocus>,
     sidebar_drag: Option<SidebarDrag>,
@@ -717,74 +651,45 @@ pub(crate) struct AppRoot {
     layout_menu: Option<LayoutMenu>,
     tab_list_menu: Option<TabListMenu>,
     language_selector_menu: Option<language_selector::LanguageSelectorMenu>,
-    /// 关闭决定面：脏 Document 与 Hooks 草稿的唯一交互处置入口。
     close_decision: Option<close_decision::PendingCloseDecision>,
     close_failure: Option<close_failure::CloseFailureModal>,
-    /// 用户选择「稍后处理」时的事实指纹；同一集合不再自动弹出。
     close_failure_dismissed: Option<String>,
-    /// 从应用关闭决定面重试全部成功后自动继续退出。
     close_failure_resume_exit: bool,
-    /// 本次显式关闭完成后是否重启；只随当前关闭事务存活，取消/拒绝/失败即撤回。
     restart_after_close: bool,
-    /// 设置区正在重置的损坏侧栏状态；回执落定前禁用对应行。
     side_view_resets: std::collections::BTreeSet<SideViewId>,
-    /// 强制退出进度与待保存文档；只由失败决定面与事件泵推进。
     force_exit_prompt: close_failure::ForceExitPrompt,
-    /// 强制退出链代次；取消或重新进入后旧回执一律失效。
     force_exit_generation: u64,
     force_exit_after_decisions: bool,
-    /// 退出卸载端口；正常与强制退出各执行一次。
     hooks_exit: Option<std::sync::Arc<dyn crate::ai_hook::HookExitPort>>,
-    /// 本轮应用关闭是否已执行退出卸载；新关闭开始时复位。
     hook_exit_ran: bool,
-    /// 强制退出已归档、等待退出卸载完成后再进入全局强制关闭。
     force_exit_after_hook_exit: bool,
-    /// 强制退出决定面选择了丢弃 Hooks 草稿；归档成功后才真正清除。
     force_exit_hooks_discard: bool,
-    /// 已停用但磁盘仍安装的 CLI 集成；未完成操作区提供显式重试。
     agent_hook_uninstall_pending: std::collections::BTreeSet<slterm_settings::AgentHook>,
     force_exit_save_ids: std::collections::BTreeSet<slterm_document::DocumentId>,
     force_exit_window: Option<gpui::AnyWindowHandle>,
-    /// 强制退出全部 PTY 停止任务已完成（含本无会话）。
     force_exit_terminals_stopped: bool,
-    /// 同一 typed 关闭拒绝原因的 2 秒提示去重；不按文案去重。
     close_rejection_notices: BTreeMap<CloseRejectReason, std::time::Instant>,
-    /// 未知编码打开失败的显式编码重开面；保存待重试的同一打开请求。
     encoding_prompt: Option<encoding_prompt::PendingEncodingPrompt>,
-    /// 磁盘保存冲突的唯一决定面。
     save_conflict: Option<save_conflict::PendingSaveConflict>,
     settings_overlay: Option<settings_overlay::SettingsOverlayHost>,
     side_view_persistence: AppRootPersistence,
-    /// Hooks 草稿只按「面板实例＋CLI＋层级」隔离存活；项目移除与根重定位前守卫。
     hook_drafts: crate::ai_hook::draft_host::HooksDraftHost,
-    /// 设置运行值与唯一写队列：项目 Settings 与无项目浮层共享。
     settings: crate::settings_state::SettingsStore,
     /// 快捷键用户覆盖的生效配置；启动装载，录制后立即热应用。
     pub(crate) keybind_config: keybind_config::KeybindConfig,
-    /// 当前可见的 Markdown／Diff 派生视图；隐藏面板暂停共享编辑重算。
     visible_document_derived_views: Vec<slterm_workspace::ViewKey>,
-    /// 设置运行值世代：任一视图提交或保存回执推进，驱动跨视图控件回填。
     settings_revision: u64,
     settings_load_warning: Option<crate::settings_state::SettingsLoadWarning>,
-    /// 设置加载降级的未读标记：打开设置后清除，入口显示圆点。
     settings_unread: bool,
-    /// 本次启动的修复聚合报告：首帧提示与设置页诊断记录共用。
     startup_report: startup_notices::StartupRepairReport,
-    /// 上次已确认的报告指纹：同一报告不再重复提示。
     startup_notices_ack: Option<String>,
-    /// 应用内通知保留面：错误与警告与系统 toast 独立，关闭只由用户显式操作。
     in_app_notices: Vec<crate::notify::InAppNotice>,
-    /// AgentHooks 页的安装状态快照；None = 尚未探测。
     agent_integrations: Option<Vec<crate::ai_hook::integrations::AgentIntegration>>,
     agent_hooks_inspecting: bool,
-    /// 安装/卸载失败的脱敏标记；成功后清除。
     agent_hooks_error: bool,
-    /// 安装/卸载在途的 hook：设置已保存，磁盘尚未落定。
     agent_hook_applying: BTreeSet<slterm_settings::AgentHook>,
-    /// 按 hook 保留的封闭失败类别；重试成功后清除。
     agent_hook_apply_failures:
         BTreeMap<slterm_settings::AgentHook, crate::ai_hook::integrations::HookApplyFailure>,
-    /// statusline 桥接写入的最近一次上下文用量。
     agent_hook_usage: Option<crate::ai_hook::ContextUsage>,
     #[cfg(test)]
     agent_hooks_inspect_for_test: Option<AgentHooksInspectPort>,
@@ -797,20 +702,15 @@ pub(crate) struct AppRoot {
     /// 测试注入的只清理入口；生产走真实桥接材料清理。
     #[cfg(test)]
     agent_hook_cleanup_for_test: Option<AgentHookCleanupPort>,
-    /// Hooks 编辑器的文档、在途载入与失败诊断。
     hooks_editor: hooks_page::HooksEditorState,
-    /// 草稿文本同步代次：载入/保存/丢弃后自增，驱动编辑器回填。
     hooks_generation: u64,
-    /// 设置模态对话框实例代次：关闭重开后旧异步回执据此丢弃。
     settings_dialog_generation: u64,
     #[cfg(test)]
     hooks_claude_dir_for_test: Option<std::path::PathBuf>,
     launcher: Box<dyn TerminalPanelLauncher>,
     project_paths: Arc<dyn ProjectPathResolver>,
     shell: CanonicalPath,
-    /// 已应用的默认 Shell 设置值；变更时才重新解析探测链。
     resolved_shell_setting: Option<String>,
-    /// 默认 Shell 热解析的目标代次与合并位：最新设置值驱动探测，旧回执丢弃。
     shell_resolve_desired: Option<Option<String>>,
     shell_resolve_generation: u64,
     shell_resolve_failed_generation: Option<u64>,
@@ -871,38 +771,10 @@ impl AppRoot {
         self.agent_roots_save_for_test = Some(save);
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_builtin_agent_root_writes_save_for_test(
-        &mut self,
-        save: settings_agent_roots::BuiltinAgentRootWritesSaveHook,
-    ) {
-        self.builtin_agent_root_writes_save_for_test = Some(save);
-    }
-
-    /// 测试注入 Agent 基础配置；标记已加载，避免真实设置文件回投覆盖。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn replace_agent_files_config_for_test(
-        &mut self,
-        config: slterm_settings::AgentFilesConfig,
-    ) {
-        settings_agents::apply_agent_file_aliases(&config);
-        self.agent_files_config = config;
-        self.agent_files_config_error = None;
-        self.agent_files_config_loaded = true;
-    }
-
     /// 测试根不读取真实用户设置：默认配置视为已加载。
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn mark_agent_files_config_loaded_for_test(&mut self) {
         self.agent_files_config_loaded = true;
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_agent_files_save_for_test(
-        &mut self,
-        save: settings_agents::AgentFilesConfigSaveHook,
-    ) {
-        self.agent_files_save_for_test = Some(save);
     }
 
     fn rebuild_agent_root_registry_for_test(&mut self) {

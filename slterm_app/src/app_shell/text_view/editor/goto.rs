@@ -19,7 +19,6 @@ use crate::i18n::Message;
 
 pub(super) struct GoToLineState {
     input: Entity<InputState>,
-    /// 已渲染的封闭提示；成功且未夹取时为空。
     message: Option<String>,
     _subscription: Subscription,
 }

@@ -137,7 +137,6 @@ pub(crate) enum DocumentTextEvent {
     },
     ToggleLineEnding,
     ToggleManualReadOnly,
-    /// 用户滚动导致顶部逻辑/显示行变化；并排 Diff 用于同步另一侧。
     Scrolled(usize),
 }
 
@@ -180,35 +179,24 @@ pub(crate) struct DocumentTextView {
     display_build: SharedDisplayBuild,
     caret_affinity: super::wrap::CaretAffinity,
     wrap_reveal_cursor: bool,
-    /// 编辑域固定预留行标槽位；不随瞬态 `git_marks` 显隐变化。
     git_gutter: bool,
-    /// 行号与折叠标记槽位；独立于 Git 行标，生产默认开启。
     line_numbers: bool,
-    /// 折叠区域与折叠集合全部瞬态；正文变化立即展开。
     fold_state: fold::FoldState,
-    /// Diff 未变更区域折叠产生的原始行区间；只由 Diff 复合视图设置。
     diff_collapsed: Vec<Range<usize>>,
     diff_placeholders: diff_sync::DiffRowPlaceholders,
     diff_projection: Option<Rc<diff_sync::DiffRowProjection>>,
     diff_decorations: Rc<Vec<diff_sync::DiffLineDecoration>>,
-    /// 行标点击携带的侧别；固定 HEAD 视图设为 Head，普通编辑器为 Worktree。
     diff_line_side: super::DiffLineSide,
-    /// Diff 两侧强制不自动换行；锁定后隐藏换行按钮。
     wrap_locked: bool,
-    /// 跳转行与补全栏均为瞬态，不进入 EditorViewState。
     goto: Option<goto::GoToLineState>,
     completion: Option<completion::CompletionState>,
-    /// 索引未就绪时待揭示的逻辑行；索引完成后换算为显示行。
     wrap_reveal_line: Option<usize>,
     bracket_cache: Option<(TextStateId, usize, Vec<usize>)>,
     wheel_remainder: f32,
     mouse_anchor: Option<usize>,
-    /// 鼠标指针样式只随命中区域变化；绘制层据此请求 I-beam 或箭头。
     hover_cursor: CursorStyle,
-    /// 查找／替换栏与匹配结果全部瞬态；不进入 EditorViewState。
     search: Option<search::EditorSearchState>,
     focus: FocusHandle,
-    /// 光标闪烁：530ms 半周期；输入、点击、选区变化与重新聚焦都回到可见相位。
     cursor_blink_visible: bool,
     cursor_blink_generation: u64,
     cursor_blink_task: Option<Task<()>>,

@@ -48,14 +48,12 @@ fn agent_operation_failure_message(
 pub(super) struct AgentFilesPastePending {
     prepared: PreparedPaste,
     grants: Vec<PathGrant>,
-    /// 与 grants 同一时点捕获的授权代次；确认执行前必须仍等于当前代次。
     authorization_generation: u64,
     mode: FileClipboardMode,
     target_dir: CanonicalPath,
     source_dirs: Vec<CanonicalPath>,
     rejections: usize,
     focus_handle: gpui::FocusHandle,
-    /// 动作顺序：取消、跳过、替换；默认取消。
     action_focus: super::modal_actions::ActionFocus,
 }
 

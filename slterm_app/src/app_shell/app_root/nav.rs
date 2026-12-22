@@ -77,7 +77,6 @@ pub(super) struct NavRenameState {
     pub(super) project_id: ProjectId,
     pub(super) input: gpui::Entity<InputState>,
     _subscription: Subscription,
-    /// 真实失焦取消；进入编辑时的还焦链抖动不触发。
     _blur: Subscription,
 }
 
@@ -94,9 +93,7 @@ pub(super) enum NavProjectMenuAction {
 /// 未归属会话创建项目前的显式确认；只描述目标根，不预建项目或终端。
 pub(super) struct NavRestoreConfirm {
     row: usize,
-    /// 项目根：路径分组的仓库根；未归属且无仓库根时等于会话 cwd。
     project_root: CanonicalPath,
-    /// 会话真实 cwd；项目创建后作为终端 cwd。
     session_cwd: CanonicalPath,
     resume: Option<String>,
     focus_handle: FocusHandle,

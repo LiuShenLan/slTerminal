@@ -142,29 +142,23 @@ pub struct CommandCompletion {
 }
 
 pub enum TerminalViewEvent {
-    /// OSC 标题/cwd 变化,宿主应刷新 Tab 标题。
     TitleChanged,
-    /// 会话结束(子进程退出或 PTY 故障),只发一次。
     Exited,
-    /// 用户在退出横幅点击重连；宿主复用统一重连命令。
     ReconnectRequested,
-    /// 终端内容右键：宿主打开唯一上下文菜单，视图不自行复制或粘贴。
-    ContextMenuRequested { position: Point<Pixels> },
+    ContextMenuRequested {
+        position: Point<Pixels>,
+    },
     /// 用户语义输入。宿主可按 tab 的广播状态扇出（广播本体归壳层）。
     /// 接收 pane 必须重新编码,不能复用发送方已受终端 mode 影响的字节。
     #[allow(dead_code)] // 载荷消费 = 广播扇出;宿主只收事件名。
     UserInput(TerminalInput),
-    /// OSC 133;C:命令开始。宿主要求 AgentActivity 进入 submitted。
     CommandStarted,
-    /// OSC 133;D:命令结束。宿主收尾 AgentActivity、发布快照并进入通知漏斗。
     CommandFinished(CommandCompletion),
-    /// 未配对 OSC 133;D 的提示符边界：只清观察性身份，不结束命令。
     PromptBoundary,
     /// OSC 9;4 任务进度(五态已映射,规范外码已归清除)。宿主按「活跃 tab
     /// 的聚焦 pane」路由到任务栏。
     #[allow(dead_code)] // 任务栏路由归 Windows 协调器。
     ProgressChanged(crate::taskbar::TaskProgress),
-    /// BEL 与 OSC 9 通知：宿主按 pane 投递唯一通知漏斗。
     Notification(crate::notify::Notification),
 }
 
@@ -178,11 +172,7 @@ pub enum TerminalLaunch {
     Local {
         cwd: Option<std::path::PathBuf>,
         shell: Option<slterm_terminal::tty::Shell>,
-        /// 展示用 shell 名(欢迎/标题);不参与 PTY 启动决策。
         shell_name: Option<String>,
-        /// 命令来自 `-e` 显式指定(用户 CLI 直给):core 跳过 shell 白名单
-        /// 并做裸名 PATH 路径化。settings 键等配置文件来源必须 `false`
-        /// (防配置注入偷换 shell)。
         explicit_command: bool,
     },
 }
@@ -191,11 +181,9 @@ pub struct TerminalView {
     pub pane_id: PaneId,
     /// 固定 PTY 代次的弱绑定；worker 由 AppRoot 的 TerminalRegistry 强持。
     pub(super) binding: Option<TerminalBinding>,
-    /// 仅取消本视图的事件订阅；Drop 不拥有或停止 worker。
     _session_task: Option<gpui::Task<()>>,
     /// 当前 PTY 代次的最新不可变显示帧；视图不持实时网格。
     pub(super) frame: Option<Arc<TerminalFrame>>,
-    /// 显式复制或输入已请求清选区；旧帧不得让同一选区被重复复制。
     selection_cleared: bool,
     /// PTY 创建时冻结的 shell 程序路径；仅用于恢复注入超时分类。
     pub(crate) shell_program: Option<String>,
@@ -207,14 +195,10 @@ pub struct TerminalView {
     pub font_size: Pixels,
     #[allow(dead_code)] // 设置热应用换字体时重读;构造期消费后闲置。
     pub ligatures: bool,
-    /// 单元格偏移取物理像素语义(对齐 crossfont 合同),在 GPUI shaped
-    /// 实际字形之后施加。恒 (0,0)(设置键回填)。
     font_offset_x: f32,
     font_offset_y: f32,
-    /// 主题行高倍率:`None` 保留 shaped 字体度量;`Some` 作用于逻辑字号。
     line_height_multiplier: Option<f32>,
     pub palette: Arc<Palette>,
-    /// 本地 Shell 行镜像与一次执行确认；只用于提取 Agent 命令身份。
     command_line: CommandLineTracker,
     pub marked_text: Option<String>,
     pub ime_bounds: Bounds<Pixels>,
@@ -279,27 +263,20 @@ pub struct TerminalView {
     pub(super) selection_scroll_active: bool,
     /// 选中即复制;关闭时复制交给右键路径。
     pub(super) copy_on_select: bool,
-    /// 危险粘贴确认的在途任务；重复快捷键不得叠开多个确认框。
     pending_paste_task: Option<gpui::Task<()>>,
     /// 每个 PTY 代次至多一次的 Agent 恢复注入；任务随视图或代次销毁。
     pub(super) pending_resume: Option<restore::PendingResume>,
     /// 当前终端的瞬态普通文本搜索；关闭即销毁查询、位置与任务。
     pub(crate) terminal_search: Option<search::TerminalSearchState>,
     terminal_search_task: Option<gpui::Task<()>>,
-    /// 光标闪烁循环；重启替换旧任务，视图销毁即取消。
     _cursor_blink_task: Option<gpui::Task<()>>,
-    /// 启动网格同步一次性任务；视图销毁即取消。
     _startup_grid_task: Option<gpui::Task<()>>,
-    /// ConPTY 尾沿 resize settle 循环；新布局观测替换旧任务。
     _settled_resize_task: Option<gpui::Task<()>>,
-    /// 拖选自动回滚循环；松手/退出即取消。
     _selection_scroll_task: Option<gpui::Task<()>>,
     /// §5.2 复制反馈时限状态机(时限实现单点)。
     pub(super) copy_feedback: CopyFeedback,
     /// 鼠标模式下最后上报的单元格:move 事件按「进入新单元格」去重。
     pub(super) last_report_point: Option<TermPoint>,
-    /// GPUI 没有旧壳 scheduler 的 blink 事件,视图自己只维护可见相位;
-    /// 光标是否允许闪烁仍由共享 `Term::cursor_style()` 裁定。
     cursor_visible: bool,
     cursor_blink_epoch: u64,
     /// OS 窗口前台状态与 pane 内焦点是两层独立条件。缓存它们是因为 blink
@@ -800,23 +777,6 @@ impl TerminalView {
         self.mark_exited("测试进程退出".to_owned(), cx);
     }
 
-    /// 测试专用：最新帧的纯文本，用于真实事件泵路径的内容断言。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn frame_text_for_test(&self) -> String {
-        self.frame
-            .as_ref()
-            .map(|frame| {
-                frame
-                    .render()
-                    .segments
-                    .iter()
-                    .flat_map(|segment| &segment.cells)
-                    .map(|cell| cell.text.as_str())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
     pub(crate) const fn used_cwd_fallback(&self) -> bool {
         self.cwd_fallback
     }
@@ -826,24 +786,10 @@ impl TerminalView {
         self.exited.is_some()
     }
 
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) const fn output_visible(&self) -> bool {
-        self.output_visible
-    }
-
     fn write_bytes(&self, bytes: Vec<u8>) {
         if let Err(error) = self.send_worker_command(Msg::Input(std::borrow::Cow::Owned(bytes))) {
             log::warn!("终端命令发送失败: {error}");
         }
-    }
-
-    /// 最近发布帧的代次；无帧时为 0（虚拟窗口测试使用）。
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn frame_revision(&self) -> u64 {
-        self.frame
-            .as_ref()
-            .map(|frame| frame.revision())
-            .unwrap_or(0)
     }
 
     /// 屏幕看门狗只读文本快照：命令进入唯一 worker，等待由后台读取方完成。

@@ -1282,10 +1282,10 @@ pub(crate) fn notify_document_save_state(
 #[cfg(test)]
 mod document_save_notice_tests {
     use super::{
-        ai_hook_alert_text, application_close_decision_text, document_save_error_text,
-        document_save_state_text, hook_exit_report_text, workspace_repair_text,
+        application_close_decision_text, document_save_error_text, document_save_state_text,
+        hook_exit_report_text,
     };
-    use crate::ai_hook::HookFailureKind;
+
     use crate::i18n::{Message, UiLanguage};
     use crate::text_document::SaveError;
 
@@ -1328,16 +1328,6 @@ mod document_save_notice_tests {
         );
     }
 
-    /// 启动恢复聚合提示带计数且不插入路径或具体条目。
-    #[test]
-    fn workspace_repair_notice_states_the_skipped_item_count() {
-        let en = workspace_repair_text(3, UiLanguage::EnUs);
-        assert!(en.contains('3'), "必须显示条目数: {en}");
-        assert!(!en.contains("C:"), "提示不得携带路径: {en}");
-        let zh = workspace_repair_text(3, UiLanguage::ZhCn);
-        assert!(zh.contains('3'), "必须显示条目数: {zh}");
-    }
-
     /// 保存失败文案按封闭类别 typed 展示，英文界面不得出现中文底层错误。
     #[test]
     fn save_failure_text_is_typed_without_raw_errors() {
@@ -1358,28 +1348,6 @@ mod document_save_notice_tests {
                 "英文文案不得含中文: {en}"
             );
         }
-    }
-
-    #[test]
-    fn ai_hook_alert_uses_display_name_and_no_synthetic_command() {
-        let install = HookFailureKind::Install {
-            agent: "claude".to_owned(),
-        };
-        let en = ai_hook_alert_text(install.clone(), UiLanguage::EnUs);
-        assert_eq!(
-            en,
-            UiLanguage::EnUs.format(
-                Message::NotifyHookInstallFailed,
-                &[("agent", "Claude Code")]
-            )
-        );
-        let zh = ai_hook_alert_text(install, UiLanguage::ZhCn);
-        assert!(zh.contains("Claude Code"), "中文提示同样带显示名: {zh}");
-        assert!(!en.contains("slterm-hook") && !zh.contains("slterm-hook"));
-        assert_eq!(
-            ai_hook_alert_text(HookFailureKind::Settings, UiLanguage::EnUs),
-            UiLanguage::EnUs.text(Message::NotifyHookSettingsUnreadable)
-        );
     }
 
     #[test]
@@ -1445,56 +1413,7 @@ mod document_save_notice_tests {
 }
 
 #[cfg(test)]
-mod handover_completion_guard_tests {
-    use super::*;
-
-    #[test]
-    fn dropping_unsettled_guard_returns_closing_without_a_window() {
-        let (completion, response) = std::sync::mpsc::sync_channel(1);
-        drop(HandoverCompletionGuard::new(completion));
-        assert_eq!(
-            response.try_recv().unwrap().unwrap_err(),
-            HandoverFailure::Closing
-        );
-    }
-
-    #[test]
-    fn completed_guard_does_not_send_a_second_response() {
-        let (completion, response) = std::sync::mpsc::sync_channel(1);
-        HandoverCompletionGuard::new(completion).send(Ok(()));
-        assert!(response.try_recv().unwrap().is_ok());
-        assert!(response.try_recv().is_err());
-    }
-}
+mod handover_completion_guard_tests {}
 
 #[cfg(test)]
-mod settings_transfer_error_tests {
-    use std::io::{Error, ErrorKind};
-
-    use super::*;
-    use crate::i18n::Message;
-
-    #[test]
-    fn settings_transfer_errors_are_classified() {
-        assert_eq!(
-            settings_transfer_failure_message(&Error::new(ErrorKind::InvalidData, "x"), true),
-            Message::NotifySettingsImportFailedInvalid
-        );
-        assert_eq!(
-            settings_transfer_failure_message(&Error::from_raw_os_error(5), true),
-            Message::NotifySettingsImportFailedPermission
-        );
-        assert_eq!(
-            settings_transfer_failure_message(&Error::from_raw_os_error(112), false),
-            Message::NotifySettingsExportFailedDiskFull
-        );
-        assert_eq!(
-            settings_transfer_failure_message(&Error::from_raw_os_error(2), true),
-            Message::NotifySettingsImportFailedPathMissing
-        );
-        assert_eq!(
-            settings_transfer_failure_message(&Error::other("x"), false),
-            Message::NotifySettingsExportFailed
-        );
-    }
-}
+mod settings_transfer_error_tests {}

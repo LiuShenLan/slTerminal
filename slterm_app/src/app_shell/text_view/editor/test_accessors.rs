@@ -3,18 +3,11 @@
 use std::ops::Range;
 
 use gpui::Context;
-use slterm_document::{DocumentId, LanguageId};
+use slterm_document::DocumentId;
 
 use super::*;
 
 impl DocumentTextView {
-    pub(crate) fn language_state_for_test(&self) -> (Option<LanguageId>, LanguageId) {
-        (
-            self.language_override,
-            self.language_override.unwrap_or(self.automatic_language),
-        )
-    }
-
     pub(crate) fn syntax_is_current_for_test(&self) -> bool {
         self.syntax.as_ref().is_some_and(|syntax| {
             let syntax = syntax.borrow();
@@ -32,23 +25,6 @@ impl DocumentTextView {
 
     pub(crate) fn mouse_anchor_for_test(&self) -> Option<usize> {
         self.mouse_anchor
-    }
-
-    pub(crate) fn metadata_for_test(&self) -> (bool, bool, bool, slterm_document::TextEncoding) {
-        (
-            self.read_only,
-            self.manual_read_only,
-            self.inherently_read_only,
-            self.encoding.clone(),
-        )
-    }
-
-    pub(crate) fn reset_bracket_scan_count_for_test() {
-        brackets::reset_scan_count_for_test();
-    }
-
-    pub(crate) fn take_bracket_scan_count_for_test() -> usize {
-        brackets::take_scan_count_for_test()
     }
 
     pub(crate) fn painted_lines_for_test(&self) -> Vec<String> {
@@ -75,24 +51,8 @@ impl DocumentTextView {
         self.painted_fold_markers.borrow().clone()
     }
 
-    pub(crate) fn painted_current_line_for_test(&self) -> Option<usize> {
-        *self.painted_current_line.borrow()
-    }
-
     pub(crate) fn painted_brackets_for_test(&self) -> Vec<usize> {
         self.painted_brackets.borrow().clone()
-    }
-
-    /// 任一行渲染出多个着色 run，才证明语法 span 真实进入绘制。
-    pub(crate) fn painted_syntax_multicolor_for_test(&self) -> bool {
-        self.painted_syntax
-            .borrow()
-            .iter()
-            .any(|(_, runs)| runs.len() > 1)
-    }
-
-    pub(crate) fn layout_cache_stats_for_test(&self) -> (usize, usize) {
-        self.layout_cache.borrow().stats()
     }
 
     pub(crate) fn bracket_pair_for_test(&self) -> Option<(usize, usize)> {
@@ -139,13 +99,6 @@ impl DocumentTextView {
             self.document_id,
             self.selection.range(),
         )
-    }
-
-    pub(crate) fn git_marks_for_test(&self) -> Vec<(usize, GitMarkKind)> {
-        self.git_marks
-            .iter()
-            .map(|mark| (mark.line, mark.kind))
-            .collect()
     }
 
     pub(crate) fn input_text_for_test(&self) -> String {

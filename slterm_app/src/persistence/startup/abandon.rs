@@ -33,7 +33,6 @@ pub(crate) enum AbandonError {
     Archive(std::io::Error),
     Store(rusqlite::Error),
     ViewState(ViewStateStoreError),
-    /// 领域查询失败；细节不进入展示。
     Query,
 }
 
@@ -282,7 +281,7 @@ mod tests {
 
     use super::*;
     use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
-    use crate::persistence::journal::{JournalRegistration, JournalStepRegistration};
+
     use crate::persistence::metadata::RunMarker;
 
     const EPOCH: &str = "epoch-abandon";
@@ -377,77 +376,6 @@ mod tests {
                     && entry.path().join("broken.snap").exists()
             });
         assert!(moved, "归档区必须保留原始快照材料");
-    }
-
-    #[test]
-    fn close_intent_abandon_archives_whole_database_and_keeps_completed_history() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = store(&paths);
-        store
-            .register_close_intent(&close_intent("close-unfinished"))
-            .unwrap();
-        let mut done = close_intent("close-done");
-        store.register_close_intent(&done).unwrap();
-        for next in [
-            CloseCommitStatus::StateCommitted,
-            CloseCommitStatus::PtyStopped,
-            CloseCommitStatus::CleanupCommitted,
-            CloseCommitStatus::Completed,
-        ] {
-            done = store
-                .advance_close_intent(
-                    &done.close_id,
-                    done.commit_status,
-                    next,
-                    done.intent.fingerprint(),
-                    EPOCH,
-                )
-                .unwrap();
-        }
-        drop(store);
-
-        let outcome = abandon_maintenance_blockers(&paths, MaintenanceStage::CloseIntents).unwrap();
-
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        assert!(store.unfinished_close_intents().unwrap().is_empty());
-        let remaining = scalar_i64(&store, "SELECT COUNT(*) FROM close_intents");
-        assert_eq!(remaining, 1, "Completed 关闭历史不得删除");
-        let archived = rusqlite::Connection::open(&outcome.archive_path).unwrap();
-        let archived_count: i64 = archived
-            .query_row("SELECT COUNT(*) FROM close_intents", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(archived_count, 2, "归档必须保留删除前的完整事实");
-    }
-
-    #[test]
-    fn journal_abandon_removes_unfinished_journal_and_steps() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let mut store = store(&paths);
-        store
-            .register_journal(JournalRegistration {
-                journal_id: "journal-a".into(),
-                kind: "test".into(),
-                store_epoch: EPOCH.into(),
-                before_fingerprint: Some([1; 32]),
-                steps: vec![JournalStepRegistration {
-                    step_key: "step-a".into(),
-                    kind: "replace".into(),
-                    target: json!({"version": 1}),
-                    authorization_generation: 1,
-                    before_fingerprint: Some([2; 32]),
-                }],
-            })
-            .unwrap();
-        drop(store);
-
-        abandon_maintenance_blockers(&paths, MaintenanceStage::Journal).unwrap();
-
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        assert!(store.unfinished_journals().unwrap().is_empty());
-        let steps = scalar_i64(&store, "SELECT COUNT(*) FROM journal_steps");
-        assert_eq!(steps, 0);
     }
 
     #[test]

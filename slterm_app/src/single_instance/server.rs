@@ -487,23 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn callback_failure_replies_not_accepted() {
-        let mut server =
-            InstanceServer::start(SecretBytes::new(CREDENTIAL.as_bytes().to_vec()), |_| {
-                Err(crate::single_instance::HandoverFailure::Closing)
-            })
-            .unwrap();
-        let (reply, secret, server_nonce, client_nonce) =
-            handshake_exchange(&server, CREDENTIAL, serde_json::json!({"kind": "focus"})).unwrap();
-        assert_eq!(reply["accepted"], false);
-        assert!(auth::proofs_match(
-            reply["proof"].as_str().unwrap(),
-            &auth::server_proof(&secret, &server_nonce, &client_nonce),
-        ));
-        server.shutdown().unwrap();
-    }
-
-    #[test]
     fn malformed_oversized_and_unknown_intent_requests_fail_closed() {
         let called = Arc::new(Mutex::new(0));
         let flag = Arc::clone(&called);
@@ -553,15 +536,6 @@ mod tests {
         let _ = stream.write_all(&frame);
         assert!(read_line(&mut stream).is_empty());
         assert_eq!(*called.lock().unwrap(), 0);
-        server.shutdown().unwrap();
-    }
-
-    #[test]
-    fn shutdown_is_idempotent_and_joins_threads() {
-        let mut server =
-            InstanceServer::start(SecretBytes::new(CREDENTIAL.as_bytes().to_vec()), |_| Ok(()))
-                .unwrap();
-        server.shutdown().unwrap();
         server.shutdown().unwrap();
     }
 

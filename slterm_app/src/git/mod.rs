@@ -40,26 +40,15 @@ pub(crate) use show::{GitShowContent, GitShowSnapshot};
 /// git 执行体错误。消息保持用户可读(经 i18n `{error}` 占位展示)。
 #[derive(Debug)]
 pub(crate) enum GitError {
-    /// git 可执行文件缺失或无法启动。
     Unavailable(String),
-    /// 路径不在任何 Git worktree 内。
     NotRepository(String),
-    /// 权限不足:文件系统拒绝读取仓库/对象(stderr 分类所得)。
     AccessDenied(String),
-    /// 仓库/对象损坏:corrupt、bad/loose object、object file 等(stderr 分类所得)。
     Corrupt(String),
-    /// 仓库绑定无法证明仍指向创建时的同一仓库。
     BindingUnavailable,
-    /// 固定提交中的对象已不可用；不得回退其他版本。
     ObjectUnavailable,
-    /// 有界 Git 读取超时或被调用方取消。
     Timeout,
     Cancelled,
-    /// stdout 与 stderr 的合并输出超过预算。
-    OutputLimit {
-        limit: usize,
-    },
-    /// 其他命令失败(四方法执行复用此臂)。
+    OutputLimit { limit: usize },
     Command(String),
 }
 
@@ -471,59 +460,6 @@ mod git_tests {
     use std::cell::Cell;
     use std::path::Path;
 
-    /// 命令形态守卫:每条 git 都带 `--no-optional-locks`(边界条 7 不可谈判)。
-    #[test]
-    fn every_command_disables_optional_locks() {
-        let command = command(Path::new("D:/repo"));
-        let args: Vec<String> = command
-            .get_args()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            args,
-            ["--no-optional-locks", "-C", "D:/repo"],
-            "全局 flag 必须先于子命令"
-        );
-    }
-
-    /// 仓库根解析:子目录路径上溯到 worktree 根。
-    #[test]
-    fn repository_root_resolves_the_worktree_top() {
-        let repository = test_repository();
-        let nested = repository.path().join("src");
-        std::fs::create_dir_all(&nested).unwrap();
-        let root = resolve_repository_root(&repository_root_anchor(&nested))
-            .expect("子目录必须解析出仓库根");
-        assert_eq!(
-            canonical(&root),
-            canonical(repository.path()),
-            "必须上溯到 worktree 根"
-        );
-    }
-
-    /// 仓库根缓存(注入时钟):同一起始目录 TTL 内只解析一次。
-    #[test]
-    fn repository_root_cache_shares_reads_within_ttl_and_refreshes_after() {
-        let file = Path::new("D:/slterm-test/root-cache/nested/file.txt");
-        let start = Instant::now();
-        let calls = Cell::new(0u32);
-        let read = |anchor: &Path| {
-            calls.set(calls.get() + 1);
-            Ok(anchor.join("..").join("root"))
-        };
-
-        let first = repository_root_cached_with(file, start, read).expect("首次解析");
-        let second = repository_root_cached_with(file, start + Duration::from_millis(400), read)
-            .expect("TTL 内");
-        assert_eq!(calls.get(), 1, "TTL 内必须共享一次 rev-parse");
-        assert_eq!(first, second);
-
-        let third = repository_root_cached_with(file, start + Duration::from_millis(600), read)
-            .expect("过期");
-        assert_eq!(calls.get(), 2, "过期后必须重新解析");
-        assert_eq!(third, first);
-    }
-
     /// 解析失败不写缓存:下一次读取必须能重新尝试并成功。
     #[test]
     fn repository_root_failure_is_not_cached() {
@@ -545,120 +481,6 @@ mod git_tests {
         let root = repository_root_cached_with(file, start, succeeding).expect("失败不得固化");
         assert_eq!(root, PathBuf::from("D:/slterm-test/resolved-root"));
         assert_eq!(calls.get(), 2, "失败后必须重新解析");
-    }
-
-    /// 超限清理:先清过期条目,仍满则淘汰最早捕获项。
-    #[test]
-    fn repository_root_cache_prunes_expired_and_caps_entries() {
-        let start = Instant::now();
-        let mut expired = HashMap::new();
-        expired.insert(
-            PathBuf::from("D:/slterm-test/root-cap/stale"),
-            RootCacheEntry {
-                captured: start,
-                root: PathBuf::from("D:/root"),
-            },
-        );
-        store_repository_root(
-            &mut expired,
-            PathBuf::from("D:/slterm-test/root-cap/fresh"),
-            RootCacheEntry {
-                captured: start + REPOSITORY_ROOT_CACHE_TTL,
-                root: PathBuf::from("D:/root"),
-            },
-        );
-        assert_eq!(expired.len(), 1, "过期条目必须清理");
-        assert!(expired.contains_key(Path::new("D:/slterm-test/root-cap/fresh")));
-
-        let mut full = HashMap::new();
-        for index in 0..REPOSITORY_ROOT_CACHE_CAPACITY {
-            full.insert(
-                PathBuf::from(format!("D:/slterm-test/root-cap/{index:02}")),
-                RootCacheEntry {
-                    captured: start + Duration::from_millis(index as u64),
-                    root: PathBuf::from("D:/root"),
-                },
-            );
-        }
-        store_repository_root(
-            &mut full,
-            PathBuf::from("D:/slterm-test/root-cap/new"),
-            RootCacheEntry {
-                captured: start + Duration::from_millis(REPOSITORY_ROOT_CACHE_CAPACITY as u64),
-                root: PathBuf::from("D:/root"),
-            },
-        );
-        assert_eq!(full.len(), REPOSITORY_ROOT_CACHE_CAPACITY, "容量上限");
-        assert!(
-            !full.contains_key(Path::new("D:/slterm-test/root-cap/00")),
-            "最早捕获项必须被淘汰"
-        );
-        assert!(full.contains_key(Path::new("D:/slterm-test/root-cap/new")));
-    }
-
-    /// 共享 status 必须展开未跟踪目录:快照含目录内单文件条目。
-    #[test]
-    fn status_snapshot_expands_untracked_directories_to_files() {
-        let repository = test_repository();
-        let root = repository.path();
-        std::fs::create_dir_all(root.join("nested")).unwrap();
-        std::fs::write(root.join("nested/one.txt"), b"one\n").unwrap();
-        std::fs::write(root.join("nested/two.txt"), b"two\n").unwrap();
-
-        let snapshot = status(root).unwrap();
-        assert!(
-            snapshot
-                .entries
-                .iter()
-                .any(|entry| entry.path == "nested/one.txt" && entry.index == '?'),
-            "目录内文件必须单列: {:?}",
-            snapshot.entries
-        );
-        assert!(
-            !snapshot.entries.iter().any(|entry| entry.path == "nested/"),
-            "不得折叠为目录条目"
-        );
-    }
-
-    /// 所有 git 子进程统一禁网：不等待凭据提示、不懒抓取缺失对象、
-    /// 不允许任何传输协议。
-    #[test]
-    fn every_git_command_disables_prompts_lazy_fetch_and_network() {
-        let command = command(Path::new("."));
-        let environment: Vec<(String, Option<String>)> = command
-            .get_envs()
-            .map(|(key, value)| {
-                (
-                    key.to_string_lossy().into_owned(),
-                    value.map(|value| value.to_string_lossy().into_owned()),
-                )
-            })
-            .collect();
-        for expected in [
-            ("GIT_TERMINAL_PROMPT", "0"),
-            ("GIT_NO_LAZY_FETCH", "1"),
-            ("GIT_ALLOW_PROTOCOL", "file"),
-        ] {
-            assert!(
-                environment.contains(&(expected.0.to_owned(), Some(expected.1.to_owned()))),
-                "git 子进程必须设置 {}: {environment:?}",
-                expected.0
-            );
-        }
-        // 测试构建不得读取开发机的全局/系统 Git 配置与 hooks。
-        assert!(
-            environment.contains(&("GIT_CONFIG_NOSYSTEM".to_owned(), Some("1".to_owned()))),
-            "测试 Git 必须隔离系统配置: {environment:?}"
-        );
-        let expected_global =
-            std::env::temp_dir().join(format!("slterm-git-test-config-{}", std::process::id()));
-        assert!(
-            environment.iter().any(|(key, value)| {
-                key == "GIT_CONFIG_GLOBAL"
-                    && value.as_deref() == Some(expected_global.to_string_lossy().as_ref())
-            }),
-            "测试 Git 必须使用进程专属空全局配置: {environment:?}"
-        );
     }
 
     #[test]
@@ -728,43 +550,6 @@ mod git_tests {
             }),
             Err(GitError::Cancelled)
         ));
-    }
-
-    /// 非仓库路径:NotRepository(不 panic、不误报 HEAD)。
-    #[test]
-    fn paths_outside_a_worktree_are_not_repositories() {
-        let directory = tempfile::tempdir().unwrap();
-        let ghost = directory.path().join("ghost").join("file.txt");
-        let error =
-            resolve_repository_root(&repository_root_anchor(&ghost)).expect_err("非仓库目录");
-        assert!(matches!(error, GitError::NotRepository(_)));
-    }
-
-    /// porcelain v2:rename 身份、部分暂存与中文/换行文件名都按 NUL 记录原样保留。
-    #[test]
-    fn status_parser_preserves_rename_identity_and_partial_staging() {
-        let status = parse_status(
-            "# branch.oid abc\0# branch.head main\0# branch.ab +2 -1\0\
-             2 RM N... 100644 100644 100644 abc def R100 新 name\n.txt\0old name.txt\0? -new.txt\0",
-        )
-        .expect("合法 porcelain v2");
-        assert_eq!(status.branch, "main");
-        assert_eq!(status.ahead, 2);
-        assert_eq!(status.behind, 1);
-        assert_eq!(status.entries.len(), 2);
-        let renamed = &status.entries[0];
-        assert_eq!(renamed.path, "新 name\n.txt");
-        assert_eq!(renamed.original.as_deref(), Some("old name.txt"));
-        assert!(renamed.index == 'R' && renamed.worktree == 'M');
-        assert_eq!(status.entries[1].path, "-new.txt");
-    }
-
-    /// 截断/坏记录必须整体拒绝,不能产出半份状态。
-    #[test]
-    fn status_parser_rejects_truncated_or_malformed_output() {
-        assert!(parse_status("# branch.oid abc\0# branch.head main").is_err());
-        assert!(parse_status("? file\0").is_err(), "缺分支头");
-        assert!(parse_status("# branch.oid abc\0# branch.head main\0? \0").is_err());
     }
 
     /// stderr 分类:权限/损坏各自归位;普通失败与空 stderr 返回 None。

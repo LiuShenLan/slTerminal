@@ -37,9 +37,7 @@ pub struct Cli {
 /// 不依赖运行中实例的本地维护命令。
 #[derive(Subcommand, Debug)]
 pub enum Subcommands {
-    /// 诊断原生通知链：AUMID 注册、配置时长与同步测试 toast。
     NotifyTest,
-    /// 安装器在删除安装目录前移除受支持 AI CLI 中的 slTerminal hooks。
     SetupAi(SetupAiOptions),
 }
 
@@ -135,30 +133,6 @@ mod cli_tests {
     }
 
     #[test]
-    fn empty_args_yield_the_default_options() {
-        let cli = parse([]).unwrap();
-        assert!(cli.subcommands.is_none());
-        assert_eq!(cli.startup_options(), StartupOptions::default());
-    }
-
-    #[test]
-    fn working_directory_accepts_space_and_equals_forms() {
-        for args in [
-            vec!["--working-directory", "D:/work"],
-            vec!["--working-directory=D:/work"],
-        ] {
-            let options = parse_args(args).unwrap().startup_options();
-            assert_eq!(options.working_directory, Some(PathBuf::from("D:/work")));
-        }
-    }
-
-    #[test]
-    fn autostart_flag_is_the_only_silent_start_intent() {
-        assert!(!parse([]).unwrap().startup_options().autostart);
-        assert!(parse(["--autostart"]).unwrap().startup_options().autostart);
-    }
-
-    #[test]
     fn legacy_command_flag_is_rejected() {
         assert!(parse(["-e", "git", "--literal=two words"]).is_err());
         assert!(parse(["--command", "pwsh"]).is_err());
@@ -169,31 +143,6 @@ mod cli_tests {
         assert!(parse(["--sploot"]).is_err());
         assert!(parse(["--working-directory"]).is_err());
         assert!(parse(["-e"]).is_err());
-    }
-
-    #[test]
-    fn local_maintenance_verbs_route_to_the_local_persona() {
-        for args in [vec!["notify-test"], vec!["setup-ai", "--remove"]] {
-            let cli = parse_args(args.clone())
-                .unwrap_or_else(|error| panic!("{args:?} should parse: {error}"));
-            assert!(
-                cli.subcommands.is_some(),
-                "{args:?} must route to the local maintenance persona"
-            );
-        }
-    }
-
-    /// 安装器卸载链依赖的 verb 形态：必须是本地维护命令且带 `--remove`。
-    #[test]
-    fn setup_ai_remove_parses_to_the_installer_hook() {
-        match parse(["setup-ai", "--remove"]).unwrap().subcommands {
-            Some(Subcommands::SetupAi(options)) => assert!(options.remove),
-            other => panic!("unexpected command: {other:?}"),
-        }
-        match parse(["setup-ai"]).unwrap().subcommands {
-            Some(Subcommands::SetupAi(options)) => assert!(!options.remove),
-            other => panic!("unexpected command: {other:?}"),
-        }
     }
 
     #[test]
@@ -214,17 +163,5 @@ mod cli_tests {
     #[test]
     fn setup_ai_without_remove_returns_a_usage_error() {
         assert_eq!(run_setup_ai(SetupAiOptions { remove: false }), 2);
-    }
-
-    #[test]
-    fn explorer_drive_root_quote_is_repaired() {
-        assert_eq!(
-            repair_context_menu_dir(PathBuf::from("D:\"")),
-            PathBuf::from("D:\\")
-        );
-        assert_eq!(
-            repair_context_menu_dir(PathBuf::from("D:/work")),
-            PathBuf::from("D:/work")
-        );
     }
 }

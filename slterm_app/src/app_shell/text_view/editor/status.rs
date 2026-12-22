@@ -86,33 +86,4 @@ impl DocumentTextView {
 }
 
 #[cfg(all(test, feature = "gpui-test-support"))]
-impl DocumentTextView {
-    /// 与渲染使用同一字段与 typed 文案，供视图级断言值集合。
-    pub(crate) fn status_texts_for_test(&self, cx: &gpui::App) -> Vec<String> {
-        let language = cx.global::<Settings>().language;
-        let effective = self.language_override.unwrap_or(self.automatic_language);
-        let mut texts = vec![
-            language.format(
-                Message::EditorStatusLanguage,
-                &[("value", effective.as_str())],
-            ),
-            language.format(
-                Message::EditorStatusEncoding,
-                &[("value", self.encoding_label())],
-            ),
-            language.format(
-                Message::EditorStatusLineEnding,
-                &[("value", self.line_ending_label())],
-            ),
-        ];
-        if self.read_only {
-            let message = if self.manual_read_only {
-                Message::EditorStatusReadOnlyManual
-            } else {
-                Message::EditorStatusReadOnlyInherent
-            };
-            texts.push(language.text(message).to_owned());
-        }
-        texts
-    }
-}
+impl DocumentTextView {}

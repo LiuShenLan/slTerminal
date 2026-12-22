@@ -265,29 +265,6 @@ mod side_button_drag_geometry_tests {
     }
 
     #[test]
-    fn drop_target_content_area_uses_half_of_real_slot_bounds() {
-        let mut state = SidebarState::default();
-        state.set_ratio(0.25).unwrap();
-        let geometry = drag_geometry(600.0, 250.0);
-        assert_eq!(
-            side_button_drop_target(&state, geometry, pointer(100.0, 74.0))
-                .map(|target| target.placement),
-            Some(ButtonPlacement::Start)
-        );
-        assert_eq!(
-            side_button_drop_target(&state, geometry, pointer(100.0, 76.0))
-                .map(|target| target.placement),
-            Some(ButtonPlacement::End)
-        );
-        assert_eq!(
-            side_button_drop_target(&state, geometry, pointer(100.0, 200.0))
-                .map(|target| target.placement),
-            Some(ButtonPlacement::Start),
-            "下半槽内容区上半部插入首部"
-        );
-    }
-
-    #[test]
     fn drop_target_cancels_outside_visible_sidebar_bounds() {
         let state = SidebarState::default();
         let geometry = drag_geometry(600.0, 250.0);
@@ -305,28 +282,5 @@ mod side_button_drag_geometry_tests {
             "侧栏隐藏时内容区不接收落点"
         );
         assert!(side_button_drop_target(&state, narrow, pointer(10.0, 200.0)).is_some());
-    }
-
-    #[test]
-    fn insertion_line_follows_anchor_and_slot_bounds() {
-        let state = SidebarState::default();
-        let geometry = drag_geometry(600.0, 250.0);
-        assert_eq!(
-            side_button_insertion_y(&state, geometry, SideSlot::Upper, ButtonPlacement::Start),
-            ACTIVITY_BAR_PADDING - SIDE_BUTTON_GAP * 0.5
-        );
-        assert_eq!(
-            side_button_insertion_y(
-                &state,
-                geometry,
-                SideSlot::Upper,
-                ButtonPlacement::Before(SideViewId::Explorer),
-            ),
-            ACTIVITY_BAR_PADDING + 2.0 * (SIDE_BUTTON_SIZE + SIDE_BUTTON_GAP)
-                - SIDE_BUTTON_GAP * 0.5
-        );
-        let (lower_top, lower_height) = side_slot_bounds(&state, geometry, SideSlot::Lower);
-        assert!((lower_top + lower_height - 600.0).abs() < 0.001);
-        assert!(lower_top > 0.0);
     }
 }

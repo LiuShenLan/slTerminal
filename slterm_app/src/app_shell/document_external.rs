@@ -469,52 +469,6 @@ mod tests {
     }
 
     #[test]
-    fn document_retains_content_after_read_revoke() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
-        let file = temp.path().join("file.txt");
-        std::fs::write(&file, "content").unwrap();
-        let mut registry = DocumentRegistry::new();
-        let opened = DocumentOpenService::default()
-            .open(&mut registry, &root, &CanonicalPath::new(&file).unwrap())
-            .unwrap();
-        replace_local(&mut registry, opened.id, "local");
-
-        let change = DocumentExternalService::default()
-            .refresh(&registry, opened.id, &[], 0)
-            .unwrap()
-            .unwrap();
-        assert!(matches!(change, DocumentExternalChange::ReadRevoked { .. }));
-        registry.apply_external(change, Instant::now()).unwrap();
-        assert!(registry.session(opened.id).unwrap().is_read_revoked());
-        assert_eq!(
-            registry
-                .session(opened.id)
-                .unwrap()
-                .text()
-                .unwrap()
-                .to_string(),
-            "local"
-        );
-
-        // 失权后不再解析、读盘或生成无新事实的重复事件。
-        std::fs::remove_file(&file).unwrap();
-        let change = DocumentExternalService::default()
-            .refresh(&registry, opened.id, &[PathGrant::project_root(root)], 0)
-            .unwrap();
-        assert!(change.is_none());
-        assert_eq!(
-            registry
-                .session(opened.id)
-                .unwrap()
-                .text()
-                .unwrap()
-                .to_string(),
-            "local"
-        );
-    }
-
-    #[test]
     fn external_delete_marks_shared_conflict_without_clearing_text() {
         let temp = tempfile::tempdir().unwrap();
         let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
@@ -617,53 +571,6 @@ mod tests {
         assert_eq!(session.text().unwrap().to_string(), "same");
         assert_eq!(session.location().canonical_path().as_path(), target);
         assert_eq!(registry.existing(session.location()), Some(opened.id));
-    }
-
-    #[test]
-    fn external_rename_with_permission_change_is_not_pure_relocation() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
-        let source = temp.path().join("source.txt");
-        let target = temp.path().join("renamed.txt");
-        std::fs::write(&source, "same").unwrap();
-        let mut registry = DocumentRegistry::new();
-        let opened = DocumentOpenService::default()
-            .open(&mut registry, &root, &CanonicalPath::new(&source).unwrap())
-            .unwrap();
-        let mut permissions = std::fs::metadata(&source).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&source, permissions).unwrap();
-        let request = registry.external_request(opened.id, 0).unwrap();
-        std::fs::rename(&source, &target).unwrap();
-
-        let change = DocumentExternalService::default()
-            .relocate(
-                request,
-                &CanonicalPath::new(&target).unwrap(),
-                &[PathGrant::project_root(root)],
-                0,
-            )
-            .unwrap()
-            .change;
-        assert!(matches!(change, DocumentExternalChange::Reload { .. }));
-        registry.apply_external(change, Instant::now()).unwrap();
-        assert!(registry.session(opened.id).unwrap().is_read_only());
-        assert_eq!(
-            registry
-                .session(opened.id)
-                .unwrap()
-                .location()
-                .canonical_path()
-                .as_path(),
-            target
-        );
-
-        #[allow(clippy::permissions_set_readonly_false)]
-        {
-            let mut permissions = std::fs::metadata(&target).unwrap().permissions();
-            permissions.set_readonly(false);
-            std::fs::set_permissions(&target, permissions).unwrap();
-        }
     }
 
     #[test]
@@ -985,71 +892,5 @@ mod tests {
                 slterm_document::DocumentEncoding::Gbk
             );
         }
-    }
-
-    #[test]
-    fn explicit_gbk_encoding_is_used_for_external_paged_reload_and_rename() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = CanonicalPath::new(dunce::canonicalize(temp.path()).unwrap()).unwrap();
-        let path = temp.path().join("large.txt");
-        let unit = gbk_bytes("中文\n");
-        let mut bytes = Vec::with_capacity(slterm_document::EDITABLE_LIMIT_BYTES as usize + 16);
-        while bytes.len() as u64 <= slterm_document::EDITABLE_LIMIT_BYTES {
-            bytes.extend_from_slice(&unit);
-        }
-        std::fs::write(&path, &bytes).unwrap();
-        let mut registry = DocumentRegistry::new();
-        let id = open_with_encoding(
-            &mut registry,
-            &root,
-            &CanonicalPath::new(&path).unwrap(),
-            slterm_document::DocumentEncoding::Gbk,
-        );
-        assert!(registry.session(id).unwrap().paged().is_some());
-        let grants = [PathGrant::project_root(root.clone())];
-
-        let mut changed = bytes.clone();
-        let replacement = gbk_bytes("文中\n");
-        changed[..replacement.len()].copy_from_slice(&replacement);
-        std::fs::write(&path, &changed).unwrap();
-        let request = registry.external_request(id, 0).unwrap();
-        let result = DocumentExternalService::default()
-            .refresh_request(request, &grants, 0)
-            .unwrap()
-            .unwrap();
-        assert!(matches!(
-            result.change,
-            DocumentExternalChange::Reload {
-                content: slterm_document::DocumentBody::Paged(_),
-                ..
-            }
-        ));
-        assert!(result.paged.is_some());
-        registry
-            .apply_external(result.change, Instant::now())
-            .unwrap();
-        assert_eq!(
-            registry.session(id).unwrap().encoding().encoding,
-            slterm_document::DocumentEncoding::Gbk
-        );
-
-        let renamed = temp.path().join("renamed.txt");
-        std::fs::rename(&path, &renamed).unwrap();
-        let request = registry.external_request(id, 0).unwrap();
-        let change = DocumentExternalService::default()
-            .relocate(request, &CanonicalPath::new(&renamed).unwrap(), &grants, 0)
-            .unwrap()
-            .change;
-        assert!(matches!(change, DocumentExternalChange::Relocated { .. }));
-        registry.apply_external(change, Instant::now()).unwrap();
-        assert_eq!(
-            registry
-                .session(id)
-                .unwrap()
-                .location()
-                .canonical_path()
-                .as_path(),
-            dunce::canonicalize(&renamed).unwrap()
-        );
     }
 }

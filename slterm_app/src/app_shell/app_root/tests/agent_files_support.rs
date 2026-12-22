@@ -1,13 +1,12 @@
 //! Agent 基础配置页与 Agent 文件树操作：从真实页面/树菜单进入生产链。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use gpui::{Modifiers, MouseButton};
-use slterm_settings::{AgentFilesConfig, AgentRoot};
+use slterm_settings::AgentRoot;
 use slterm_workspace::SideViewId;
 
 use super::*;
-use crate::app_shell::app_root::settings_agents;
 use crate::app_shell::file_operation_service::RecycleBin;
 
 fn root_id(seed: u8) -> slterm_settings::AgentRootId {
@@ -164,27 +163,5 @@ pub(super) fn right_click(window: &mut VisualTestContext, selector: &'static str
         .unwrap_or_else(|| panic!("缺少右键目标: {selector}"));
     window.simulate_mouse_down(bounds.center(), MouseButton::Right, Modifiers::default());
     window.simulate_mouse_up(bounds.center(), MouseButton::Right, Modifiers::default());
-    draw(window);
-}
-
-pub(super) fn saved_configs() -> (
-    Arc<Mutex<Vec<AgentFilesConfig>>>,
-    settings_agents::AgentFilesConfigSaveHook,
-) {
-    let saved = Arc::new(Mutex::new(Vec::new()));
-    let captured = Arc::clone(&saved);
-    let hook: settings_agents::AgentFilesConfigSaveHook =
-        Arc::new(move |config: &AgentFilesConfig| {
-            captured.lock().unwrap().push(config.clone());
-            Ok(())
-        });
-    (saved, hook)
-}
-
-pub(super) fn ctrl_click(window: &mut VisualTestContext, selector: &'static str) {
-    let bounds = window
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("缺少 Ctrl 点击目标: {selector}"));
-    ctrl_click_at(window, bounds.center());
     draw(window);
 }

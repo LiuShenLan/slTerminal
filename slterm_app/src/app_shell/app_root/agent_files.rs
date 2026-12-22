@@ -110,11 +110,8 @@ pub(super) struct AgentFilesRuntime {
     /// 「未发现」组条目；只展示，不读取、不监听。
     pub(super) missing: Vec<AgentMissingRootView>,
     pub(super) missing_expanded: bool,
-    /// 运行期消失的存在根；重新出现时沿用展开与已读状态。
     dormant: BTreeMap<AgentRootIdentity, AgentFilesRoot>,
-    /// 当前不存在的根分区；普通保存必须原样保留。
     retained: BTreeMap<AgentRootIdentity, RetainedRoot>,
-    /// 指向暂时缺失根的当前行；存在根选中时清空。
     retained_current_row: Option<(AgentRootIdentity, Option<SideViewPath>)>,
     pub(super) scanning: bool,
     pub(super) scan_failed: bool,
@@ -134,11 +131,8 @@ pub(super) struct AgentFilesRuntime {
     _filter_change: Option<gpui::Subscription>,
     pub(super) scroll_handle: ScrollHandle,
     reading: bool,
-    /// 因单目录上限截断的根集合；按根保持直到该根成功重读。
     truncated_roots: BTreeSet<AgentRootId>,
-    /// 按根保持的目录读取失败；无关根成功回投不得清除。
     root_errors: BTreeMap<AgentRootId, AgentFilesError>,
-    /// 用户动作产生的持久变更；恢复本身不写盘。
     dirty: bool,
     task: Option<Task<()>>,
 }
@@ -165,7 +159,6 @@ pub(super) struct AgentFilesInlineInput {
     pub(super) target: Option<CanonicalPath>,
     pub(super) input: gpui::Entity<InputState>,
     _enter: gpui::Subscription,
-    /// 焦点丢失即取消草稿；点击其它焦点面等同取消。
     _blur: gpui::Subscription,
 }
 

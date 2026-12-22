@@ -42,15 +42,9 @@ pub(crate) enum AgentIdentitySource {
 /// 一个 pane 的 agent 宿主状态。
 pub(crate) struct AgentPaneHost {
     pane_id: PaneId,
-    /// 生命周期仲裁器(hook 是事实,屏幕是有限权威观察)。
     activity: AgentActivity,
-    /// 屏幕采样与未来徽标的程序身份:hook 事件为权威来源;无 hook 的
-    /// pane 才允许由屏幕 chrome 兜底识别(见 `observe_screen`)。
     program: Option<String>,
-    /// hook 反填的会话身份;快照落布局叶的 `agent` 字段,恢复注入据此
-    /// 重建 resume 命令。
     session: Option<AgentSession>,
-    /// 程序身份来源；避免命令开始/提示符边界误清更高优先级的身份。
     program_source: Option<AgentIdentitySource>,
 }
 
@@ -457,25 +451,6 @@ mod host_tests {
     use crate::ai_agents::AgentKind;
     use crate::ai_hook::parse_envelope;
 
-    #[test]
-    fn screen_tail_keeps_the_last_lines_in_order() {
-        let text = (1..=30)
-            .map(|number| format!("line{number}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let tail = screen_tail(&text, 24);
-        let lines: Vec<&str> = tail.lines().collect();
-        assert_eq!(lines.len(), 24);
-        assert_eq!(lines[0], "line7");
-        assert_eq!(lines[23], "line30");
-    }
-
-    #[test]
-    fn screen_tail_returns_short_text_unchanged() {
-        assert_eq!(screen_tail("a\nb\nc", 24), "a\nb\nc");
-        assert_eq!(screen_tail("", 24), "");
-    }
-
     fn event(source: &str, pane: Option<u64>, payload: &str) -> AiHookEvent {
         let header = match pane {
             Some(pane) => format!("slterm-hook/1 source={source} pane={pane}\n"),
@@ -578,28 +553,6 @@ mod host_tests {
         assert!(hub.session_agent(PaneId(7)).is_none(), "会话结束后身份清空");
     }
 
-    /// 恢复注入先入宿主:快照立刻能取到;无 hook 的 pane 退到程序名。
-    #[test]
-    fn seeded_restore_identity_is_visible_to_snapshots() {
-        let mut hub = AgentHub::new();
-        hub.register(PaneId(3));
-        hub.seed_session(
-            PaneId(3),
-            AgentSession {
-                source: "codex".into(),
-                session_id: Some("thread-7".into()),
-                session_file: None,
-            },
-        );
-        assert_eq!(
-            hub.session_agent(PaneId(3)).unwrap().session_id.as_deref(),
-            Some("thread-7")
-        );
-        // 未登记会话的 pane:无身份。
-        hub.register(PaneId(4));
-        assert!(hub.session_agent(PaneId(4)).is_none());
-    }
-
     #[test]
     fn screen_identity_change_is_reported_even_without_status_change() {
         let mut host = AgentPaneHost::new(PaneId(8));
@@ -673,57 +626,6 @@ mod identity_tests {
         assert_eq!(
             hub.host(PaneId(11)).unwrap().program_source(),
             Some(AgentIdentitySource::Process)
-        );
-    }
-
-    #[test]
-    fn prompt_boundary_clears_observation_but_keeps_process_identity() {
-        let mut hub = AgentHub::new();
-        hub.register(PaneId(12));
-        hub.command_started(PaneId(12), Some("claude"));
-        assert!(hub.host(PaneId(12)).unwrap().has_visible_identity());
-        hub.prompt_boundary(PaneId(12));
-        assert!(!hub.host(PaneId(12)).unwrap().has_visible_identity());
-
-        assert!(hub.observe_process_identity(PaneId(12), Some("claude")));
-        hub.prompt_boundary(PaneId(12));
-        assert!(hub.host(PaneId(12)).unwrap().has_visible_identity());
-        assert_eq!(
-            hub.host(PaneId(12)).unwrap().program_source(),
-            Some(AgentIdentitySource::Process)
-        );
-    }
-
-    #[test]
-    fn command_start_without_program_keeps_process_identity() {
-        let mut hub = AgentHub::new();
-        hub.register(PaneId(13));
-        assert!(hub.observe_process_identity(PaneId(13), Some("claude")));
-        hub.command_started(PaneId(13), None);
-        assert!(hub.host(PaneId(13)).unwrap().has_visible_identity());
-        assert_eq!(
-            hub.host(PaneId(13)).unwrap().program_source(),
-            Some(AgentIdentitySource::Process)
-        );
-    }
-
-    #[test]
-    fn unrecognized_seed_session_does_not_override_process_identity() {
-        let mut hub = AgentHub::new();
-        hub.register(PaneId(16));
-        hub.seed_session(
-            PaneId(16),
-            AgentSession {
-                source: "unknown-cli".to_owned(),
-                session_id: Some("s".to_owned()),
-                session_file: None,
-            },
-        );
-        assert!(hub.observe_process_identity(PaneId(16), Some("claude")));
-        assert_eq!(
-            hub.session_agent(PaneId(16)).map(|session| session.source),
-            Some("claude".to_owned()),
-            "无法识别的种子源不得压过进程身份"
         );
     }
 

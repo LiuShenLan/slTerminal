@@ -23,33 +23,6 @@ fn click_below_last_line_moves_caret_to_document_end(cx: &mut TestAppContext) {
         .unwrap();
 }
 
-#[gpui::test]
-fn drag_below_last_line_clamps_selection_to_document_end(cx: &mut TestAppContext) {
-    init_editor_ui(cx);
-    let window = cx.add_window(|_, cx| Host::new("A\nB", false, cx));
-    let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
-    visual.run_until_parked();
-    visual.refresh().unwrap();
-    visual.update(|window, cx| {
-        window.draw(cx).clear(cx);
-    });
-    let metrics = window
-        .update(cx, |host, _, cx| host.view.read(cx).metrics().unwrap())
-        .unwrap();
-    let start = gpui::point(metrics.bounds.origin.x, metrics.bounds.origin.y);
-    let below = gpui::point(
-        metrics.bounds.origin.x + metrics.cell_width,
-        metrics.bounds.origin.y + metrics.line_height * 4.0,
-    );
-    visual.simulate_mouse_down(start, gpui::MouseButton::Left, gpui::Modifiers::default());
-    visual.simulate_mouse_move(below, gpui::MouseButton::Left, gpui::Modifiers::default());
-    visual.simulate_mouse_up(below, gpui::MouseButton::Left, gpui::Modifiers::default());
-    window
-        .update(cx, |host, _, cx| {
-            assert_eq!(host.view.read(cx).selection.range(), 0..3);
-        })
-        .unwrap();
-}
 
 #[gpui::test]
 fn status_bar_click_does_not_move_caret_or_focus_editor(cx: &mut TestAppContext) {

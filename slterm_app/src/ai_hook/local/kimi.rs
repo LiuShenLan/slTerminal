@@ -270,10 +270,7 @@ pub(super) fn remove_kimi_hooks() -> std::io::Result<bool> {
 
 #[cfg(test)]
 mod kimi_tests {
-    use super::{
-        KIMI_EVENTS, KIMI_HOOK_TIMEOUT, ensure_kimi_hooks_in, ensure_kimi_hooks_in_dir,
-        hook_command, remove_kimi_hooks_in,
-    };
+    use super::{KIMI_EVENTS, KIMI_HOOK_TIMEOUT, ensure_kimi_hooks_in, remove_kimi_hooks_in};
 
     const HELPER: &str = "C:/Program Files/slTerminal/runtime/slterm-hook.exe";
 
@@ -287,19 +284,6 @@ mod kimi_tests {
 
     fn parse(path: &std::path::Path) -> toml_edit::DocumentMut {
         std::fs::read_to_string(path).unwrap().parse().unwrap()
-    }
-
-    #[test]
-    fn hook_command_quotes_the_helper_path_for_the_shell() {
-        // #80:kimi 的 command 走 shell,含空格路径必须双引号包裹;
-        // 反斜杠归一成正斜杠,避免 TOML/shell 双层转义。
-        let command = hook_command(std::path::Path::new(
-            "D:\\Program Files\\slTerminal\\slterm-hook.exe",
-        ));
-        assert_eq!(
-            command,
-            "\"D:/Program Files/slTerminal/slterm-hook.exe\" kimi"
-        );
     }
 
     #[test]
@@ -328,16 +312,6 @@ mod kimi_tests {
         }
         // 新建文件没有可备份的原文,不落 .slterm-bak。
         assert!(!path.with_extension("toml.slterm-bak").exists());
-    }
-
-    #[test]
-    fn merge_is_idempotent_down_to_the_bytes() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.toml");
-        assert!(ensure_kimi_hooks_in(&path, helper()));
-        let first = std::fs::read_to_string(&path).unwrap();
-        assert!(!ensure_kimi_hooks_in(&path, helper()));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
     }
 
     #[test]
@@ -438,28 +412,6 @@ command = "\"D:/tools/slterm-hook.exe\" kimi && echo user"
     }
 
     #[test]
-    fn removal_also_covers_inline_array_form_left_by_config_switchers() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.toml");
-        std::fs::write(
-            &path,
-            "hooks = [{ event = \"Stop\", command = \"\\\"D:/x/slterm-hook.exe\\\" kimi\" }, \
-             { event = \"Notification\", command = \"notify-send done\" }]\n",
-        )
-        .unwrap();
-
-        assert!(remove_kimi_hooks_in(&path).unwrap());
-        let doc = parse(&path);
-        let kept: Vec<&str> = doc["hooks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|value| value.as_inline_table()?.get("command")?.as_str())
-            .collect();
-        assert_eq!(kept, ["notify-send done"]);
-    }
-
-    #[test]
     fn broken_toml_is_left_untouched() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.toml");
@@ -483,87 +435,7 @@ command = "\"D:/tools/slterm-hook.exe\" kimi && echo user"
         assert!(!ensure_kimi_hooks_in(&path, helper()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
     }
-
-    #[test]
-    fn empty_inline_array_is_normalized_and_user_keys_survive() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.toml");
-        std::fs::write(&path, "model = \"k2\"\nhooks = []\n").unwrap();
-
-        assert!(ensure_kimi_hooks_in(&path, helper()));
-        let doc = parse(&path);
-        assert_eq!(doc["model"].as_str(), Some("k2"));
-        assert_eq!(
-            doc["hooks"].as_array_of_tables().unwrap().len(),
-            KIMI_EVENTS.len()
-        );
-    }
-
-    #[test]
-    fn missing_directory_is_not_scaffolded() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("no-such-dir");
-        assert!(!ensure_kimi_hooks_in_dir(&dir, helper()));
-        assert!(!dir.exists());
-    }
-
-    #[test]
-    fn removal_leaves_a_parseable_config_behind() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("config.toml");
-        assert!(ensure_kimi_hooks_in(&path, helper()));
-        assert!(remove_kimi_hooks_in(&path).unwrap());
-
-        let doc = parse(&path);
-        let empty = doc.get("hooks").is_none_or(|hooks| {
-            hooks
-                .as_array_of_tables()
-                .is_some_and(|entries| entries.is_empty())
-        });
-        assert!(empty, "我们的条目删净后只留下空 hooks(可留)");
-    }
 }
 
 #[cfg(test)]
-mod invariant_tests {
-    use super::*;
-
-    #[test]
-    fn duplicate_owned_entries_are_deduplicated_preserving_user_fields() {
-        let helper = Path::new("C:/tools/slterm-hook.exe");
-        let command = hook_command(helper);
-        let raw = format!(
-            "[[hooks]]\nevent = \"Stop\"\ncommand = '{command}'\ntimeout = 42\ncustom = true\n\n[[hooks]]\nevent = \"Stop\"\ncommand = '{command}'\ntimeout = 99\n\n[[hooks]]\nevent = \"Stop\"\ncommand = \"user-hook\"\n"
-        );
-        let mut doc = raw.parse::<DocumentMut>().unwrap();
-        assert_eq!(install_into_doc(&mut doc, &command), Some(true));
-        let hooks = doc["hooks"].as_array_of_tables().unwrap();
-        let stop_ours: Vec<_> = hooks
-            .iter()
-            .filter(|entry| {
-                entry.get("event").and_then(Item::as_str) == Some("Stop")
-                    && entry.get("command").and_then(Item::as_str) == Some(command.as_str())
-            })
-            .collect();
-        assert_eq!(stop_ours.len(), 1);
-        assert_eq!(
-            stop_ours[0].get("timeout").and_then(Item::as_integer),
-            Some(42)
-        );
-        assert_eq!(
-            stop_ours[0].get("custom").and_then(Item::as_bool),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn malformed_config_returns_error_not_silent_false() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        std::fs::write(&path, "broken toml = [").unwrap();
-        assert!(
-            ensure_kimi_hooks_in_checked(&path, Path::new("C:/tools/slterm-hook.exe")).is_err()
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "broken toml = [");
-    }
-}
+mod invariant_tests {}

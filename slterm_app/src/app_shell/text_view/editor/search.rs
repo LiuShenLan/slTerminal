@@ -174,7 +174,6 @@ pub(super) struct EditorSearchState {
     matches: Rc<Vec<Range<usize>>>,
     active: Option<usize>,
     error: Option<EditorSearchError>,
-    /// 后台扫描在途；计数显示为省略号并提供显式取消。
     pending: bool,
     confirm_replace_all: bool,
     generation: u64,
@@ -904,12 +903,6 @@ impl DocumentTextView {
             .map(|search| search.matches.as_ref().clone())
     }
 
-    pub(super) fn search_replace_input_for_test(&self) -> Option<Entity<InputState>> {
-        self.search
-            .as_ref()
-            .map(|search| search.replace_input.clone())
-    }
-
     pub(super) fn search_active_for_test(&self) -> Option<usize> {
         self.search.as_ref().and_then(|search| search.active)
     }
@@ -926,19 +919,6 @@ impl DocumentTextView {
 
     pub(super) fn search_generation_for_test(&self) -> Option<u64> {
         self.search.as_ref().map(|search| search.generation)
-    }
-
-    pub(super) fn search_pending_for_test(&self) -> bool {
-        self.search.as_ref().is_some_and(|search| search.pending)
-    }
-
-    /// 后台扫描太快时用于稳定验证在途 UI 与取消语义。
-    pub(super) fn mark_search_pending_for_test(&mut self) {
-        if let Some(search) = &mut self.search {
-            search.pending = true;
-            search.matches = Rc::new(std::iter::once(0..1).collect());
-            search.active = Some(0);
-        }
     }
 
     /// 注入旧代次回执；返回是否被采纳，用于证明迟到结果不得覆盖新 revision。

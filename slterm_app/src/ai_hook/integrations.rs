@@ -77,7 +77,6 @@ pub(crate) fn inspect_with(claude: Option<ClaudeProbe<'_>>) -> Vec<AgentIntegrat
 /// 安装核对结果：命中审查门时必须先取得用户对原文的确认。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ApplyOutcome {
-    /// 已提交；`HookCommitState` 区分清理是否仍需重试。
     Applied(crate::ai_hook::HookCommitState),
     NeedsConfirmation(Vec<String>),
 }

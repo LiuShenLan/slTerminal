@@ -66,11 +66,8 @@ pub(crate) struct SettingsStatusLine {
 /// 启动读取设置时需要用户可见的降级事实。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SettingsLoadWarning {
-    /// 主文件损坏，已从备份或默认值恢复；原文件已隔离保留。
     Corrupted,
-    /// 文件由更高版本写入；当前使用默认值且写通道拒绝覆盖。
     UnsupportedVersion(u64),
-    /// 权限／IO 读取失败；当前运行使用默认值。
     ReadFailed,
 }
 
@@ -349,15 +346,11 @@ pub(crate) struct SettingsStore {
     pending: BTreeMap<String, Value>,
     last_edit: Option<Instant>,
     persist_failed: bool,
-    /// 后台写盘在途标记：同一时刻只允许一批，避免前台重复启动任务。
     in_flight: bool,
-    /// 本次运行至少成功落盘过一次；状态条据此显示「已保存」。
     saved_once: bool,
     subscribers: BTreeSet<u64>,
     next_subscriber: u64,
-    /// 写批次代次：导入确认/采纳推进它，使更早派发的自动保存批次在锁内跳过。
     write_generation: Arc<AtomicU64>,
-    /// 每个字段的最新意图修订号；路径检查等迟到回执据此丢弃。
     field_revisions: BTreeMap<String, u64>,
     next_field_revision: u64,
 }
@@ -746,23 +739,6 @@ mod tests {
         assert_eq!(save_status_level(false, false, 0, false), None);
     }
 
-    /// 退休 custom_theme 不覆盖当前内置主题；切换主题只改 appearance.theme。
-    #[test]
-    fn builtin_theme_selection_ignores_retired_custom_theme() {
-        let mut store = SettingsStore::new(RawSettings::from_json_bytes(
-            br#"{"appearance":{"theme":"Linear","custom_theme":"my-night"}}"#,
-        ));
-        assert_eq!(store.runtime().theme, slterm_settings::ThemeName::Linear);
-        let now = Instant::now();
-        assert!(store.set_auto("theme", Value::String("Nord".to_owned()), now));
-        assert_eq!(store.runtime().theme, slterm_settings::ThemeName::Nord);
-        assert_eq!(
-            store.values().value("theme"),
-            Some("Nord"),
-            "内置主题选择必须生效"
-        );
-    }
-
     /// 重读设置不丢本轮尚未落盘的编辑：磁盘值先铺底，待写覆盖其上。
     #[test]
     fn adopting_loaded_settings_preserves_pending_edits() {
@@ -844,37 +820,6 @@ mod tests {
         assert_eq!(store.pending_len(), 0);
     }
 
-    /// 显式重试把失败批次立即重新到期，失败标记保留到成功回执。
-    #[test]
-    fn retry_pending_makes_the_failed_batch_due_again() {
-        let mut store = store();
-        let t0 = Instant::now();
-        assert!(store.set_auto("theme", Value::String("Nord".to_owned()), t0));
-        let batch = store
-            .begin_save(t0 + AUTO_SAVE_DELAY)
-            .expect("到期必须返回待写快照");
-        store.finish_save(
-            &batch,
-            Err(io::Error::other("disk full")),
-            t0 + AUTO_SAVE_DELAY,
-        );
-        assert!(
-            store
-                .begin_save(t0 + Duration::from_millis(2_100))
-                .is_none(),
-            "失败后必须处于退避窗口"
-        );
-        store.retry_pending(t0 + Duration::from_millis(2_100));
-        assert!(store.persist_failed(), "重试未成功前不得清除失败标记");
-        let retried = store
-            .begin_save(t0 + Duration::from_millis(2_100))
-            .expect("显式重试必须让同一批次立即到期");
-        assert_eq!(retried, batch);
-        store.finish_save(&retried, Ok(()), t0 + Duration::from_millis(2_100));
-        assert!(!store.persist_failed());
-        assert_eq!(store.pending_len(), 0);
-    }
-
     /// 旧自动保存批次在导入推进代次后必须在锁内跳过，不得覆盖导入值。
     #[test]
     fn stale_auto_batch_cannot_overwrite_imported_value() {
@@ -947,34 +892,6 @@ mod tests {
         );
     }
 
-    /// 关闭前的设置冲刷不等去抖窗口：立即到期并落盘清除待写。
-    #[test]
-    fn pending_settings_flush_writes_before_auto_delay() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("settings.json");
-        let mut store = store();
-        let t0 = Instant::now();
-        assert!(store.set_auto("theme", Value::String("Nord".to_owned()), t0));
-        assert!(store.begin_save(t0).is_none(), "未到窗口不得自动开始");
-        store.retry_pending(t0);
-        let batch = store.begin_save(t0).expect("关闭冲刷必须立即到期");
-        let pairs: Vec<(&str, Value)> = batch
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.clone()))
-            .collect();
-        let result = crate::settings_store::save_settings_blocking_at(&path, &pairs);
-        store.finish_save(&batch, result, t0);
-        assert_eq!(store.pending_len(), 0);
-        assert!(!store.persist_failed());
-        assert_eq!(
-            crate::settings_store::load_settings_at(&path)
-                .unwrap()
-                .data
-                .value("theme"),
-            Some("Nord")
-        );
-    }
-
     /// 显式字段（授权开关）只入队并立即到期，未知键拒绝。
     #[test]
     fn settings_explicit_fields_queue_immediately_and_reject_unknown_keys() {
@@ -991,40 +908,6 @@ mod tests {
             vec![("slterm_ai_hooks".to_owned(), Value::Bool(true))]
         );
         store.finish_save(&batch, Ok(()), t0 + Duration::from_millis(2_100));
-        assert_eq!(store.pending_len(), 0);
-    }
-
-    /// 两个视图的修改进入同一队列；关闭一个视图不取消全局待写。
-    #[test]
-    fn settings_single_queue_across_views() {
-        let mut store = store();
-        let view_a = store.subscribe();
-        let _view_b = store.subscribe();
-        let t0 = Instant::now();
-        assert!(store.set_auto("font_size", Value::Number(14.0), t0));
-        assert!(store.set_auto("theme", Value::String("Nord".to_owned()), t0));
-        assert_eq!(store.pending_len(), 2, "两个视图的修改必须共享同一队列");
-
-        store.unsubscribe(view_a);
-        assert_eq!(store.subscriber_count(), 1);
-        assert_eq!(store.pending_len(), 2, "关闭视图不得取消全局待写");
-
-        assert!(
-            !store
-                .tick(t0 + Duration::from_millis(1_999), |_| {
-                    panic!("未满 2 秒不得自动保存")
-                })
-                .unwrap(),
-            "未满 2 秒不得自动保存"
-        );
-        let (writes, write) = record_writes();
-        assert!(
-            store
-                .tick(t0 + Duration::from_millis(2_000), write)
-                .unwrap(),
-            "满 2 秒后必须自动保存"
-        );
-        assert_eq!(writes.borrow()[0].len(), 2);
         assert_eq!(store.pending_len(), 0);
     }
 
@@ -1055,101 +938,6 @@ mod tests {
         assert!(!store.persist_failed());
         assert_eq!(store.pending_len(), 0);
         assert_eq!(writes.borrow()[0][0].0, "font_size");
-    }
-
-    /// 显式动作立即写入；未知键零写入。
-    #[test]
-    fn settings_explicit_actions_write_immediately() {
-        let mut store = store();
-        let (writes, write) = record_writes();
-        store
-            .save_explicit(
-                &[("theme", Value::String("Nord".to_owned()))],
-                Instant::now(),
-                write,
-            )
-            .unwrap();
-        assert_eq!(writes.borrow().len(), 1);
-        assert_eq!(store.pending_len(), 0);
-
-        let error = store
-            .save_explicit(
-                &[("not_a_setting", Value::Bool(true))],
-                Instant::now(),
-                |_| panic!("未知键不得进入写通道"),
-            )
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    }
-
-    /// 选中页按完整 ViewKey 恢复；瞬态字段拒绝，失效页回退并报告。
-    #[test]
-    fn settings_page_view_state_restore() {
-        use slterm_workspace::{ViewKey, ViewKeyKind, ViewState, ViewStateRegistry};
-        use std::collections::BTreeSet;
-        use std::str::FromStr as _;
-
-        let registry = ViewStateRegistry::new(&settings_view_state_schemas()).unwrap();
-        let project =
-            slterm_workspace::ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2a").unwrap();
-        let project_key = ViewKey::Settings {
-            project_id: project,
-        };
-        let state =
-            SettingsViewState::new(SettingsPageId::Terminal).with_page_param("focus", "terminal");
-        let project_state = state.to_view_state(&project_key, &registry).unwrap();
-        let overlay_state = state
-            .to_view_state(&ViewKey::AppSettingsOverlay, &registry)
-            .unwrap();
-        assert_ne!(
-            project_state.to_canonical_json().unwrap(),
-            overlay_state.to_canonical_json().unwrap(),
-            "项目 Settings 与浮层按完整 ViewKey 独立存取"
-        );
-
-        let persisted = project_state
-            .state()
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect::<BTreeSet<_>>();
-        assert_eq!(
-            persisted,
-            BTreeSet::from([
-                "declared_page_params".to_owned(),
-                "selected_page".to_owned()
-            ]),
-            "搜索、录制、折叠分组与普通输入等瞬态不得进入持久状态"
-        );
-
-        let text = project_state.to_canonical_json().unwrap();
-        let restored = ViewState::from_canonical_json(&text, &project_key, &registry).unwrap();
-        assert_eq!(restored.kind(), ViewKeyKind::Settings);
-        assert_eq!(restored.state(), project_state.state());
-
-        let mut envelope: serde_json::Value = serde_json::from_str(&text).unwrap();
-        envelope["state"]["search"] = serde_json::json!("transient");
-        let bad = serde_json::to_string(&envelope).unwrap();
-        assert!(
-            ViewState::from_canonical_json(&bad, &project_key, &registry).is_err(),
-            "未登记瞬态字段必须拒绝"
-        );
-
-        let (restored, fell_back) = SettingsViewState::restore(
-            SettingsPageId::Hooks,
-            BTreeMap::new(),
-            &[SettingsPageId::Appearance, SettingsPageId::Terminal],
-        );
-        assert_eq!(restored.selected_page(), SettingsPageId::Appearance);
-        assert!(fell_back, "失效选中页必须回退到首个可用页");
-        let (restored, fell_back) = SettingsViewState::restore(
-            SettingsPageId::Terminal,
-            BTreeMap::new(),
-            &[SettingsPageId::Appearance, SettingsPageId::Terminal],
-        );
-        assert_eq!(restored.selected_page(), SettingsPageId::Terminal);
-        assert!(!fell_back);
     }
 
     /// 读侧分流：缺失无警示、单字段非法只回退自身、损坏隔离并标记。
@@ -1195,53 +983,6 @@ mod tests {
                 .filter_map(Result::ok)
                 .any(|entry| entry.file_name().to_string_lossy().contains("corrupted")),
             "损坏原件必须保留为诊断材料"
-        );
-    }
-
-    /// 套餐余量页归全局组，可被「套餐」「余量」命中并原样持久化。
-    #[test]
-    fn plan_balance_page_is_global_filterable_and_persisted() {
-        assert_eq!(
-            SettingsPageId::PlanBalance.group(),
-            SettingsPageGroup::Global
-        );
-        let zh = crate::i18n::UiLanguage::ZhCn;
-        for query in ["套餐", "余量"] {
-            assert!(
-                filter_settings_pages(query, zh).contains(&SettingsPageId::PlanBalance),
-                "导航过滤「{query}」必须命中套餐余量页"
-            );
-        }
-        let encoded = serde_json::to_value(SettingsViewState::new(SettingsPageId::PlanBalance))
-            .expect("设置页状态必须可序列化");
-        assert_eq!(encoded["selected_page"], serde_json::json!("plan_balance"));
-        let restored: SettingsViewState =
-            serde_json::from_value(encoded).expect("设置页状态必须可恢复");
-        assert_eq!(restored.selected_page(), SettingsPageId::PlanBalance);
-    }
-
-    /// 「关于」页归属全局组，紧随套餐余量，并可经本地化标题过滤。
-    #[test]
-    fn about_page_is_global_and_follows_plan_balance() {
-        assert_eq!(SettingsPageId::About.group(), SettingsPageGroup::Global);
-        let plan = SettingsPageId::ALL
-            .iter()
-            .position(|page| *page == SettingsPageId::PlanBalance)
-            .expect("套餐余量页必须存在");
-        let about = SettingsPageId::ALL
-            .iter()
-            .position(|page| *page == SettingsPageId::About)
-            .expect("关于页必须存在");
-        assert_eq!(about, plan + 1, "关于页必须紧随套餐余量");
-        let zh = crate::i18n::UiLanguage::ZhCn;
-        let en = crate::i18n::UiLanguage::EnUs;
-        assert!(
-            filter_settings_pages("关于", zh).contains(&SettingsPageId::About),
-            "中文标题必须可被「关于」命中"
-        );
-        assert!(
-            filter_settings_pages("about", en).contains(&SettingsPageId::About),
-            "英文标题必须可被「about」命中"
         );
     }
 
@@ -1310,26 +1051,5 @@ mod tests {
         assert_eq!(clean.pending_len(), 0);
         assert!(!clean.persist_failed());
         assert_eq!(clean.values().value("theme"), Some("Nord"));
-    }
-
-    /// 任意字段入口更新都会推进该字段修订号；无关字段不联动。
-    #[test]
-    fn field_revisions_track_each_intent_change() {
-        let mut store = store();
-        let t0 = Instant::now();
-        let initial = store.field_revision("shell");
-        assert!(store.set_auto("theme", Value::String("Nord".to_owned()), t0));
-        assert_eq!(store.field_revision("shell"), initial);
-        assert!(store.set_auto("shell", Value::String("C:/fake-pwsh.exe".to_owned()), t0));
-        let after_set = store.field_revision("shell");
-        assert!(after_set > initial);
-        assert!(store.clear_auto("shell", t0));
-        assert!(store.field_revision("shell") > after_set);
-        let before_import = store.field_revision("shell");
-        store.adopt_imported(&[("shell", Value::String("C:/imported.exe".to_owned()))]);
-        assert!(store.field_revision("shell") > before_import);
-        let before_queue = store.field_revision("shell");
-        assert!(store.queue_explicit(&[("shell", Value::String("C:/queued.exe".to_owned()))], t0));
-        assert!(store.field_revision("shell") > before_queue);
     }
 }

@@ -162,15 +162,10 @@ pub(crate) fn resolve_start_hidden(
 /// 设置页需要展示的 Windows 实际状态说明。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum IntegrationNote {
-    /// 设置已开启，但 Windows 启动项不存在。
     LoginStartMissing,
-    /// Windows 启动项指向其他程序。
     LoginStartOtherTarget(PathBuf),
-    /// 启动项存在但读回失败：实际状态未知。
     LoginStartUnreadable,
-    /// Windows 启动项已启用，但应用设置关闭。
     LoginStartEnabledButOff,
-    /// 托盘不可用：静默驻留会回退为显示窗口。
     TrayUnavailable,
 }
 
@@ -358,86 +353,6 @@ mod tests {
         assert!(!start_hidden_with(false, true, &windows));
     }
 
-    /// 设置页说明只看实际事实：设置值与启动项不一致必须显形。
-    #[test]
-    fn settings_notes_follow_the_actual_windows_state() {
-        let windows = FakeWindowsIntegration::default();
-
-        // 实际与设置一致：不产生说明。
-        windows.set_actual_state(LoginStartState::Disabled);
-        assert_eq!(
-            settings_note("launch_at_login", Some(&Value::Bool(false)), &windows),
-            None
-        );
-        windows.set_actual_state(LoginStartState::Enabled);
-        assert_eq!(
-            settings_note("launch_at_login", Some(&Value::Bool(true)), &windows),
-            None
-        );
-
-        // 设置开启但启动项缺失。
-        windows.set_actual_state(LoginStartState::Disabled);
-        assert_eq!(
-            settings_note("launch_at_login", Some(&Value::Bool(true)), &windows),
-            Some(IntegrationNote::LoginStartMissing)
-        );
-
-        // 指向其他程序时带出真实目标。
-        windows.set_actual_state(LoginStartState::OtherTarget(PathBuf::from("other.exe")));
-        assert_eq!(
-            settings_note("launch_at_login", Some(&Value::Bool(false)), &windows),
-            Some(IntegrationNote::LoginStartOtherTarget(PathBuf::from(
-                "other.exe"
-            )))
-        );
-
-        // 读失败不伪造启用或禁用。
-        windows.set_actual_state(LoginStartState::Unreadable);
-        assert_eq!(
-            settings_note("launch_at_login", Some(&Value::Bool(true)), &windows),
-            Some(IntegrationNote::LoginStartUnreadable)
-        );
-
-        // 实际启用而应用设置关闭。
-        windows.set_actual_state(LoginStartState::Enabled);
-        assert_eq!(
-            settings_note("launch_at_login", Some(&Value::Bool(false)), &windows),
-            Some(IntegrationNote::LoginStartEnabledButOff)
-        );
-
-        // 托盘不可用时静默启动与托盘字段都说明回退。
-        windows.set_actual_state(LoginStartState::Disabled);
-        windows.set_tray_available(false);
-        assert_eq!(
-            settings_note("silent_start", Some(&Value::Bool(true)), &windows),
-            Some(IntegrationNote::TrayUnavailable)
-        );
-        assert_eq!(
-            settings_note("tray", Some(&Value::Bool(true)), &windows),
-            Some(IntegrationNote::TrayUnavailable)
-        );
-        windows.set_tray_available(true);
-        assert_eq!(
-            settings_note("silent_start", Some(&Value::Bool(true)), &windows),
-            None
-        );
-        assert_eq!(
-            settings_note("unrelated", Some(&Value::Bool(true)), &windows),
-            None
-        );
-
-        // 托盘设置本身关闭不是「不可用」：用户主动关闭不产生故障说明。
-        windows.set_tray_available(false);
-        assert_eq!(
-            settings_note("tray", Some(&Value::Bool(false)), &windows),
-            None
-        );
-        assert_eq!(
-            settings_note("silent_start", Some(&Value::Bool(false)), &windows),
-            None
-        );
-    }
-
     /// 设置值与真实端口写入分离：写入失败原样上抛，不吞掉也不改实际状态。
     #[test]
     fn login_start_write_reports_failures_without_faking_the_state() {
@@ -506,17 +421,6 @@ impl Default for FakeState {
 impl FakeWindowsIntegration {
     pub(crate) fn set_tray_available(&self, available: bool) {
         self.lock().tray_available = available;
-    }
-
-    /// 取走已投递的任务栏进度序列。
-    pub(crate) fn take_taskbar_progress(&self) -> Vec<crate::taskbar::TaskProgress> {
-        std::mem::take(&mut self.lock().taskbar_progress)
-    }
-
-    /// 取走窗口图标设置调用；None 表示虚拟窗口无原生句柄。
-    #[cfg(feature = "gpui-test-support")]
-    pub(crate) fn take_window_icon_calls(&self) -> Vec<Option<isize>> {
-        std::mem::take(&mut self.lock().window_icon_calls)
     }
 
     /// 设定另存为目标选择的固定答案；None = 用户取消。

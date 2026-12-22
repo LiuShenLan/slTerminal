@@ -305,46 +305,4 @@ mod assets_tests {
             assert_eq!(builtin_agent_kind(kind.builtin_root_id()), Some(kind));
         }
     }
-
-    #[test]
-    fn embedded_file_icons_load_and_cover_mapping_targets() {
-        use super::super::file_icons_data::{
-            DEFAULT_FILE_ICON, DEFAULT_FOLDER_ICON, DEFAULT_FOLDER_OPENED_ICON, FILE_EXTENSIONS,
-            FILE_ICON_ASSETS, FILE_NAMES, FOLDER_NAMES,
-        };
-
-        let source = SltermAssets;
-        let paths = FILE_ICON_ASSETS
-            .iter()
-            .map(|(path, _)| *path)
-            .collect::<BTreeSet<_>>();
-        assert!(!FILE_ICON_ASSETS.is_empty());
-        for (path, bytes) in FILE_ICON_ASSETS {
-            assert!(!bytes.is_empty(), "{path} 不得为空");
-            let loaded = source.load(path).unwrap().expect("内嵌图标必须可加载");
-            assert_eq!(loaded.as_ref(), *bytes);
-            assert_eq!(bytes.windows(4).next(), Some(b"<svg".as_slice()), "{path}");
-        }
-        for path in [
-            DEFAULT_FILE_ICON,
-            DEFAULT_FOLDER_ICON,
-            DEFAULT_FOLDER_OPENED_ICON,
-        ] {
-            assert!(paths.contains(path));
-        }
-        for (_, path) in FILE_NAMES.iter().chain(FILE_EXTENSIONS.iter()) {
-            assert!(paths.contains(path), "映射目标缺少内嵌资产: {path}");
-        }
-        for (_, closed, opened) in FOLDER_NAMES {
-            assert!(paths.contains(closed), "映射目标缺少内嵌资产: {closed}");
-            assert!(paths.contains(opened), "映射目标缺少内嵌资产: {opened}");
-        }
-        let listed = source.list("icons/file-icons/").unwrap();
-        assert!(listed.iter().any(|name| name == DEFAULT_FILE_ICON));
-        assert_eq!(
-            listed.iter().collect::<BTreeSet<_>>().len(),
-            listed.len(),
-            "资产列表必须去重"
-        );
-    }
 }

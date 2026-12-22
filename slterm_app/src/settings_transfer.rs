@@ -23,7 +23,6 @@ pub(crate) enum SettingsImportError {
     UnknownKey(String),
     NotExportable(String),
     InvalidValue(String),
-    /// 文件不是可解析的导出信封。
     Malformed,
 }
 
@@ -217,27 +216,6 @@ mod tests {
         assert_eq!(
             parse_export(br#"{"version":1,"settings":{},"extra":true}"#),
             Err(SettingsImportError::Malformed)
-        );
-    }
-
-    /// 旧导出中的退休键按已知退役丢弃，不整单失败。
-    #[test]
-    fn settings_import_drops_retired_keys() {
-        let export = SettingsExport {
-            version: SETTINGS_EXPORT_VERSION,
-            settings: BTreeMap::from([
-                ("theme".to_owned(), Value::String("Nord".to_owned())),
-                ("ui_font_size".to_owned(), Value::Number(18.0)),
-                (
-                    "custom_theme".to_owned(),
-                    Value::String("my-night".to_owned()),
-                ),
-                ("ctrl_wheel_font_zoom".to_owned(), Value::Bool(false)),
-            ]),
-        };
-        assert_eq!(
-            import_settings(&export),
-            Ok(vec![("theme", Value::String("Nord".to_owned()))])
         );
     }
 

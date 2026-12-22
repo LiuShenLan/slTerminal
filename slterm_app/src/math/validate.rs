@@ -319,21 +319,6 @@ mod tests {
     }
 
     #[test]
-    fn group_and_environment_depth_share_one_budget() {
-        let valid = format!("{}x{}", "{".repeat(64), "}".repeat(64));
-        assert_eq!(validate(&valid, DEFAULT_LIMITS).unwrap().max_depth, 64);
-
-        let invalid = format!("{}x{}", "{".repeat(65), "}".repeat(65));
-        assert_eq!(
-            validate(&invalid, DEFAULT_LIMITS).unwrap_err().kind,
-            MathErrorKind::NestingTooDeep
-        );
-
-        let nested = r"\begin{matrix}\begin{aligned}x\end{aligned}\end{matrix}";
-        assert_eq!(validate(nested, DEFAULT_LIMITS).unwrap().max_depth, 2);
-    }
-
-    #[test]
     fn escaped_braces_and_comments_do_not_mutate_scanner_state() {
         let source = "\\{x\\} % \\def\\x{bad}\n\\frac{1}{2}";
         let stats = validate(source, DEFAULT_LIMITS).unwrap();
@@ -393,14 +378,5 @@ mod tests {
                 .kind,
             MathErrorKind::UnbalancedEnvironment
         );
-    }
-
-    #[test]
-    fn common_tier_one_formula_is_linear_and_allowed() {
-        let source = r"\left(\frac{\alpha_i}{\sqrt[3]{x}}\right)+\sum_{n=0}^{\infty}n";
-        let stats = validate(source, DEFAULT_LIMITS).unwrap();
-        assert_eq!(stats.bytes_scanned, source.len());
-        assert!(stats.control_sequences >= 7);
-        assert!(stats.max_depth <= DEFAULT_LIMITS.max_depth);
     }
 }

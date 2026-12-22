@@ -1000,15 +1000,10 @@ impl AppRoot {
 /// Agent 基础配置提交失败分类；前台只经封闭文案展示。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AgentFilesConfigError {
-    /// 设置段读取失败；保留原文件并展示默认值。
     Read,
-    /// 名称／别名形状或段结构非法。
     Invalid,
-    /// 自定义名单内重复。
     DuplicateName,
-    /// 别名与内置命令或其他 CLI 冲突。
     DuplicateAlias,
-    /// 统一设置写盘失败。
     Save,
 }
 

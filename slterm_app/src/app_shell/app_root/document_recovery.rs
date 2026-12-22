@@ -14,11 +14,8 @@ pub(crate) enum DocumentRecoveryKind {
     Authorization,
     Paged,
     Replaced,
-    /// 文件缺失或无法解码的干净 Document：保留可关闭占位，不静默丢面板。
     Unavailable,
-    /// 实时打开的后台读取在途：读取完成后由真实正文视图替换。
     Loading,
-    /// 非文档面板恢复失败：保留 PanelHost 闭合页签，不留下幽灵视图。
     PanelUnavailable,
 }
 

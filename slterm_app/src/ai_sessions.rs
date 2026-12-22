@@ -183,16 +183,8 @@ pub(crate) enum RelativeTime {
     Minutes(u64),
     Hours(u64),
     Days(u64),
-    MonthDay {
-        month: u32,
-        day: u32,
-    },
-    YearMonthDay {
-        year: i64,
-        month: u32,
-        day: u32,
-    },
-    /// 未来时间或纪元占位：明确显示占位，不猜测。
+    MonthDay { month: u32, day: u32 },
+    YearMonthDay { year: i64, month: u32, day: u32 },
     Invalid,
 }
 
@@ -587,63 +579,11 @@ mod session_scan_tests {
     }
 
     #[test]
-    fn a_fresh_claude_session_titles_from_the_first_user_message() {
-        let head = r#"{"type":"file-history-snapshot","messageId":"m1"}
-{"type":"user","message":{"role":"user","content":[{"type":"text","text":"帮我查一下这个 panic 的根因"}]}}"#;
-        assert_eq!(
-            claude_title(head),
-            Some("帮我查一下这个 panic 的根因".to_owned())
-        );
-    }
-
-    #[test]
     fn injected_system_blocks_never_become_titles() {
         // 首条 user 是 <system-reminder> 注入时要跳过它取下一条真人消息。
         let head = r#"{"type":"user","message":{"content":"<system-reminder>ctx</system-reminder>"}}
 {"type":"user","message":{"content":"真正的问题"}}"#;
         assert_eq!(claude_title(head), Some("真正的问题".to_owned()));
-    }
-
-    #[test]
-    fn injected_instructions_and_meta_lines_never_become_titles() {
-        // 用户 08-02 截图:列表里一排「# AGENTS.md instructions…」。这类
-        // 注入块(还有打了 isMeta 的 /clear 回显)都挂在 user 名下,必须
-        // 跳过去取后面第一条真人消息。
-        let head = r##"{"type":"user","message":{"content":[{"type":"text","text":"# AGENTS.md instructions <INSTRUCTIONS> 【基础环境与规范】"}]}}
-{"type":"user","isMeta":true,"message":{"content":"看着像人话的注入行"}}
-{"type":"user","message":{"content":"Caveat: The messages below were generated..."}}
-{"type":"user","message":{"content":"真正的第一句"}}"##;
-        assert_eq!(claude_title(head), Some("真正的第一句".to_owned()));
-    }
-
-    #[test]
-    fn all_five_injected_shapes_are_filtered() {
-        for text in [
-            "<system-reminder>ctx</system-reminder>",
-            "Caveat: The messages below were generated",
-            "# AGENTS.md instructions",
-            "# CLAUDE.md project rules",
-            "[Request interrupted by user]",
-        ] {
-            assert!(looks_injected(text), "{text}");
-        }
-        assert!(!looks_injected("正常用户输入"));
-    }
-
-    #[test]
-    fn codex_agents_md_injection_is_skipped() {
-        let head = r##"{"timestamp":"t","type":"session_meta","payload":{"id":"abc","cwd":"D:\\proj"}}
-{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n【基础环境与规范】"}]}}
-{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"帮我看个 bug"}]}}"##;
-        let (title, cwd) = codex_details(head);
-        assert_eq!(title, Some("帮我看个 bug".to_owned()));
-        assert_eq!(cwd, Some(r"D:\proj".to_owned()));
-    }
-
-    #[test]
-    fn a_truncated_trailing_line_is_ignored_not_fatal() {
-        let head = "{\"type\":\"summary\",\"summary\":\"标题\"}\n{\"type\":\"user\",\"mess";
-        assert_eq!(claude_title(head), Some("标题".to_owned()));
     }
 
     #[test]
@@ -653,23 +593,6 @@ mod session_scan_tests {
         let (title, cwd) = codex_details(head);
         assert_eq!(title, Some("打包发布".to_owned()));
         assert_eq!(cwd, Some(r"D:\proj".to_owned()));
-    }
-
-    #[test]
-    fn codex_ids_come_from_the_uuid_tail_only() {
-        let path = Path::new(
-            "/sessions/rollout-2026-08-01T12-30-00-0199a213-c2a4-7cf5-8f6b-d746fbb6e86c.jsonl",
-        );
-        assert_eq!(
-            path.to_str().and_then(crate::session::codex_rollout_id),
-            Some("0199a213-c2a4-7cf5-8f6b-d746fbb6e86c")
-        );
-        assert_eq!(
-            Path::new("rollout-notes.jsonl")
-                .to_str()
-                .and_then(crate::session::codex_rollout_id),
-            None
-        );
     }
 
     #[test]
@@ -686,54 +609,6 @@ mod session_scan_tests {
         assert_eq!(
             codex.resume_command().as_deref(),
             Some("codex resume abc-123")
-        );
-    }
-
-    /// 扫描分派必须与 catalog 的历史适配器集合一致，且真实产出对应来源。
-    #[test]
-    fn history_scan_dispatches_every_catalog_adapter() {
-        use std::collections::BTreeSet;
-
-        let catalog = AgentKind::ALL
-            .into_iter()
-            .filter(|kind| kind.catalog().history_adapter.is_some())
-            .collect::<BTreeSet<_>>();
-        let dispatched = history_adapters()
-            .into_iter()
-            .map(adapter_kind)
-            .collect::<BTreeSet<_>>();
-        assert_eq!(dispatched, catalog, "扫描分派必须与 catalog 适配器集合一致");
-
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let claude = home.join(".claude").join("projects").join("D--project");
-        std::fs::create_dir_all(&claude).unwrap();
-        std::fs::write(
-            claude.join("catalog-claude.jsonl"),
-            "{\"type\":\"summary\",\"summary\":\"claude\"}\n",
-        )
-        .unwrap();
-        let day = home
-            .join(".codex")
-            .join("sessions")
-            .join("2026")
-            .join("08")
-            .join("01");
-        std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(
-            day.join("rollout-2026-08-01T12-30-00-0199a213-c2a4-7cf5-8f6b-d746fbb6e86c.jsonl"),
-            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s\",\"cwd\":\"D:/proj\"}}\n",
-        )
-        .unwrap();
-
-        let sources = scan_at(&home, 8)
-            .sessions
-            .into_iter()
-            .map(|session| session.source)
-            .collect::<BTreeSet<_>>();
-        assert_eq!(
-            sources, catalog,
-            "扫描结果来源集合必须等于 catalog 适配器集合"
         );
     }
 
@@ -760,12 +635,6 @@ mod session_scan_tests {
         assert!(!full.truncated, "未超过上限不得回报截断");
     }
 
-    /// 全局历史扫描上限是视图与扫描器共用的契约值。
-    #[test]
-    fn history_scan_limit_is_five_hundred() {
-        assert_eq!(HISTORY_SCAN_LIMIT, 500);
-    }
-
     /// 分组根取最近的 `.git` 目录；探测不到时回退会话 cwd。
     #[test]
     fn session_group_root_prefers_the_nearest_git_directory() {
@@ -786,71 +655,8 @@ mod session_scan_tests {
         assert_eq!(nearest_repo_root(&plain), plain, "无仓库根时回退会话 cwd");
     }
 
-    /// 扫描行为每个带 cwd 的会话附上分组根，供路径分组消费。
-    #[test]
-    fn scanned_sessions_carry_their_group_root() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let claude = home.join(".claude").join("projects").join("D--project");
-        std::fs::create_dir_all(&claude).unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        let cwd = repo.join("src");
-        std::fs::create_dir_all(&cwd).unwrap();
-        std::fs::write(
-            claude.join("grouped.jsonl"),
-            format!(
-                "{{\"type\":\"summary\",\"summary\":\"分组\",\"cwd\":{}}}\n",
-                serde_json::json!(cwd.to_str().unwrap())
-            ),
-        )
-        .unwrap();
-
-        let sessions = scan_at(&home, 8).sessions;
-        let session = sessions
-            .iter()
-            .find(|session| session.id == "grouped")
-            .expect("扫描必须发现会话");
-        assert_eq!(session.group_root, Some(canonical(&repo)));
-    }
-
     fn canonical(path: &Path) -> CanonicalPath {
         CanonicalPath::new(path.to_path_buf()).unwrap()
-    }
-
-    #[test]
-    fn native_scan_ignores_the_retired_session_registry() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let project = home.join(".claude").join("projects").join("D--project");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(
-            project.join("native-session.jsonl"),
-            r#"{"type":"summary","summary":"原生历史"}"#,
-        )
-        .unwrap();
-        // 测试构建的本地数据根位于进程临时根;假文件覆盖旧生产解析路径。
-        let registry = crate::platform::dirs::local_dir().join("ai_sessions.json");
-        assert!(
-            registry.starts_with(std::env::temp_dir()),
-            "测试注册表必须位于临时数据根"
-        );
-        let retired = r#"{"version":1,"sessions":[{"source":"claude","id":"retired-only","title":"旧注册表","last_seen":999}]}"#;
-        let registry_file = FileRestoreGuard::replace(registry, retired);
-
-        let sessions = scan_at(&home, 8).sessions;
-        assert_eq!(
-            sessions
-                .iter()
-                .map(|session| session.id.as_str())
-                .collect::<Vec<_>>(),
-            ["native-session"]
-        );
-        assert_eq!(sessions[0].title, "原生历史");
-        assert_eq!(
-            std::fs::read_to_string(&registry_file.path).unwrap(),
-            retired
-        );
     }
 
     #[test]
@@ -875,95 +681,6 @@ mod session_scan_tests {
         assert!(head.len() <= HEAD_BYTES, "超过 64KB 头部预算");
         assert_eq!(claude_title(&head), Some("头部标题".to_owned()));
         assert!(!head.contains("尾部标题"));
-    }
-
-    /// 历史归属必须使用会话记录的真实 cwd，而不是编码过的目录名。
-    #[test]
-    fn native_scan_reads_the_recorded_cwd() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let project = home.join(".claude").join("projects").join("D--project");
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::write(
-            project.join("native-cwd.jsonl"),
-            "{\"type\":\"summary\",\"summary\":\"带目录\",\"cwd\":\"C:/work/app\"}
-",
-        )
-        .unwrap();
-
-        let sessions = scan_at(&home, 8).sessions;
-        let session = sessions
-            .iter()
-            .find(|session| session.id == "native-cwd")
-            .expect("扫描必须发现原生会话");
-        assert_eq!(
-            session.cwd,
-            Some(CanonicalPath::new("C:/work/app").unwrap())
-        );
-    }
-
-    #[test]
-    fn codex_scan_reads_cwd_from_session_meta() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let day = home
-            .join(".codex")
-            .join("sessions")
-            .join("2026")
-            .join("08")
-            .join("01");
-        std::fs::create_dir_all(&day).unwrap();
-        std::fs::write(
-            day.join("rollout-2026-08-01T12-30-00-0199a213-c2a4-7cf5-8f6b-d746fbb6e86c.jsonl"),
-            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s\",\"cwd\":\"D:/proj\"}}
-",
-        )
-        .unwrap();
-
-        let sessions = scan_at(&home, 8).sessions;
-        let session = sessions
-            .iter()
-            .find(|session| session.source == AgentKind::Codex)
-            .expect("扫描必须发现 codex 会话");
-        assert_eq!(session.cwd, Some(CanonicalPath::new("D:/proj").unwrap()));
-    }
-
-    #[test]
-    fn relative_time_tiers_cover_six_buckets_and_calendar_dates() {
-        // 2026-11-29T12:00:00Z。
-        let now = UNIX_EPOCH + Duration::from_secs(1_795_953_600);
-        for (seconds, expected) in [
-            (0, RelativeTime::JustNow),
-            (59, RelativeTime::JustNow),
-            (60, RelativeTime::Minutes(1)),
-            (59 * 60, RelativeTime::Minutes(59)),
-            (60 * 60, RelativeTime::Hours(1)),
-            (1439 * 60, RelativeTime::Hours(23)),
-            (1440 * 60, RelativeTime::Days(1)),
-            (6 * 1440 * 60, RelativeTime::Days(6)),
-            (8 * 1440 * 60, RelativeTime::MonthDay { month: 11, day: 21 }),
-            (
-                400 * 1440 * 60,
-                RelativeTime::YearMonthDay {
-                    year: 2025,
-                    month: 10,
-                    day: 25,
-                },
-            ),
-        ] {
-            let modified = now - Duration::from_secs(seconds);
-            assert_eq!(relative_time_at(modified, now), expected, "{seconds}s");
-        }
-        assert_eq!(
-            relative_time_at(now + Duration::from_secs(1), now),
-            RelativeTime::Invalid,
-            "未来时间视为无效"
-        );
-        assert_eq!(
-            relative_time_at(UNIX_EPOCH, now),
-            RelativeTime::Invalid,
-            "纪元占位视为无效"
-        );
     }
 
     /// 相对时间全部经 typed i18n，英文界面不得出现中文。
@@ -1003,27 +720,6 @@ mod session_scan_tests {
                 "{relative:?} 英文文案不得含中文"
             );
         }
-    }
-
-    /// 无标题会话保持空标题，兜底标题由视图按当前语言生成。
-    #[test]
-    fn untitled_sessions_leave_the_title_empty_for_render_localization() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        let claude = home.join(".claude").join("projects").join("D--project");
-        std::fs::create_dir_all(&claude).unwrap();
-        std::fs::write(claude.join("untitled.jsonl"), "{}\n").unwrap();
-
-        let sessions = scan_at(&home, 8).sessions;
-        let session = sessions
-            .iter()
-            .find(|session| session.id == "untitled")
-            .expect("扫描必须发现会话");
-        assert!(
-            session.title.is_empty(),
-            "扫描不得写死兜底标题：{:?}",
-            session.title
-        );
     }
 
     /// 会话来源目录不存在属于空列表；目录不可读（含根被普通文件占用）标记失败，

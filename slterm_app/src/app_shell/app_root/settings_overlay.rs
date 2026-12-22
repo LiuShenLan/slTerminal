@@ -50,28 +50,20 @@ fn settings_action(
 pub(super) struct SettingsView {
     pub(super) focus_handle: gpui::FocusHandle,
     selected_page: SettingsPageId,
-    /// 应用级浮层可用 Escape／返回工作区关闭；项目面板走统一面板关闭链。
     overlay: bool,
     view_key: ViewKey,
     view_states: Option<SettingsViewStateStore>,
     /// 字段修改统一交给 AppRoot：运行值、写队列、热应用与副作用单点。
     pub(super) root: WeakEntity<AppRoot>,
-    /// Windows 集成端口：设置页展示实际启动项与托盘可用性的只读事实。
     windows: std::sync::Arc<dyn crate::platform::windows_integration::WindowsIntegration>,
-    /// 文本／颜色字段的输入实体按字段键缓存，跨页切换保留未提交编辑。
     inputs: BTreeMap<&'static str, Entity<InputState>>,
     /// 仅用于保持 InputState 订阅存活，不直接读取。
     #[allow(dead_code)]
     input_subscriptions: Vec<Subscription>,
-    /// 校验失败瞬态标记：只在本次视图内提示，不进入持久状态。
     invalid_fields: BTreeMap<&'static str, Instant>,
-    /// 已回填的运行值世代；与 AppRoot 世代不同即在下一次绘制同步控件。
     synced_settings_revision: u64,
-    /// 切页等显式动作要求下一次绘制强制回填，清除未提交文本。
     force_input_sync: bool,
-    /// 程序化 set_value 期间抑制 InputEvent::Change，避免回写循环。
     syncing_inputs: bool,
-    /// 路径字段的后台真实目标检查；新输入替换旧任务，迟到结果按代次丢弃。
     path_checks: BTreeMap<&'static str, PathCheck>,
     next_path_check: u64,
     /// 后台任务周期输入：按任务缓存，失焦或 Enter 才提交。
@@ -81,27 +73,21 @@ pub(super) struct SettingsView {
     pub(super) task_input_subscriptions: Vec<Subscription>,
     /// 非法周期草稿标记；保留输入文本并显示范围，不覆盖。
     pub(super) task_interval_errors: std::collections::BTreeSet<&'static str>,
-    /// 导航过滤输入与瞬态查询；不进入持久状态。
     nav_filter: Entity<InputState>,
     #[allow(dead_code)]
     nav_filter_subscription: Subscription,
     nav_query: String,
     global_group_collapsed: bool,
     agent_group_collapsed: bool,
-    /// 稳定面板身份；项目设置面板安装后绑定，Hooks 草稿键据此隔离。
     panel_id: Option<slterm_workspace::PanelId>,
     hooks_layer: crate::ai_hook::draft_host::HooksDraftLayer,
-    /// Hooks JSON 多行编辑器；内容由帧间同步与草稿一致。
     hooks_input: Option<Entity<InputState>>,
     #[allow(dead_code)]
     hooks_input_subscription: Option<Subscription>,
     hooks_sync_key: Option<crate::ai_hook::draft_host::HooksDraftKey>,
     hooks_synced_generation: u64,
-    /// JSON／GUI 编辑模式；瞬态，不进入 ViewState。
     hooks_mode: super::hooks_page::HooksEditMode,
-    /// GUI 表单的输入实体、待新增 handler 与行内诊断。
     hooks_form: super::hooks_page::HooksFormState,
-    /// 完整诊断列表是否展开；瞬态。
     hooks_diagnostics_expanded: bool,
     /// 「关于」页第三方声明是否展开；瞬态，不进入 ViewState。
     pub(super) about_notices_open: bool,
@@ -301,17 +287,6 @@ impl SettingsView {
 
     pub(super) const fn current_page(&self) -> SettingsPageId {
         self.selected_page
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn set_nav_query_for_test(&mut self, query: &str, cx: &mut Context<'_, Self>) {
-        self.nav_query = query.to_owned();
-        cx.notify();
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(super) fn nav_query_for_test(&self) -> String {
-        self.nav_query.clone()
     }
 
     pub(super) fn select_page(&mut self, page: SettingsPageId, cx: &mut Context<'_, Self>) {

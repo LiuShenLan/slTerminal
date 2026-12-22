@@ -72,7 +72,6 @@ enum InboxEntry {
         close: Option<Box<PersistedCloseIntent>>,
         due: Instant,
     },
-    /// 新脏编辑取消尚未执行的删除。
     CancelDelete,
 }
 

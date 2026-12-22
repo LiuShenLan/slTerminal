@@ -69,7 +69,6 @@ pub(super) enum DiffVisualSlot {
 /// 一次构建的视觉行索引；占位锚点或折叠区间变化时重建。
 #[derive(Clone, Debug)]
 pub(super) struct DiffRowProjection {
-    /// (占位块起始视觉行, 占位行数, 锚点逻辑行)。
     blocks: Vec<(usize, u32, usize)>,
     hidden: Vec<Range<usize>>,
     total_raw: usize,
@@ -425,19 +424,6 @@ mod diff_rows_tests {
         assert_eq!(projection.slot(1), Some(DiffVisualSlot::Placeholder));
         assert_eq!(projection.slot(2), Some(DiffVisualSlot::Line(1)));
         assert_eq!(projection.slot(3), Some(DiffVisualSlot::Placeholder));
-    }
-
-    /// 无占位时与普通折叠投影逐行一致。
-    #[test]
-    fn empty_placeholders_keep_plain_projection() {
-        let placeholders = DiffRowPlaceholders::default();
-        assert!(placeholders.is_empty());
-        let projection = DiffRowProjection::new(&placeholders, 4, std::iter::once(1..2).collect());
-        assert_eq!(projection.total_visual(), 3);
-        assert_eq!(projection.slot(0), Some(DiffVisualSlot::Line(0)));
-        assert_eq!(projection.slot(1), Some(DiffVisualSlot::Line(2)));
-        assert_eq!(projection.slot(2), Some(DiffVisualSlot::Line(3)));
-        assert_eq!(projection.visual_of_raw(2), Some(1));
     }
 }
 

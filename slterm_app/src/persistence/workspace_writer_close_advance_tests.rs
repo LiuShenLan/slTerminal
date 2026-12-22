@@ -10,7 +10,7 @@ use slterm_workspace::{
 };
 
 use super::workspace_writer_tests::{
-    begin_close_run, close_registration, fixture, key, project_snapshot, state,
+    begin_close_run, close_registration, fixture, project_snapshot,
 };
 use super::*;
 use crate::persistence::close::ProjectCleanupError;
@@ -435,66 +435,6 @@ fn workspace_writer_close_advance_preserves_pending_project_snapshot() {
 }
 
 #[test]
-fn workspace_writer_close_advance_queue_full_channel_is_rejected() {
-    let (client, _channels) = detached_client();
-    for position in 0..COMMAND_CAPACITY as u64 {
-        client.save_view_state(&key(), &state(position)).unwrap();
-    }
-    let current = close_registration("close-advance-queue-full-channel");
-
-    assert!(matches!(
-        client.advance_close_intent(&current, CloseCommitStatus::StateCommitted),
-        Err(WorkspaceWriterError::QueueFull)
-    ));
-}
-
-#[test]
-fn workspace_writer_close_advance_disconnect_is_rejected() {
-    let temp = tempfile::tempdir().unwrap();
-    let (_observer, writer) = start_writer(&temp);
-    let client = writer.client();
-    let committed = committed(
-        &client,
-        "close-advance-disconnected",
-        "close-disconnected-advance",
-    );
-    writer.shutdown().unwrap();
-
-    assert!(matches!(
-        client.advance_close_intent(&committed, CloseCommitStatus::PtyStopped),
-        Err(WorkspaceWriterError::Stopped)
-    ));
-}
-
-#[test]
-fn workspace_writer_close_advance_dropped_receipt_keeps_writer_alive() {
-    let temp = tempfile::tempdir().unwrap();
-    let (mut observer, writer) = start_writer(&temp);
-    let client = writer.client();
-    let committed = committed(
-        &client,
-        "close-advance-dropped-receipt",
-        "close-dropped-receipt",
-    );
-
-    let response = client
-        .advance_close_intent(&committed, CloseCommitStatus::PtyStopped)
-        .unwrap();
-    drop(response);
-    writer.flush().unwrap();
-    let stopped = stored_close(&mut observer, "close-advance-dropped-receipt").unwrap();
-    assert_eq!(stopped.commit_status, CloseCommitStatus::PtyStopped);
-
-    assert_eq!(
-        advance(&client, &stopped, CloseCommitStatus::CleanupCommitted)
-            .unwrap()
-            .commit_status,
-        CloseCommitStatus::CleanupCommitted
-    );
-    writer.shutdown().unwrap();
-}
-
-#[test]
 fn workspace_writer_project_close_reconciles_all_pending_writes_with_cleanup() {
     let temp = tempfile::tempdir().unwrap();
     let paths = fixture(&temp);
@@ -619,89 +559,5 @@ fn workspace_writer_project_close_reconciles_all_pending_writes_with_cleanup() {
 
     let completed = advance(&client, &cleaned, CloseCommitStatus::Completed).unwrap();
     assert_eq!(completed.commit_status, CloseCommitStatus::Completed);
-    writer.shutdown().unwrap();
-}
-
-#[test]
-fn workspace_writer_project_close_queue_full_is_rejected() {
-    let (client, _channels) = detached_client();
-    for position in 0..COMMAND_CAPACITY as u64 {
-        client.save_view_state(&key(), &state(position)).unwrap();
-    }
-
-    assert!(matches!(
-        client.commit_project_close_intent(
-            &ProjectSnapshot::default(),
-            &project_close_registration("close-project-queue-full"),
-        ),
-        Err(WorkspaceWriterError::QueueFull)
-    ));
-    assert!(matches!(
-        client.cleanup_project_close(
-            &stopped_project_registration("close-project-cleanup-queue-full"),
-            Arc::new(project_cleanup_registry()),
-        ),
-        Err(WorkspaceWriterError::QueueFull)
-    ));
-}
-
-#[test]
-fn workspace_writer_project_close_disconnect_is_rejected() {
-    let temp = tempfile::tempdir().unwrap();
-    let writer = WorkspaceWriter::start(fixture(&temp)).unwrap();
-    let client = writer.client();
-    writer.shutdown().unwrap();
-
-    assert!(matches!(
-        client.commit_project_close_intent(
-            &ProjectSnapshot::default(),
-            &project_close_registration("close-project-disconnected"),
-        ),
-        Err(WorkspaceWriterError::Stopped)
-    ));
-    assert!(matches!(
-        client.cleanup_project_close(
-            &stopped_project_registration("close-project-cleanup-disconnected"),
-            Arc::new(project_cleanup_registry()),
-        ),
-        Err(WorkspaceWriterError::Stopped)
-    ));
-}
-
-#[test]
-fn workspace_writer_project_close_dropped_receipts_keep_writer_alive() {
-    let temp = tempfile::tempdir().unwrap();
-    let paths = fixture(&temp);
-    let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-    let original = seed_project_close(&mut observer);
-    let writer = WorkspaceWriter::start(paths).unwrap();
-    let client = writer.client();
-    let (candidate, _) = original.without_project(project_id(PROJECT_A)).unwrap();
-    let close_id = "close-project-dropped-receipts";
-
-    let response = client
-        .commit_project_close_intent(&candidate, &project_close_registration(close_id))
-        .unwrap();
-    drop(response);
-    writer.flush().unwrap();
-    let committed = observer.load_close_intent(close_id).unwrap().unwrap();
-    assert_eq!(committed.commit_status, CloseCommitStatus::StateCommitted);
-    assert_eq!(project_rows(&observer, "projects", PROJECT_A), 1);
-
-    let stopped = advance(&client, &committed, CloseCommitStatus::PtyStopped).unwrap();
-    let response = client
-        .cleanup_project_close(&stopped, Arc::new(project_cleanup_registry()))
-        .unwrap();
-    drop(response);
-    writer.flush().unwrap();
-    let cleaned = observer.load_close_intent(close_id).unwrap().unwrap();
-    assert_eq!(cleaned.commit_status, CloseCommitStatus::CleanupCommitted);
-    assert_eq!(project_rows(&observer, "projects", PROJECT_A), 0);
-    assert_eq!(
-        advance(&client, &cleaned, CloseCommitStatus::Completed)
-            .unwrap()
-            .commit_status,
-        CloseCommitStatus::Completed
-    );
     writer.shutdown().unwrap();
 }

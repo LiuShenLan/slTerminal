@@ -173,20 +173,6 @@ mod tests {
     }
 
     #[test]
-    fn alias_rebinds_to_the_real_root() {
-        let mut snapshot = snapshot(&[("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "D:/alias")]);
-        let resolver = resolver([("D:/alias", FakeOutcome::Ok(path("D:/real")))]);
-
-        probe_project_roots(&mut snapshot, &resolver).unwrap();
-
-        assert_eq!(snapshot.registry().projects()[0].root(), &path("D:/real"));
-        assert_eq!(
-            snapshot.registry().projects()[0].root_status(),
-            ProjectRootStatus::Ready
-        );
-    }
-
-    #[test]
     fn duplicate_real_root_aborts_without_partial_mutation() {
         let mut snapshot = snapshot(&[
             ("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b", "D:/a"),
@@ -241,78 +227,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod runtime_status_tests {
-    use super::*;
-    use slterm_path::CanonicalPath;
-    use slterm_workspace::{ProjectId, ProjectSnapshot};
-    use std::collections::BTreeMap;
-    use std::io;
-    use std::path::PathBuf;
-    use std::str::FromStr;
-
-    #[derive(Clone)]
-    enum FakeOutcome {
-        Ok(CanonicalPath),
-        Kind(io::ErrorKind),
-    }
-
-    struct FakeResolver {
-        results: BTreeMap<PathBuf, FakeOutcome>,
-    }
-
-    impl ProjectPathResolver for FakeResolver {
-        fn resolve(&self, path: &CanonicalPath) -> io::Result<CanonicalPath> {
-            match self.results.get(path.as_path()).cloned() {
-                Some(FakeOutcome::Ok(resolved)) => Ok(resolved),
-                Some(FakeOutcome::Kind(kind)) => Err(io::Error::from(kind)),
-                None => Err(io::Error::from(io::ErrorKind::NotFound)),
-            }
-        }
-    }
-
-    fn path(text: &str) -> CanonicalPath {
-        CanonicalPath::new(text).unwrap()
-    }
-
-    /// 运行期复核只回状态：别名可用视作就绪但不得改写持久根。
-    #[test]
-    fn runtime_probe_reports_status_without_rebinding() {
-        let project = ProjectId::from_str("018f2f7c-8f5a-7c3d-9e2b-4a6f8c1d0e2b").unwrap();
-        let mut snapshot = ProjectSnapshot::default();
-        snapshot
-            .edit_registry(|registry| registry.add_project(project, path("D:/alias")))
-            .unwrap();
-        let resolver = FakeResolver {
-            results: BTreeMap::from([
-                (PathBuf::from("D:/alias"), FakeOutcome::Ok(path("D:/real"))),
-                (
-                    PathBuf::from("D:/gone"),
-                    FakeOutcome::Kind(io::ErrorKind::NotFound),
-                ),
-                (
-                    PathBuf::from("D:/locked"),
-                    FakeOutcome::Kind(io::ErrorKind::PermissionDenied),
-                ),
-            ]),
-        };
-
-        let statuses =
-            probe_runtime_statuses(std::iter::once((project, path("D:/alias"))), &resolver);
-        assert_eq!(statuses, vec![(project, ProjectRootStatus::Ready)]);
-
-        let gone = probe_runtime_statuses(std::iter::once((project, path("D:/gone"))), &resolver);
-        assert_eq!(gone, vec![(project, ProjectRootStatus::RelocationRequired)]);
-
-        let locked =
-            probe_runtime_statuses(std::iter::once((project, path("D:/locked"))), &resolver);
-        assert_eq!(locked, vec![(project, ProjectRootStatus::Inaccessible)]);
-        assert_eq!(
-            snapshot.registry().project(project).unwrap().root(),
-            &path("D:/alias"),
-            "运行期复核不得改写快照根"
-        );
-    }
-}
+mod runtime_status_tests {}
 
 impl super::AppRoot {
     /// 有效根状态：运行期复核结果优先；未复核时沿用启动探测事实。

@@ -70,14 +70,12 @@ struct AgentRootDeleteConfirm {
 }
 
 pub(super) struct AgentRootsDialog {
-    /// 对话框实例代次：异步回执必须绑定打开它的实例。
     generation: u64,
     busy: bool,
     error: Option<Message>,
     delete_confirm: Option<AgentRootDeleteConfirm>,
     rename_target: Option<slterm_settings::AgentRootId>,
     rename: Entity<InputState>,
-    /// 当前编辑运行时清单的自定义根；None = 未展开。
     runtime_target: Option<slterm_settings::AgentRootId>,
     runtime_input: Entity<InputState>,
     focus_handle: FocusHandle,
@@ -883,47 +881,10 @@ impl AppRoot {
     }
 
     #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn agent_roots_dialog_error_for_test(&self) -> Option<Message> {
-        self.agent_roots_dialog
-            .as_ref()
-            .and_then(|dialog| dialog.error)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn agent_roots_dialog_generation_for_test(&self) -> Option<u64> {
         self.agent_roots_dialog
             .as_ref()
             .map(|dialog| dialog.generation)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_agent_root_rename_for_test(
-        &mut self,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
-            let text = text.to_owned();
-            dialog
-                .rename
-                .update(cx, |state, cx| state.set_value(text, window, cx));
-        }
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_agent_root_runtime_input_for_test(
-        &mut self,
-        text: &str,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(dialog) = self.agent_roots_dialog.as_mut() {
-            let text = text.to_owned();
-            dialog
-                .runtime_input
-                .update(cx, |state, cx| state.set_value(text, window, cx));
-        }
     }
 
     pub(super) fn render_agent_roots_dialog(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {

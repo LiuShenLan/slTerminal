@@ -27,15 +27,9 @@ use crate::i18n::Message;
 
 pub(crate) enum GitShowEvent {
     OpenInSystem,
-    /// 手动刷新只重读创建时绑定的同一固定版本。
     Refresh,
-    /// 固定版本正文的用户滚动；并排 Diff 用于同步工作区侧。
     Scrolled(usize),
-    /// 固定 HEAD 侧的行标点击；携带 Head 侧别。
-    OpenGitDiff {
-        line: usize,
-        side: DiffLineSide,
-    },
+    OpenGitDiff { line: usize, side: DiffLineSide },
 }
 
 impl EventEmitter<GitShowEvent> for GitShowView {}
@@ -59,22 +53,15 @@ pub(crate) struct GitShowView {
     open_material: Option<GitShowOpenMaterial>,
     subscriptions: Vec<Subscription>,
     generation: u64,
-    /// 固定版本读取请求；手动刷新必须原样复用，不前进到新 HEAD。
     request: Option<(
         slterm_document::RepositoryBinding,
         slterm_document::RepoPath,
     )>,
-    /// 初次或刷新读取失败；已有内容时必须保留正文并显示可重试错误。
     load_error: bool,
-    /// 并排 Diff 注入的对侧占位行；快照替换后原样重放。
     diff_placeholders: Vec<(usize, u32)>,
-    /// 并排 Diff 强制不换行。
     wrap_locked: bool,
-    /// 并排 Diff 的语言覆盖；固定快照语法按该语言重建。
     language_override: Option<LanguageId>,
-    /// 并排 Diff 的按侧行装饰；快照替换后原样重放。
     diff_decorations: Vec<DiffLineDecoration>,
-    /// 并排 Diff 注入的 HEAD 侧行标；快照替换后原样重放。
     git_marks: Vec<GitMark>,
 }
 
@@ -419,30 +406,6 @@ impl GitShowView {
     #[cfg(all(test, feature = "gpui-test-support"))]
     pub(crate) fn is_error_for_test(&self) -> bool {
         matches!(self.body, GitShowBody::Error)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_transients_for_test(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let GitShowBody::Text(editor) = &self.body else {
-            return;
-        };
-        editor.update(cx, |editor, cx| {
-            gpui::EntityInputHandler::set_selected_text_range(editor, 0..5, window, cx);
-            editor.set_scroll_for_test(3, 0);
-        });
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn transients_for_test(&self, cx: &App) -> (usize, std::ops::Range<usize>) {
-        let GitShowBody::Text(editor) = &self.body else {
-            return (0, 0..0);
-        };
-        let state = editor.read(cx).scroll_state_for_test();
-        (state.0, state.3)
     }
 
     fn message(&self, message: Message, open: bool, cx: &mut Context<'_, Self>) -> AnyElement {

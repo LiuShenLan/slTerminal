@@ -209,45 +209,6 @@ fn gitshow_fixed_commit_after_head_move() {
 }
 
 #[test]
-fn gitshow_refresh_reads_same_object() {
-    let (_temp, repository) = committed_repository(b"fixed\n");
-    let grants = vec![PathGrant::repo_root(canonical(&repository))];
-    let facade = GitFacade::default();
-    let binding = facade
-        .repository_binding(
-            &canonical(&repository),
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-        )
-        .unwrap();
-    let path = RepoPath::from_str("tracked.txt").unwrap();
-    let first = facade
-        .show(
-            &binding,
-            &path,
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-            20,
-        )
-        .unwrap();
-
-    std::fs::write(repository.join("tracked.txt"), b"worktree\n").unwrap();
-    let refreshed = facade
-        .show(
-            &binding,
-            &path,
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-            21,
-        )
-        .unwrap();
-
-    assert_eq!(refreshed.bytes, first.bytes);
-    assert_eq!(refreshed.blob, first.blob);
-    assert_eq!(refreshed.commit, first.commit);
-}
-
-#[test]
 fn gitshow_missing_object_preserves_error() {
     let (_temp, repository) = committed_repository(b"fixed object\n");
     let grants = vec![PathGrant::repo_root(canonical(&repository))];

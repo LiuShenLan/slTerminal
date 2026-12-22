@@ -77,7 +77,6 @@ pub(crate) struct DocumentSnapshotRecoverer {
     quarantined: Vec<PathBuf>,
     requires_authorization: BTreeSet<DocumentId>,
     identity_replaced_documents: BTreeSet<DocumentId>,
-    /// 启动预载的 Agent 根注册表；Document 恢复授权与运行期共用同一构造器。
     agent_roots: Option<crate::agent_root_service::AgentRootRegistry>,
     expected_baselines: BTreeMap<DocumentId, [u8; 32]>,
 }

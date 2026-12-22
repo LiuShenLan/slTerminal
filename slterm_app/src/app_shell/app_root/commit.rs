@@ -144,7 +144,6 @@ pub(super) enum CommitIntent {
         root: CanonicalPath,
         generation: u64,
     },
-    /// 显式刷新（F5／菜单／重试）：先失效短 TTL 缓存再读取。
     RefreshStatus {
         project_id: ProjectId,
         root: CanonicalPath,
@@ -357,9 +356,7 @@ pub(super) enum CommitStatusError {
 
 pub(super) struct CommitRuntime {
     project: ProjectId,
-    /// 活跃项目根：写能力与打开落点只认它。
     project_root: Option<CanonicalPath>,
-    /// 仓库数据根：行路径一律相对它拼接。
     repo_root: Option<CanonicalPath>,
     rows: Vec<CommitRow>,
     filter: String,
@@ -372,14 +369,10 @@ pub(super) struct CommitRuntime {
     _filter_change: Option<gpui::Subscription>,
     loading: bool,
     stale: bool,
-    /// 首载失败：没有旧数据可保留时显示错误与重试，而非「无变更」。
     status_error: bool,
-    /// 根不在 Git 仓库中：显示 typed 非仓库空态，不是读取失败。
     not_repository: bool,
-    /// 回收站删除失败后的待永久确认目标；仅该路径允许再次按 Delete 永久删除。
     pending_permanent: Option<CanonicalPath>,
     generation: u64,
-    /// 在途状态读取期间又出现新数据根：只保留合并位，回执后重投。
     pending_status: bool,
     task: Option<Task<()>>,
 }

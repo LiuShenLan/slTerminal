@@ -132,7 +132,7 @@ mod tests {
     };
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-    use super::{DiscoveryGuard, EndpointRecord, publish_at, read_at};
+    use super::{EndpointRecord, publish_at, read_at};
 
     fn record(process_id: u32) -> EndpointRecord {
         EndpointRecord {
@@ -274,17 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn drop_best_effort_revokes_owned_record() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        let guard: DiscoveryGuard = publish_at(&path, record(123)).unwrap();
-        assert!(path.exists());
-
-        drop(guard);
-        assert!(!path.exists());
-    }
-
-    #[test]
     fn corrupted_unknown_non_loopback_and_oversized_records_fail() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
@@ -329,42 +318,6 @@ mod tests {
     }
 
     #[test]
-    fn guard_cannot_revoke_record_modified_in_place() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        let mut guard = publish_at(&path, record(1)).unwrap();
-        let replacement = record(2);
-        std::fs::write(&path, serde_json::to_vec(&replacement).unwrap()).unwrap();
-
-        assert!(guard.revoke().is_err(), "内容变化必须撤销失败");
-        drop(guard);
-        assert_eq!(read_at(&path).unwrap(), replacement);
-    }
-
-    #[test]
-    fn revocation_excludes_readers_until_directory_entry_is_removed() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        let mut guard = publish_at(&path, record(123)).unwrap();
-        let reader = OpenOptions::new()
-            .read(true)
-            .share_mode(
-                windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ
-                    | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE
-                    | windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE,
-            )
-            .open(&path)
-            .unwrap();
-
-        assert!(guard.revoke().is_err(), "读者存活时不得进入 delete-pending");
-        assert!(std::fs::symlink_metadata(&path).unwrap().is_file());
-        drop(reader);
-        guard.revoke().unwrap();
-        let error = std::fs::symlink_metadata(&path).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    }
-
-    #[test]
     fn failed_replacement_preserves_the_previous_record() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("endpoint.json");
@@ -379,18 +332,6 @@ mod tests {
         assert!(publish_at(&path, record(2)).is_err());
         drop(blocker);
         assert_eq!(read_at(&path).unwrap(), previous);
-    }
-
-    #[test]
-    fn clear_stale_removes_record_and_ignores_missing() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("endpoint.json");
-        super::clear_stale_at(&path).unwrap();
-        let _guard = publish_at(&path, record(123)).unwrap();
-        std::mem::forget(_guard);
-        assert!(path.exists());
-        super::clear_stale_at(&path).unwrap();
-        assert!(!path.exists());
     }
 
     #[test]

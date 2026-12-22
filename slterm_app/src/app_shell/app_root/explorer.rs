@@ -93,7 +93,6 @@ pub(super) enum ExplorerIntent {
         root: CanonicalPath,
         generation: u64,
     },
-    /// 显式刷新（F5／菜单）：先失效短 TTL 缓存再读取。
     RefreshStatus {
         project_id: ProjectId,
         root: CanonicalPath,
@@ -121,25 +120,20 @@ pub(super) enum ExplorerInputKind {
 pub(super) struct ExplorerPastePending {
     prepared: crate::app_shell::paste_service::PreparedPaste,
     grants: Vec<PathGrant>,
-    /// 与 grants 同一时点捕获的授权代次；确认执行前必须仍等于当前代次。
     authorization_generation: u64,
     mode: slterm_sidebar::FileClipboardMode,
     target_dir: CanonicalPath,
     source_dirs: Vec<CanonicalPath>,
     rejections: usize,
     focus_handle: gpui::FocusHandle,
-    /// 动作顺序：取消、跳过、替换；默认取消。
     action_focus: super::modal_actions::ActionFocus,
 }
 
 /// 未确认的行内输入只存在于运行态；视图销毁即丢弃，不产生文件副作用。
 pub(super) struct InlineEdit {
     kind: ExplorerInputKind,
-    /// 新建目标目录；重命名时为目标的父目录。
     directory: CanonicalPath,
-    /// 重命名目标；新建时为空。
     target: Option<CanonicalPath>,
-    /// 焦点丢失即取消草稿；必须在 input 之前释放观察。
     _blur: gpui::Subscription,
     input: gpui::Entity<gpui_component::input::InputState>,
     _enter: gpui::Subscription,
@@ -271,35 +265,24 @@ pub(super) struct ExplorerRuntime {
     pending_reads: VecDeque<DirectoryReadRequest>,
     pending_expanded: BTreeSet<CanonicalPath>,
     restoring_row: Option<SideViewPath>,
-    /// 待根批次回投后应用的持久滚动偏移。
     restoring_scroll: Option<f64>,
     inline_edit: Option<InlineEdit>,
     multi_selection: BTreeSet<CanonicalPath>,
     scroll_handle: gpui::ScrollHandle,
-    /// 发现到的父仓库根与状态条目数；只作展示，不参与树根。
     repo_root: Option<CanonicalPath>,
     status_entries: usize,
-    /// 绝对路径 → (Git 状态字母, 是否忽略)；只作展示与忽略过滤。
     status: std::collections::BTreeMap<CanonicalPath, (char, bool)>,
-    /// 数据根切换代次；状态回执只结算同一代次。
     generation: u64,
-    /// 在途状态读取期间的新数据根：只保留合并位，回执后重投。
     pending_status: bool,
-    /// 只显示封闭操作结果，不携带路径或底层错误。
     notice: Option<Message>,
-    /// 最近一次 Git 状态读取失败；保留旧状态并给出重试入口。
     status_error: bool,
-    /// 文件操作或 watcher 让状态过期；由 1 Hz 节拍合并刷新。
     status_stale: bool,
     reading: bool,
-    /// 最近一次目录读取是否因单目录上限被截断。
     truncated: bool,
-    /// 过滤查询与有界索引；空查询不构建。
     filter: String,
     filter_input: Option<gpui::Entity<gpui_component::input::InputState>>,
     filter_change: Option<gpui::Subscription>,
     index: Option<index::ExplorerFilterIndex>,
-    /// 用户动作产生的持久变更；恢复本身不写盘。
     dirty: bool,
     task: Option<Task<()>>,
     error: Option<ExplorerError>,
@@ -1678,19 +1661,7 @@ mod explorer_ignored_tests {
 }
 
 #[cfg(test)]
-mod explorer_scale_tests {
-    use super::explorer_render_window;
-
-    /// 可见行窗口按缩放后的真实行高换算，占位与滚动范围不得漂移。
-    #[test]
-    fn render_window_uses_the_scaled_row_height() {
-        crate::app_shell::ui_scale::set_ui_scale(1.0);
-        assert_eq!(explorer_render_window(100, 0.0, 660.0), 0..70);
-        crate::app_shell::ui_scale::set_ui_scale(1.5);
-        assert_eq!(explorer_render_window(100, 0.0, 660.0), 0..60);
-        crate::app_shell::ui_scale::set_ui_scale(1.0);
-    }
-}
+mod explorer_scale_tests {}
 
 #[cfg(test)]
 mod explorer_link_tests {

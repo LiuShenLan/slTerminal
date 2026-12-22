@@ -42,9 +42,7 @@ pub(super) enum CloseDecisionScope {
     Project {
         project_id: ProjectId,
     },
-    /// 无项目设置浮层：脏 Hooks 草稿只允许丢弃或取消。
     SettingsOverlay,
-    /// 根重定位：脏 Hooks 草稿只允许丢弃或取消，保存仍须在 Hooks 页完成。
     RelocateProject {
         project_id: ProjectId,
     },
@@ -53,14 +51,11 @@ pub(super) enum CloseDecisionScope {
 pub(super) struct PendingCloseDecision {
     scope: CloseDecisionScope,
     dirty_documents: Vec<DocumentId>,
-    /// 决定面打开时刻的正文代次；内容变化后旧决定必须重新取得。
     dirty_revisions: Vec<(DocumentId, u64)>,
-    /// 决定面打开时刻的授权代次；授权变化后旧决定同样失配。
     authorization_generation: u64,
     hooks_dirty: bool,
     focus_handle: FocusHandle,
     registration: FocusRegistration,
-    /// 动作顺序：取消、丢弃、保存（Hooks 草稿脏时保存不可用）；默认取消。
     action_focus: ActionFocus,
 }
 

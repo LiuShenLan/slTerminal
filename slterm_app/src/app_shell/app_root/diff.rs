@@ -52,7 +52,6 @@ struct InlineRow {
     head: Option<(usize, String)>,
     worktree: Option<(usize, String)>,
     kind: DiffPairKind,
-    /// Some = 折叠占位行，值为被隐藏的等值行数。
     collapsed_count: Option<usize>,
 }
 
@@ -310,12 +309,9 @@ pub(crate) struct DiffView {
     refresh: DiffRefreshState,
     active_change: Option<usize>,
     pending_line: Option<(DiffLineSide, usize)>,
-    /// 中缝键盘焦点；只在获取焦点后接管方向键。
     split_focus: FocusHandle,
-    /// 拖动中的起点；`split_preview` 只影响当帧，不写 ViewState。
     split_drag: Option<DiffSplitDrag>,
     split_preview: Option<f32>,
-    /// 主体实际边界，拖动比例换算与窄面板判定共用。
     body_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
 }
 
@@ -865,54 +861,6 @@ impl DiffView {
 
     pub(super) fn right_is_paged(&self) -> bool {
         self.right_paged.is_some()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn set_view_state_for_test(
-        &mut self,
-        state: DiffViewState,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.active_change = None;
-        self.pending_line = None;
-        if let Some(right) = &self.right {
-            right.update(cx, |view, cx| {
-                gpui::EntityInputHandler::set_selected_text_range(view, 0..1, window, cx);
-                view.set_scroll_for_test(3, 2);
-            });
-        }
-        // 展示参数最后提交：编辑器滚动检查点不得覆盖语言覆盖等持久字段。
-        self.view_states.checkpoint_diff(&self.view_lease, state);
-        cx.notify();
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn view_state_for_test(&self) -> DiffViewState {
-        self.view_state()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn transients_for_test(&self, cx: &App) -> (usize, std::ops::Range<usize>) {
-        let Some(right) = &self.right else {
-            return (0, 0..0);
-        };
-        let state = right.read(cx).scroll_state_for_test();
-        (state.0, state.3)
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn shared_text_for_test(&self, cx: &App) -> String {
-        self.right
-            .as_ref()
-            .expect("shared_text_for_test 只用于可编辑工作区侧测试")
-            .read(cx)
-            .input_text_for_test()
-    }
-
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    pub(crate) fn head_bytes_for_test(&self) -> std::sync::Arc<[u8]> {
-        self.head.as_ref().unwrap().bytes.clone()
     }
 }
 

@@ -17,8 +17,6 @@ mod syntax;
 pub(crate) use syntax::{DocumentSyntax, capture_color};
 mod view_state;
 mod wrap;
-#[cfg(all(test, feature = "gpui-test-support"))]
-pub(crate) use view_state::ScrollUnit;
 pub(crate) use view_state::{
     DiffCollapsedSide, DiffViewMode, DiffViewState, DocumentViewStateBinding, EditorViewState,
     EditorViewStateLease, EditorViewStateStore, MarkdownMode, MarkdownReadingPosition,

@@ -32,7 +32,6 @@ pub(crate) enum DeleteChangeKind {
 pub(crate) enum GitChangeError {
     Precondition,
     Unauthorized,
-    /// 回收站不可用：唯一允许用户显式升级为永久删除的失败。
     RecycleUnavailable,
     Failed,
 }

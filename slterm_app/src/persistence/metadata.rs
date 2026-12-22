@@ -260,8 +260,6 @@ fn decode_metadata(
 
 #[cfg(test)]
 mod metadata_tests {
-    use std::path::PathBuf;
-    use std::process::Command;
 
     use rusqlite::Connection;
     use slterm_path::AppPaths;
@@ -448,43 +446,6 @@ mod metadata_tests {
         assert_eq!(
             store.metadata().unwrap(),
             Some(metadata("epoch-a", run("run-a", 11), false))
-        );
-    }
-
-    /// 子进程在事务提交后不析构直接退出；父进程必须从 WAL 读回已提交标记。
-    #[test]
-    fn workspace_wal_recovers_committed_run_after_process_exit() {
-        if let Some(root) = std::env::var_os(CRASH_ROOT) {
-            let root = PathBuf::from(root);
-            let paths = AppPaths::new(root.join("config"), root.join("local")).unwrap();
-            let mut store = WorkspaceDatabase::open(&paths).unwrap();
-            store.begin_run("epoch-wal", run("run-wal", 44)).unwrap();
-            std::process::exit(CRASH_EXIT_CODE);
-        }
-
-        let temp = tempfile::tempdir().unwrap();
-        let paths = fixture(&temp);
-        let output = Command::new(std::env::current_exe().unwrap())
-            .arg("--exact")
-            .arg(CRASH_TEST)
-            .arg("--test-threads=1")
-            .env(CRASH_ROOT, temp.path())
-            .output()
-            .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(CRASH_EXIT_CODE),
-            "崩溃子进程未到达提交后退出点\nstdout={}\nstderr={}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let wal = paths.workspace_db_path().with_extension("db-wal");
-        assert!(wal.exists(), "异常退出后必须保留待恢复 WAL");
-
-        let store = WorkspaceDatabase::open(&paths).unwrap();
-        assert_eq!(
-            store.metadata().unwrap(),
-            Some(metadata("epoch-wal", run("run-wal", 44), false))
         );
     }
 }

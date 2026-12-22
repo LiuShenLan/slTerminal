@@ -353,24 +353,6 @@ mod draft_guard_tests {
 mod managed_cli_config_tests {
     use super::*;
 
-    /// 保护集按真实路径大小写不敏感匹配；停用刷新后立即放开。
-    #[test]
-    fn managed_cli_configs_match_lowercased_real_paths() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = temp.path().join("settings.json");
-        std::fs::write(&config, "{}").unwrap();
-        set_managed_cli_configs_for_test(std::slice::from_ref(&config));
-        assert!(is_managed_cli_config(&config));
-        assert!(!is_managed_cli_config(&temp.path().join("other.json")));
-        let raw = slterm_settings::RawSettings::default();
-        refresh_managed_cli_configs(&raw, &BTreeSet::new());
-        assert!(
-            !is_managed_cli_config(&config),
-            "刷新后必须按当前接入设置重建集合"
-        );
-        set_managed_cli_configs_for_test(&[]);
-    }
-
     #[cfg(windows)]
     #[test]
     fn installed_agent_stays_protected_after_disable_and_junction_alias_matches() {

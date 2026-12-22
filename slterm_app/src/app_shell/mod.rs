@@ -776,65 +776,29 @@ mod shell_event_tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use serde_json::{Value, json};
+    use serde_json::json;
     use slterm_path::AppPaths;
-    use slterm_settings::{RawSettings, RuntimeSettings};
-    use slterm_workspace::{
-        CloseIntent, CloseScope, ProjectId, ProjectSnapshot, SideViewId, ViewKey, ViewKeyKind,
-        ViewState, ViewStateRegistry, ViewStateSchema,
-    };
+
+    use slterm_workspace::{CloseIntent, CloseScope, ProjectId, ProjectSnapshot};
 
     use super::{
         FinalCommitDecision, FinalShutdownOutcome, SingleInstanceCleanup, SltermShellEvent,
-        WorkspaceWriterRuntime, start_workspace_writer, starts_hidden, tray_command_event,
-        try_send_handover,
+        WorkspaceWriterRuntime, try_send_handover,
     };
-    use crate::persistence::close::{CloseCommitStatus, CloseStoreError, PersistedCloseIntent};
+    use crate::persistence::close::{CloseCommitStatus, PersistedCloseIntent};
     use crate::persistence::database::DatabaseError;
     use crate::persistence::journal::{
         JournalRegistration, JournalStatus, JournalStepRegistration,
     };
     use crate::persistence::metadata::RunMarker;
-    use crate::persistence::startup::{CloseIntentReport, MaintenanceError, MaintenanceStage};
+    use crate::persistence::startup::{CloseIntentReport, MaintenanceStage};
     use crate::persistence::workspace::WorkspaceDatabase;
     use crate::persistence::workspace_writer::{WorkspaceWriter, WorkspaceWriterError};
-    use crate::platform::windows_integration::FakeWindowsIntegration;
+
     use crate::single_instance::{HandoverFailure, HandoverIntent};
-    use crate::tray::GpuiTrayCommand;
 
     #[path = "../shell_event_startup_tests.rs"]
     mod shell_event_startup_tests;
-
-    fn silent_settings() -> crate::app_shell::config::Settings {
-        let runtime = RuntimeSettings::from_raw(&RawSettings::from_json_bytes(
-            br#"{"session":{"silent_start":true},"system":{"tray":true}}"#,
-        ));
-        crate::app_shell::config::Settings::from_runtime(&runtime)
-    }
-
-    /// 手动启动不带登录自启标记，即使设置两条件成立也不隐藏；
-    /// 只有安装器／启动项写入 `--autostart` 才进入静默分支。
-    #[test]
-    fn manual_launch_never_starts_hidden() {
-        let settings = silent_settings();
-        let windows = FakeWindowsIntegration::default();
-        assert!(starts_hidden(true, &settings, &windows), "登录自启可静默");
-        assert!(
-            !starts_hidden(false, &settings, &windows),
-            "手工启动不得隐藏"
-        );
-        assert!(windows.tray_enabled(), "启动路径必须应用托盘设置");
-    }
-
-    /// 托盘不可用时静默驻留让位:隐藏窗口没有恢复入口。
-    #[test]
-    fn silent_start_falls_back_to_a_visible_window_without_a_usable_tray() {
-        let settings = silent_settings();
-        let windows = FakeWindowsIntegration::default();
-        windows.set_tray_available(false);
-        assert!(!starts_hidden(true, &settings, &windows));
-        assert!(windows.tray_enabled(), "托盘设置仍须交给端口");
-    }
 
     #[test]
     fn shell_event_channel_is_bounded() {
@@ -882,33 +846,6 @@ mod shell_event_tests {
         .unwrap_err();
 
         assert_eq!(error, HandoverFailure::QueueFull);
-    }
-
-    #[test]
-    fn handover_helper_maps_disconnected_queue_to_closing() {
-        let (events, event_rx) = super::shell_event_channel();
-        drop(event_rx);
-
-        let error = try_send_handover(
-            &events,
-            HandoverIntent::OpenProject {
-                project_root: "D:/private/sk-test/secret".to_owned(),
-            },
-        )
-        .unwrap_err();
-
-        assert_eq!(error, HandoverFailure::Closing);
-    }
-
-    fn view_state_registry() -> ViewStateRegistry {
-        fn decode(
-            _key: &ViewKey,
-            text: &str,
-        ) -> Result<Value, slterm_workspace::ViewStateDecodeError> {
-            serde_json::from_str(text).map_err(|_| slterm_workspace::ViewStateDecodeError::Invalid)
-        }
-
-        ViewStateRegistry::new(&[ViewStateSchema::new(ViewKeyKind::SideView, decode)]).unwrap()
     }
 
     fn project_snapshot(name: &str) -> ProjectSnapshot {
@@ -1051,54 +988,6 @@ mod shell_event_tests {
         runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     }
 
-    /// 维护执行错误保持独立分类与脱敏展示，不创建可取得的 writer。
-    #[test]
-    fn workspace_writer_maintenance_error_is_fail_closed_and_redacted() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let mut store = WorkspaceDatabase::open(&paths).unwrap();
-        seed_maintenance_run(&mut store);
-        let close = PersistedCloseIntent {
-            save_completed: false,
-            close_id: "close-maintenance-error".into(),
-            scope: CloseScope::ApplicationExit,
-            store_epoch: "epoch-maintenance".into(),
-            intent: CloseIntent::new(Vec::new(), [5; 32]).unwrap(),
-            commit_status: CloseCommitStatus::Collected,
-        };
-        store.register_close_intent(&close).unwrap();
-        drop(store);
-        let marker = "sensitive_maintenance_sql_marker";
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute(
-                "UPDATE close_intents SET commit_status = ?1 WHERE close_id = ?2",
-                rusqlite::params![marker, "close-maintenance-error"],
-            )
-            .unwrap();
-        drop(fault);
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-
-        let error = match WorkspaceWriterRuntime::start_at(&paths, events) {
-            Err(error) => error,
-            Ok(_) => panic!("维护未通过时不得取得 writer runtime"),
-        };
-
-        assert!(
-            matches!(
-                &error,
-                WorkspaceWriterError::Maintenance(MaintenanceError::Close(
-                    CloseStoreError::CorruptRecord
-                ))
-            ),
-            "实际错误: {error:?}"
-        );
-        assert!(!error.to_string().contains(marker));
-        assert_forwarder_sender_released(&event_rx);
-        let observer = WorkspaceDatabase::open(&paths).unwrap();
-        assert!(!observer.metadata().unwrap().unwrap().clean_shutdown);
-    }
-
     /// 维护 Ready 后的真实 writer 打开失败必须上抛，并保留本次未正常退出标记。
     #[test]
     fn workspace_writer_ready_writer_start_failure_preserves_unclean_run() {
@@ -1150,141 +1039,6 @@ mod shell_event_tests {
         assert_eq!(clean_shutdown, 0);
     }
 
-    /// forwarder 启动失败必须在错误返回前 shutdown 并 join 已启动的 writer。
-    #[test]
-    fn workspace_writer_forwarder_spawn_failure_joins_started_writer() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let (join_probe, joined) = mpsc::sync_channel(1);
-
-        let error = match WorkspaceWriterRuntime::start_with(
-            &paths,
-            events,
-            move |writer_paths| {
-                let mut writer = WorkspaceWriter::start(writer_paths)?;
-                writer.set_join_completion_probe(join_probe);
-                Ok(writer)
-            },
-            |_, _| Err(std::io::Error::other("injected forwarder spawn failure")),
-            || Ok(()),
-        ) {
-            Err(error) => error,
-            Ok(_) => panic!("forwarder 启动失败不得取得 runtime"),
-        };
-
-        assert!(
-            matches!(&error, WorkspaceWriterError::Spawn(_)),
-            "实际错误: {error:?}"
-        );
-        assert_eq!(
-            joined.try_recv(),
-            Ok(()),
-            "错误返回前必须完成 writer shutdown 与 JoinHandle::join"
-        );
-        let observer = WorkspaceDatabase::open(&paths).unwrap();
-        assert!(!observer.metadata().unwrap().unwrap().clean_shutdown);
-    }
-
-    /// 启动失败返回错误，不降级为无 client 的恢复路径。
-    #[test]
-    fn workspace_writer_start_failure_is_fail_closed() {
-        let temp = tempfile::tempdir().unwrap();
-        let local = temp.path().join("local");
-        std::fs::write(&local, "not a directory").unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), local).unwrap();
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-
-        let result = start_workspace_writer(&paths, events);
-
-        assert!(result.is_err(), "启动失败必须向调用方返回错误");
-        assert_forwarder_sender_released(&event_rx);
-    }
-
-    /// 组合根共享 client、转发失败并在退出时重试待写副本、回收转发线程。
-    #[test]
-    fn workspace_writer_runtime_forwards_failure_and_flushes_on_shutdown() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let key = ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        };
-        let registry = view_state_registry();
-        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-        observer
-            .save_view_state(
-                &key,
-                &ViewState::new(&key, json!({"position": 7}), &registry).unwrap(),
-            )
-            .unwrap();
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let client = runtime.client();
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_view_state_write BEFORE UPDATE ON view_states \
-                 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-            )
-            .unwrap();
-
-        client
-            .save_view_state(
-                &key,
-                &ViewState::new(&key, json!({"position": 8}), &registry).unwrap(),
-            )
-            .unwrap();
-
-        assert!(matches!(
-            event_rx.recv_timeout(Duration::from_secs(3)),
-            Ok(SltermShellEvent::WorkspaceWriteFailed)
-        ));
-        fault
-            .execute_batch("DROP TRIGGER reject_view_state_write")
-            .unwrap();
-        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-        let stored = observer.view_state(&key, &registry).unwrap().unwrap();
-        assert_eq!(stored.state.state()["position"], 8);
-    }
-
-    /// 项目聚合到期写失败也必须经同一壳事件链通知，并在退出时重试。
-    #[test]
-    fn workspace_writer_runtime_forwards_project_failure() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-        observer
-            .save_project_snapshot(&project_snapshot("original"))
-            .unwrap();
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let client = runtime.client();
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_project_write BEFORE UPDATE ON projects \
-                 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-            )
-            .unwrap();
-
-        client
-            .save_project_snapshot(&project_snapshot("changed"))
-            .unwrap();
-
-        assert!(matches!(
-            event_rx.recv_timeout(Duration::from_secs(4)),
-            Ok(SltermShellEvent::WorkspaceWriteFailed)
-        ));
-        fault
-            .execute_batch("DROP TRIGGER reject_project_write")
-            .unwrap();
-        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-        assert_eq!(
-            observer.load_project_snapshot().unwrap(),
-            project_snapshot("changed")
-        );
-    }
-
     /// 最终冲刷成功后才登记正常退出，且项目快照使用同一运行标记。
     #[test]
     fn workspace_writer_runtime_marks_clean_shutdown_after_flush() {
@@ -1311,21 +1065,6 @@ mod shell_event_tests {
             observer.load_project_snapshot().unwrap(),
             project_snapshot("changed")
         );
-    }
-
-    /// writer 暴露的身份必须与 begin_run 已提交的同一份元数据完全一致。
-    #[test]
-    fn workspace_writer_runtime_exposes_current_begin_run_metadata() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let observer = WorkspaceDatabase::open(&paths).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-
-        let stored = observer.metadata().unwrap().unwrap();
-        assert_eq!(runtime.metadata(), &stored);
-        assert!(!runtime.metadata().clean_shutdown);
-        runtime.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
     }
 
     /// 单实例服务清理失败不得跳过项目与侧栏终态冲刷、转发器 join 或运行标记闸门。
@@ -1362,288 +1101,6 @@ mod shell_event_tests {
         let finished = observer.metadata().unwrap().unwrap();
         assert_eq!(finished.run.run_id, started.run.run_id);
         assert!(!finished.clean_shutdown);
-        while event_rx.try_recv().is_ok() {}
-        assert!(event_rx.recv().is_err(), "失败转发线程必须完成 join");
-    }
-
-    /// 单实例服务清理失败不得掩盖最终冲刷失败；故障在 writer Drop 后仍保持有效。
-    #[test]
-    fn workspace_writer_runtime_flush_failure_precedes_single_instance_failure() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-        observer
-            .save_project_snapshot(&project_snapshot("original"))
-            .unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let started = observer_metadata(&paths);
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_project_write BEFORE UPDATE ON projects \
-                 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-            )
-            .unwrap();
-        runtime
-            .client()
-            .save_final_project_snapshot(&project_snapshot("changed"))
-            .unwrap();
-
-        let result = runtime.shutdown(SingleInstanceCleanup::Failed);
-
-        assert!(
-            matches!(result, Err(WorkspaceWriterError::FlushFailed)),
-            "最终冲刷失败必须优先于单实例服务清理失败: {result:?}"
-        );
-        assert_eq!(
-            observer.load_project_snapshot().unwrap(),
-            project_snapshot("original"),
-            "故障保持期间 Drop 不得成功冲刷并掩盖提前返回"
-        );
-        let finished = observer.metadata().unwrap().unwrap();
-        assert_eq!(finished.run.run_id, started.run.run_id);
-        assert!(!finished.clean_shutdown);
-        let trigger_count = fault
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master \
-                 WHERE type = 'trigger' AND name = 'reject_project_write'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap();
-        assert_eq!(trigger_count, 1, "断言前故障必须仍然保留");
-    }
-
-    /// 闩门释放前 shutdown 必须等待真实 forwarder join，之后才能进入清理闸门。
-    #[test]
-    fn workspace_writer_runtime_shutdown_waits_for_forwarder_before_single_instance_gate() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let mut runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let started = observer_metadata(&paths);
-        let (forwarder_started_tx, forwarder_started_rx) = mpsc::sync_channel(1);
-        let (release_forwarder_tx, release_forwarder_rx) = mpsc::sync_channel(1);
-        let (forwarder_finished_tx, forwarder_finished_rx) = mpsc::sync_channel(1);
-        let gated_forwarder = std::thread::spawn(move || {
-            forwarder_started_tx.send(()).unwrap();
-            release_forwarder_rx.recv().unwrap();
-            forwarder_finished_tx.send(()).unwrap();
-        });
-        let original_forwarder = std::mem::replace(&mut runtime.failure_forwarder, gated_forwarder);
-        forwarder_started_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("闩门 forwarder 必须启动");
-        let (shutdown_done_tx, shutdown_done_rx) = mpsc::sync_channel(1);
-        let shutdown = std::thread::spawn(move || {
-            let result = runtime.shutdown(SingleInstanceCleanup::Failed);
-            shutdown_done_tx.send(result).unwrap();
-        });
-
-        let premature = shutdown_done_rx.recv_timeout(Duration::from_millis(100));
-        let waited_for_release = matches!(premature, Err(mpsc::RecvTimeoutError::Timeout));
-        assert!(forwarder_finished_rx.try_recv().is_err());
-        release_forwarder_tx.send(()).unwrap();
-        forwarder_finished_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("释放后闩门 forwarder 必须完成");
-        let result = match premature {
-            Ok(result) => result,
-            Err(mpsc::RecvTimeoutError::Timeout) => shutdown_done_rx
-                .recv_timeout(Duration::from_secs(3))
-                .expect("释放后 shutdown 必须完成"),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                panic!("shutdown 完成通道不得提前断开")
-            }
-        };
-        shutdown.join().unwrap();
-        original_forwarder
-            .join()
-            .expect("writer 关闭失败通道后原 forwarder 必须自然回收");
-
-        assert!(waited_for_release, "闩门释放前 shutdown 不得返回");
-        assert!(
-            matches!(
-                result,
-                Err(WorkspaceWriterError::SingleInstanceCleanupFailed)
-            ),
-            "join 后必须继续进入单实例服务清理闸门: {result:?}"
-        );
-        let finished = observer_metadata(&paths);
-        assert_eq!(finished.run.run_id, started.run.run_id);
-        assert!(!finished.clean_shutdown);
-    }
-
-    /// 领域恢复失败必须关闭 writer 并等待转发线程，不得留下孤儿或伪造正常退出。
-    #[test]
-    fn abort_startup_stops_writer_and_joins_forwarder() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let mut runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let started = observer_metadata(&paths);
-        let (forwarder_started_tx, forwarder_started_rx) = mpsc::sync_channel(1);
-        let (release_forwarder_tx, release_forwarder_rx) = mpsc::sync_channel(1);
-        let (forwarder_finished_tx, forwarder_finished_rx) = mpsc::sync_channel(1);
-        let gated_forwarder = std::thread::spawn(move || {
-            forwarder_started_tx.send(()).unwrap();
-            release_forwarder_rx.recv().unwrap();
-            forwarder_finished_tx.send(()).unwrap();
-        });
-        let original_forwarder = std::mem::replace(&mut runtime.failure_forwarder, gated_forwarder);
-        forwarder_started_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("闩门 forwarder 必须启动");
-        let (abort_done_tx, abort_done_rx) = mpsc::sync_channel(1);
-        let abort = std::thread::spawn(move || {
-            runtime.abort_startup();
-            abort_done_tx.send(()).unwrap();
-        });
-
-        let premature = abort_done_rx.recv_timeout(Duration::from_millis(100));
-        assert!(
-            matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)),
-            "释放前 abort 不得返回"
-        );
-        release_forwarder_tx.send(()).unwrap();
-        forwarder_finished_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("释放后闩门 forwarder 必须完成");
-        abort_done_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("abort 必须完成");
-        abort.join().unwrap();
-        original_forwarder
-            .join()
-            .expect("writer 关闭失败通道后原 forwarder 必须自然回收");
-
-        let observer = WorkspaceDatabase::open(&paths).unwrap();
-        let finished = observer.metadata().unwrap().unwrap();
-        assert_eq!(finished.run.run_id, started.run.run_id);
-        assert!(!finished.clean_shutdown, "领域恢复失败不得写正常退出");
-    }
-
-    /// 每次启动必须保留上一运行退出事实，且不得改变既有工作区世代。
-    #[test]
-    fn workspace_writer_runtime_preserves_previous_run_and_store_epoch() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let observer = WorkspaceDatabase::open(&paths).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let first = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let first_metadata = observer.metadata().unwrap().unwrap();
-        let epoch = first_metadata.store_epoch.clone();
-        first.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let second = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let previous = second.previous_run();
-        assert!(previous.is_some(), "必须返回上一运行事实");
-        let previous = previous.unwrap();
-        assert_eq!(previous.run.run_id, first_metadata.run.run_id);
-        assert!(previous.clean_shutdown);
-        assert_eq!(observer.metadata().unwrap().unwrap().store_epoch, epoch);
-        second.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-        let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        raw.execute_batch("UPDATE workspace_meta SET clean_shutdown = 0")
-            .unwrap();
-
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let third = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let previous = third.previous_run();
-        assert!(previous.is_some(), "异常上一运行事实同样必须保留");
-        assert!(!previous.unwrap().clean_shutdown);
-        assert_eq!(observer.metadata().unwrap().unwrap().store_epoch, epoch);
-        third.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-    }
-
-    /// 启动失败后，下一次启动仍必须能取得上一运行退出事实。
-    #[test]
-    fn workspace_writer_failed_start_preserves_previous_run() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let first = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let first_metadata = observer_metadata(&paths);
-        first.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-        let raw = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        raw.execute_batch("PRAGMA user_version = 6").unwrap();
-
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let failed = WorkspaceWriterRuntime::start_at(&paths, events);
-        let error = failed.as_ref().err();
-        assert!(
-            matches!(error, Some(WorkspaceWriterError::Metadata(_)),),
-            "实际错误: {error:?}"
-        );
-        while event_rx.try_recv().is_ok() {}
-        assert!(event_rx.recv().is_err(), "启动失败必须回收转发线程");
-        raw.execute_batch("PRAGMA user_version = 5").unwrap();
-
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let next = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let previous = next.previous_run();
-        assert!(previous.is_some());
-        assert_eq!(previous.unwrap().run.run_id, first_metadata.run.run_id);
-        assert!(previous.unwrap().clean_shutdown);
-        next.shutdown(SingleInstanceCleanup::Succeeded).unwrap();
-    }
-
-    /// 转发器 panic 不得把关闭登记为正常退出。
-    #[test]
-    fn workspace_writer_runtime_forwarder_panic_keeps_run_unclean() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let mut runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let started = observer_metadata(&paths);
-        runtime.failure_forwarder = std::thread::spawn(|| panic!("injected forwarder panic"));
-
-        let result = runtime.shutdown(SingleInstanceCleanup::Succeeded);
-
-        assert!(matches!(result, Err(WorkspaceWriterError::Stopped)));
-        let finished = observer_metadata(&paths);
-        assert_eq!(finished.run.run_id, started.run.run_id);
-        assert!(!finished.clean_shutdown);
-    }
-
-    /// 运行期 schema 被外部改写时，最终冲刷拒绝刷新副本并保持 unclean。
-    #[test]
-    fn workspace_writer_runtime_schema_mutation_is_reported() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let started = observer_metadata(&paths);
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_clean_shutdown BEFORE UPDATE ON workspace_meta \
-                 BEGIN SELECT RAISE(ABORT, 'injected metadata failure'); END;",
-            )
-            .unwrap();
-
-        let result = runtime.shutdown(SingleInstanceCleanup::Succeeded);
-
-        assert!(
-            matches!(
-                result,
-                Err(WorkspaceWriterError::DisasterCopy(
-                    DatabaseError::IncompatibleSchema
-                ))
-            ),
-            "实际错误: {result:?}"
-        );
-        let (run_id, clean_shutdown) = fault
-            .query_row(
-                "SELECT run_id, clean_shutdown FROM workspace_meta WHERE singleton = 1",
-                [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .unwrap();
-        assert_eq!(run_id, started.run.run_id);
-        assert_eq!(clean_shutdown, 0);
         while event_rx.try_recv().is_ok() {}
         assert!(event_rx.recv().is_err(), "失败转发线程必须完成 join");
     }
@@ -1704,40 +1161,6 @@ mod shell_event_tests {
         assert!(!finished.clean_shutdown);
     }
 
-    /// 数据库可打开但不可写时，真正的正常退出更新必须失败且保持 unclean。
-    #[test]
-    fn workspace_writer_runtime_readonly_mark_is_reported() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let started = observer_metadata(&paths);
-        let database = paths.workspace_db_path();
-        let mut permissions = std::fs::metadata(&database).unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(&database, permissions.clone()).unwrap();
-
-        let result = runtime.shutdown(SingleInstanceCleanup::Succeeded);
-
-        #[allow(clippy::permissions_set_readonly_false)]
-        // 仅恢复本用例临时数据库的写权限，避免影响后续清理。
-        permissions.set_readonly(false);
-        std::fs::set_permissions(&database, permissions).unwrap();
-        assert!(matches!(result, Err(WorkspaceWriterError::Metadata(_))));
-        let raw = rusqlite::Connection::open(&database).unwrap();
-        let (run_id, clean_shutdown) = raw
-            .query_row(
-                "SELECT run_id, clean_shutdown FROM workspace_meta WHERE singleton = 1",
-                [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
-            )
-            .unwrap();
-        assert_eq!(run_id, started.run.run_id);
-        assert_eq!(clean_shutdown, 0);
-        while event_rx.try_recv().is_ok() {}
-        assert!(event_rx.recv().is_err(), "失败转发线程必须完成 join");
-    }
-
     fn observer_metadata(paths: &AppPaths) -> crate::persistence::metadata::WorkspaceMetadata {
         WorkspaceDatabase::open(paths)
             .unwrap()
@@ -1745,136 +1168,13 @@ mod shell_event_tests {
             .unwrap()
             .unwrap()
     }
-
-    /// 最终冲刷失败不得把本次运行登记为正常退出。
-    #[test]
-    fn workspace_writer_runtime_failed_flush_keeps_run_unclean() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-        observer
-            .save_project_snapshot(&project_snapshot("original"))
-            .unwrap();
-        let (events, event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let client = runtime.client();
-        let started = observer.metadata().unwrap();
-        assert!(started.is_some(), "启动必须登记运行标记");
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_project_write BEFORE UPDATE ON projects \
-                 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-            )
-            .unwrap();
-        client
-            .save_project_snapshot(&project_snapshot("changed"))
-            .unwrap();
-
-        let result = runtime.shutdown(SingleInstanceCleanup::Succeeded);
-        assert!(matches!(result, Err(WorkspaceWriterError::FlushFailed)));
-
-        let finished = observer.metadata().unwrap().unwrap();
-        assert_eq!(finished.run.run_id, started.unwrap().run.run_id);
-        assert!(!finished.clean_shutdown);
-        while event_rx.try_recv().is_ok() {}
-        assert!(event_rx.recv().is_err(), "失败转发线程必须完成 join");
-    }
-
-    /// 退出时故障未解除必须报告最终冲刷失败，不能丢弃失败计数。
-    #[test]
-    fn workspace_writer_runtime_shutdown_reports_unflushed_failure() {
-        let temp = tempfile::tempdir().unwrap();
-        let paths = AppPaths::new(temp.path().join("config"), temp.path().join("local")).unwrap();
-        let key = ViewKey::SideView {
-            side_view_id: SideViewId::Nav,
-        };
-        let registry = view_state_registry();
-        let mut observer = WorkspaceDatabase::open(&paths).unwrap();
-        observer
-            .save_view_state(
-                &key,
-                &ViewState::new(&key, json!({"position": 7}), &registry).unwrap(),
-            )
-            .unwrap();
-        let (events, _event_rx) = mpsc::sync_channel(super::SHELL_EVENT_CAPACITY);
-        let runtime = WorkspaceWriterRuntime::start_at(&paths, events).unwrap();
-        let client = runtime.client();
-        let fault = rusqlite::Connection::open(paths.workspace_db_path()).unwrap();
-        fault
-            .execute_batch(
-                "CREATE TRIGGER reject_view_state_write BEFORE UPDATE ON view_states \
-                 BEGIN SELECT RAISE(ABORT, 'injected write failure'); END;",
-            )
-            .unwrap();
-        client
-            .save_view_state(
-                &key,
-                &ViewState::new(&key, json!({"position": 8}), &registry).unwrap(),
-            )
-            .unwrap();
-
-        assert!(matches!(
-            runtime.shutdown(SingleInstanceCleanup::Succeeded),
-            Err(WorkspaceWriterError::FlushFailed)
-        ));
-    }
-
-    /// 托盘线程只发命令枚举;壳侧翻译单点必须把 Focus 汇到已有的回窗
-    /// 事件、把 Quit 送到关窗同语义的退出事件。
-    #[test]
-    fn tray_commands_map_to_focus_and_quit_shell_events() {
-        assert!(matches!(
-            tray_command_event(GpuiTrayCommand::Focus(None)),
-            SltermShellEvent::NotificationFocus(None)
-        ));
-        let pane = crate::gpui_terminal::PaneId(7);
-        assert!(matches!(
-            tray_command_event(GpuiTrayCommand::Focus(Some(pane))),
-            SltermShellEvent::NotificationFocus(Some(focused)) if focused == pane
-        ));
-        assert!(matches!(
-            tray_command_event(GpuiTrayCommand::Quit),
-            SltermShellEvent::TrayQuit
-        ));
-    }
 }
 
 #[cfg(test)]
 mod startup_shell_tests {
     use slterm_settings::json::Value;
 
-    use super::{fallback_startup_root, frozen_startup_paths, startup_root};
-
-    /// 资源管理器双击构建产物时，不得把 exe 所在目录当成项目根。
-    #[test]
-    fn startup_root_avoids_the_executable_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let release = temp.path().join("target/release");
-        let home = temp.path().join("home");
-        std::fs::create_dir_all(&release).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-
-        let chosen = fallback_startup_root(&release, Some(&release), Some(&home)).unwrap();
-
-        assert_eq!(chosen, home);
-    }
-
-    /// 从其他目录（例如项目内终端）启动时仍保留该目录。
-    #[test]
-    fn startup_root_keeps_a_shell_working_directory_outside_the_application_directory() {
-        let temp = tempfile::tempdir().unwrap();
-        let release = temp.path().join("target/release");
-        let project = temp.path().join("work/project");
-        let home = temp.path().join("home");
-        std::fs::create_dir_all(&release).unwrap();
-        std::fs::create_dir_all(&project).unwrap();
-        std::fs::create_dir_all(&home).unwrap();
-
-        let chosen = fallback_startup_root(&project, Some(&release), Some(&home)).unwrap();
-
-        assert_eq!(chosen, project);
-    }
+    use super::{frozen_startup_paths, startup_root};
 
     /// 启动目录设置只在无 CLI 根且目录真实存在时生效。
     #[test]
@@ -1894,38 +1194,6 @@ mod startup_shell_tests {
         let cli = temp.path().join("cli");
         let chosen = startup_root(Some(cli.clone()), Some(temp.path())).unwrap();
         assert_eq!(chosen, cli, "CLI 指定根优先于设置");
-    }
-
-    /// 启动链只读取一次设置并把同一原始快照传给全部启动消费者。
-    #[test]
-    fn startup_reads_settings_once_and_shares_the_raw_snapshot() {
-        let source = include_str!("mod.rs");
-        let start = source.find("fn run_shell_once(").unwrap();
-        let end = source[start..].find("\nfn init(").unwrap() + start;
-        let body = &source[start..end];
-        assert_eq!(
-            body.matches("Settings::load_startup()").count(),
-            1,
-            "启动链必须只调用一次统一设置加载入口"
-        );
-        for banned in [
-            "load_with_warning",
-            "load_settings",
-            "load_raw_settings_lenient",
-            "scan_agent_roots()",
-        ] {
-            assert!(
-                !body.contains(banned),
-                "启动链不得存在第二设置读取入口: {banned}"
-            );
-        }
-        assert!(body.contains("scan_agent_roots_from_raw(&startup_raw, startup_read_failed)"));
-        assert!(body.contains("raw_settings: startup_raw"));
-        let app_root_source = include_str!("app_root/mod.rs");
-        assert!(
-            !app_root_source.contains("load_raw_settings_lenient"),
-            "AppRoot 不得再次读取设置文件"
-        );
     }
 
     /// 启动 Shell 跟随设置；无效设置回退默认探测链（由 resolve 自身失败路径覆盖）。

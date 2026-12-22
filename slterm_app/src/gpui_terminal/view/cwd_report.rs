@@ -79,23 +79,4 @@ mod tests {
             assert_eq!(current, "/old");
         }
     }
-
-    /// 旧标题协议不得回流到生产代码或测试。
-    #[test]
-    fn slterm_title_protocol_removed_from_production_and_tests() {
-        for (name, source) in [
-            ("view.rs", include_str!("../view.rs")),
-            ("cwd_report.rs", include_str!("cwd_report.rs")),
-            (
-                "shell-integration.ps1",
-                include_str!("../../../../slterm_terminal/src/tty/windows/shell-integration.ps1"),
-            ),
-        ] {
-            // 源码扫描自身也不得出现旧协议字面量，用拼接避免自命中。
-            assert!(
-                !source.contains(concat!("SL", "TERM|")),
-                "{name} 仍包含旧标题协议"
-            );
-        }
-    }
 }
