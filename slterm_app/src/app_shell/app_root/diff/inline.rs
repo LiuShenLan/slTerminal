@@ -16,16 +16,7 @@ use crate::app_shell::config::Settings;
 use crate::app_shell::text_view::capture_color;
 use crate::i18n::Message;
 
-#[cfg(all(test, feature = "gpui-test-support"))]
-thread_local! {
-    /// 行内模式实际构造的着色 run：文本、前景色与行内背景。
-    static INLINE_RUNS: std::cell::RefCell<Vec<(String, Hsla, Option<Hsla>)>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
 pub(super) fn inline_body(view: &DiffView, cx: &Context<'_, DiffView>) -> AnyElement {
-    #[cfg(all(test, feature = "gpui-test-support"))]
-    INLINE_RUNS.with(|runs| runs.borrow_mut().clear());
     let language = cx.global::<Settings>().language;
     let rows = view.inline_rows();
     let mono = cx.theme().mono_font_family.clone();
@@ -192,12 +183,6 @@ fn inline_line_runs(
             .iter()
             .any(|range| range.start <= start && end <= range.end)
             .then_some(inline_background);
-        #[cfg(all(test, feature = "gpui-test-support"))]
-        INLINE_RUNS.with(|painted| {
-            painted
-                .borrow_mut()
-                .push((text[start..end].to_owned(), color, background_color));
-        });
         runs.push(TextRun {
             len: end - start,
             font: font.clone(),
@@ -228,6 +213,3 @@ fn number_slot(line: Option<usize>) -> AnyElement {
         .child(line.map(|line| (line + 1).to_string()).unwrap_or_default())
         .into_any_element()
 }
-
-#[cfg(all(test, feature = "gpui-test-support"))]
-impl DiffView {}

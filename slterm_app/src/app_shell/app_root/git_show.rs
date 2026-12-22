@@ -34,6 +34,43 @@ pub(crate) enum GitShowEvent {
 
 impl EventEmitter<GitShowEvent> for GitShowView {}
 
+/// 固定只读文本的语法树；Diff 两侧、冲突快照与固定 HEAD 共用同一构造。
+pub(super) fn fixed_syntax(
+    language: LanguageId,
+    text: &str,
+) -> Option<Rc<RefCell<DocumentSyntax>>> {
+    DocumentSyntax::fixed(language, ropey::Rope::from_str(text), 0)
+        .map(|syntax| Rc::new(RefCell::new(syntax)))
+}
+
+/// 固定只读文本视图：不可编辑、不可持久化，只承载快照正文与语法。
+pub(super) fn fixed_text_view(
+    cx: &mut impl gpui::AppContext,
+    text: &str,
+    document_id: DocumentId,
+    text_state: TextStateId,
+    language: LanguageId,
+) -> Entity<DocumentTextView> {
+    let syntax = fixed_syntax(language, text);
+    cx.new(|cx| {
+        DocumentTextView::fixed(
+            DocumentTextSnapshot {
+                text: ropey::Rope::from_str(text),
+                revision: 0,
+                text_state,
+                read_only: true,
+                manual_read_only: false,
+                inherently_read_only: true,
+                encoding: slterm_document::TextEncoding::default(),
+            },
+            document_id,
+            language,
+            syntax,
+            cx,
+        )
+    })
+}
+
 enum GitShowBody {
     Loading,
     Text(Entity<DocumentTextView>),
@@ -89,10 +126,17 @@ impl GitShowView {
         }
     }
 
+    fn text_body(&self) -> Option<&Entity<DocumentTextView>> {
+        match &self.body {
+            GitShowBody::Text(view) => Some(view),
+            _ => None,
+        }
+    }
+
     /// HEAD 侧行标只由 Diff 复合视图注入，点击回报 Head 侧别。
     pub(crate) fn set_git_marks(&mut self, marks: Vec<GitMark>, cx: &mut Context<'_, Self>) {
         self.git_marks = marks;
-        if let GitShowBody::Text(view) = &self.body {
+        if let Some(view) = self.text_body() {
             let marks = self.git_marks.clone();
             view.update(cx, |view, cx| view.set_git_marks(marks, cx));
         }
@@ -105,7 +149,7 @@ impl GitShowView {
         cx: &mut Context<'_, Self>,
     ) {
         self.diff_decorations = decorations;
-        if let GitShowBody::Text(view) = &self.body {
+        if let Some(view) = self.text_body() {
             let decorations = self.diff_decorations.clone();
             view.update(cx, |view, cx| view.set_diff_decorations(decorations, cx));
         }
@@ -136,9 +180,8 @@ impl GitShowView {
             .for_path(Path::new(snapshot.path.as_str()))
             .unwrap_or(LanguageId::PlainText);
         let language = self.language_override.unwrap_or(automatic_language);
-        let syntax = DocumentSyntax::fixed(language, ropey::Rope::from_str(text), 0)
-            .map(|syntax| Rc::new(RefCell::new(syntax)));
-        if let GitShowBody::Text(view) = &self.body {
+        let syntax = fixed_syntax(language, text.as_ref());
+        if let Some(view) = self.text_body() {
             view.update(cx, |view, cx| view.apply_fixed_syntax(syntax, language, cx));
         }
     }
@@ -150,7 +193,7 @@ impl GitShowView {
         cx: &mut Context<'_, Self>,
     ) {
         self.diff_placeholders = anchors;
-        if let GitShowBody::Text(view) = &self.body {
+        if let Some(view) = self.text_body() {
             let anchors = self.diff_placeholders.clone();
             view.update(cx, |view, cx| view.set_diff_placeholders(anchors, cx));
         }
@@ -158,7 +201,7 @@ impl GitShowView {
 
     pub(crate) fn lock_wrap(&mut self, cx: &mut Context<'_, Self>) {
         self.wrap_locked = true;
-        if let GitShowBody::Text(view) = &self.body {
+        if let Some(view) = self.text_body() {
             view.update(cx, |view, cx| view.lock_wrap(cx));
         }
     }
@@ -191,10 +234,8 @@ impl GitShowView {
         line: usize,
         cx: &App,
     ) -> Vec<(std::ops::Range<usize>, String)> {
-        match &self.body {
-            GitShowBody::Text(view) => view.read(cx).syntax_spans_for_line(line),
-            _ => Vec::new(),
-        }
+        self.text_body()
+            .map_or_else(Vec::new, |view| view.read(cx).syntax_spans_for_line(line))
     }
 
     pub(crate) fn begin_load(&mut self) -> u64 {
@@ -249,25 +290,7 @@ impl GitShowView {
         let language = self.language_override.unwrap_or(automatic_language);
         self.body = match snapshot.content() {
             GitShowContent::Text { text } => {
-                let syntax = DocumentSyntax::fixed(language, ropey::Rope::from_str(text), 0)
-                    .map(|syntax| Rc::new(RefCell::new(syntax)));
-                let editor = cx.new(|cx| {
-                    DocumentTextView::fixed(
-                        DocumentTextSnapshot {
-                            text: ropey::Rope::from_str(text),
-                            revision: 0,
-                            text_state,
-                            read_only: true,
-                            manual_read_only: false,
-                            inherently_read_only: true,
-                            encoding: slterm_document::TextEncoding::default(),
-                        },
-                        document_id,
-                        language,
-                        syntax,
-                        cx,
-                    )
-                });
+                let editor = fixed_text_view(cx, text.as_ref(), document_id, text_state, language);
                 editor.update(cx, |editor, _| editor.share_focus(self.focus.clone()));
                 editor.update(cx, |editor, _| {
                     editor.set_diff_line_side(DiffLineSide::Head)
@@ -362,14 +385,14 @@ impl GitShowView {
     }
 
     pub(crate) fn reveal_line(&mut self, line: usize, cx: &mut App) {
-        if let GitShowBody::Text(view) = &self.body {
+        if let Some(view) = self.text_body() {
             view.update(cx, |view, cx| view.reveal_line(line, cx));
         }
     }
 
     /// 并排 Diff 的对侧滚动：只改固定版本视口。
     pub(crate) fn set_scroll_line_from_peer(&mut self, line: usize, cx: &mut App) {
-        if let GitShowBody::Text(view) = &self.body {
+        if let Some(view) = self.text_body() {
             view.update(cx, |view, cx| view.set_scroll_line_from_peer(line, cx));
         }
     }
@@ -380,7 +403,7 @@ impl GitShowView {
         ranges: Vec<std::ops::Range<usize>>,
         cx: &mut App,
     ) {
-        if let GitShowBody::Text(view) = &self.body {
+        if let Some(view) = self.text_body() {
             view.update(cx, |view, cx| view.set_diff_collapsed_ranges(ranges, cx));
         }
     }
@@ -408,9 +431,8 @@ impl GitShowView {
         matches!(self.body, GitShowBody::Error)
     }
 
-    fn message(&self, message: Message, open: bool, cx: &mut Context<'_, Self>) -> AnyElement {
-        let language = cx.global::<Settings>().language;
-        let mut view = div()
+    fn message_frame(&self, cx: &Context<'_, Self>) -> gpui::Div {
+        div()
             .size_full()
             .flex()
             .flex_col()
@@ -420,7 +442,11 @@ impl GitShowView {
             .track_focus(&self.focus)
             .bg(cx.theme().background)
             .text_color(cx.theme().muted_foreground)
-            .child(language.text(message));
+    }
+
+    fn message(&self, message: Message, open: bool, cx: &mut Context<'_, Self>) -> AnyElement {
+        let language = cx.global::<Settings>().language;
+        let mut view = self.message_frame(cx).child(language.text(message));
         if open {
             view = view.child(
                 Button::new("gitshow-open-system")
@@ -437,16 +463,7 @@ impl GitShowView {
     /// 初次读取失败：保留面板并提供重试；重试只重读同一固定版本。
     fn error_message(&self, cx: &mut Context<'_, Self>) -> AnyElement {
         let language = cx.global::<Settings>().language;
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .track_focus(&self.focus)
-            .bg(cx.theme().background)
-            .text_color(cx.theme().muted_foreground)
+        self.message_frame(cx)
             .debug_selector(|| "gitshow-error".to_owned())
             .child(language.text(Message::GitshowReadFailed))
             .child(
@@ -571,6 +588,8 @@ impl super::AppRoot {
         self.ensure_project_snapshot_command_allowed()?;
         self.ensure_project_snapshot_recovery_allowed()?;
         let commit_id = binding.head().clone();
+        let binding_for_load = binding.clone();
+        let path_for_load = path.clone();
         let view_key = slterm_workspace::ViewKey::GitShow {
             project_id,
             repository_binding: Box::new(binding),
@@ -643,20 +662,10 @@ impl super::AppRoot {
         if let Some(candidate) = candidate {
             self.commit_project_snapshot(candidate, cx);
         }
-        let slterm_workspace::ViewKey::GitShow {
-            repository_binding,
-            repo_path,
-            ..
-        } = &view_key
-        else {
-            unreachable!()
-        };
-        let binding = (**repository_binding).clone();
-        let path = repo_path.clone();
         view.update(cx, |view, _| {
-            view.set_request(binding.clone(), path.clone());
+            view.set_request(binding_for_load.clone(), path_for_load.clone());
         });
-        self.schedule_gitshow_load(panel_id, view, binding, path, cx);
+        self.schedule_gitshow_load(panel_id, view, binding_for_load, path_for_load, cx);
         Ok(panel_id)
     }
 
@@ -674,6 +683,33 @@ impl super::AppRoot {
             return;
         };
         self.schedule_gitshow_load(panel_id, view, binding, path, cx);
+    }
+
+    fn spawn_git_task<T: Send + 'static>(
+        &mut self,
+        task_id: super::task_service::TaskId,
+        duplicate_log: &'static str,
+        cx: &mut Context<'_, Self>,
+        work: impl std::future::Future<Output = T> + Send + 'static,
+        settle: impl FnOnce(&mut Self, T, &mut Context<'_, Self>) + 'static,
+    ) {
+        let work = cx.background_executor().spawn(work);
+        let registration = self.tasks.register_with(
+            task_id,
+            super::task_service::CancellationToken::new(),
+            move || {
+                cx.spawn(async move |root, cx| {
+                    let result = work.await;
+                    let _ = root.update(cx, |root, cx| {
+                        settle(root, result, cx);
+                        root.tasks.complete(task_id);
+                    });
+                })
+            },
+        );
+        if registration.is_err() {
+            log::debug!("{duplicate_log}");
+        }
     }
 
     fn schedule_gitshow_load(
@@ -703,23 +739,15 @@ impl super::AppRoot {
             )
         });
         let task_view = view.downgrade();
-        let registration = self.tasks.register_with(
+        self.spawn_git_task(
             task_id,
-            super::task_service::CancellationToken::new(),
-            move || {
-                cx.spawn(async move |root, cx| {
-                    let result = load.await;
-                    let _ = root.update(cx, |root, cx| {
-                        let _ = task_view
-                            .update(cx, |view, cx| view.apply_result(generation, result, cx));
-                        root.tasks.complete(task_id);
-                    });
-                })
+            "gitshow load already scheduled",
+            cx,
+            load,
+            move |_root, result, cx| {
+                let _ = task_view.update(cx, |view, cx| view.apply_result(generation, result, cx));
             },
         );
-        if registration.is_err() {
-            log::debug!("gitshow load already scheduled");
-        }
     }
 
     pub(super) fn gitshow_grants(
@@ -762,25 +790,17 @@ impl super::AppRoot {
         let executor = cx.background_executor().clone();
         let open = executor.spawn(async move { crate::git::open_gitshow_snapshot(&snapshot) });
         let task_view = view.downgrade();
-        let registration = self.tasks.register_with(
+        self.spawn_git_task(
             task_id,
-            super::task_service::CancellationToken::new(),
-            move || {
-                cx.spawn(async move |root, cx| {
-                    let material = open.await;
-                    let _ = root.update(cx, |root, cx| {
-                        if let Ok(material) = material {
-                            let _ =
-                                task_view.update(cx, |view, _| view.set_open_material(material));
-                        }
-                        root.tasks.complete(task_id);
-                    });
-                })
+            "gitshow system open already scheduled",
+            cx,
+            open,
+            move |_root, material, cx| {
+                if let Ok(material) = material {
+                    let _ = task_view.update(cx, |view, _| view.set_open_material(material));
+                }
             },
         );
-        if registration.is_err() {
-            log::debug!("gitshow system open already scheduled");
-        }
     }
 }
 

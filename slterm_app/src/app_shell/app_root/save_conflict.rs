@@ -4,16 +4,13 @@
 //! 动作只回到既有保存 / 外部刷新 / 原生目标选择链，不另建写盘通道。
 
 use crate::app_shell::ui_scale as ui;
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Styled as _, Window, div,
+    AnyElement, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
-use ropey::Rope;
 use slterm_document::{
     DiffInput, DiffSnapshot, DiffWhitespaceMode, DocumentId, LanguageRegistry, TextStateId,
     compute_diff,
@@ -26,9 +23,9 @@ use super::documents::DocumentSaveMode;
 use super::focus_manager::FocusRegistration;
 use super::modal_actions::{ActionFocus, ActionKey};
 use super::task_service::TaskId;
-use crate::app_shell::document_external::DocumentExternalService;
+use crate::app_shell::document_external::{DocumentExternalResult, DocumentExternalService};
 use crate::app_shell::documents::ExistingTargetPolicy;
-use crate::app_shell::text_view::{DocumentSyntax, DocumentTextSnapshot, DocumentTextView};
+use crate::app_shell::text_view::DocumentTextView;
 use crate::i18n::Message;
 
 /// 只读冲突快照：两侧正文是打开时刻的不可变副本，不随源 Document 变化。
@@ -48,6 +45,25 @@ pub(super) struct PendingSaveConflict {
     snapshot_failed: bool,
     action_focus: ActionFocus,
 }
+
+/// 决定按钮顺序：索引与 `activate_conflict_action` 分派一一对应。
+const CONFLICT_ACTIONS: [(&str, Message); 6] = [
+    (
+        "save-conflict-view-diff",
+        Message::EditorSaveConflictViewDiff,
+    ),
+    (
+        "save-conflict-overwrite",
+        Message::EditorSaveConflictOverwrite,
+    ),
+    ("save-conflict-save-as", Message::EditorSaveAs),
+    ("save-conflict-reload", Message::EditorSaveConflictReload),
+    (
+        "save-conflict-keep-local",
+        Message::EditorSaveConflictKeepLocal,
+    ),
+    ("save-conflict-cancel", Message::EditorCancel),
+];
 
 impl AppRoot {
     /// 打开冲突决定面；同一 Document 重复请求只还焦。
@@ -129,14 +145,7 @@ impl AppRoot {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Result<(), AppRootError> {
-        let Some(host) = self.save_conflict.take() else {
-            return Ok(());
-        };
-        // 快照任务随决定面收合取消，迟到回执不得回填已关闭的界面。
-        self.tasks
-            .cancel(TaskId::ConflictSnapshot(host.document_id));
-        self.close_modal_focus(&host.registration, window, cx)?;
-        Ok(())
+        self.take_save_conflict(window, cx).map(|_| ())
     }
 
     fn take_save_conflict(
@@ -147,6 +156,7 @@ impl AppRoot {
         let Some(host) = self.save_conflict.take() else {
             return Ok(None);
         };
+        // 快照任务随决定面收合取消，迟到回执不得回填已关闭的界面。
         self.tasks
             .cancel(TaskId::ConflictSnapshot(host.document_id));
         self.close_modal_focus(&host.registration, window, cx)?;
@@ -243,34 +253,27 @@ impl AppRoot {
             .external_request(document_id, self.current_authorization_generation())
             .ok()
         else {
-            if let Some(host) = self.save_conflict.as_mut() {
-                host.snapshot_loading = false;
-                host.snapshot_failed = true;
-            }
+            self.fail_conflict_snapshot(None);
             cx.notify();
             return;
         };
         let grants = self.document_read_grants(document_id);
-        let executor = cx.background_executor().clone();
         let task_id = TaskId::ConflictSnapshot(document_id);
         let registration = self.tasks.register_with_new(task_id, move || {
-            let reading = executor.spawn(async move {
-                let current = crate::app_shell::authorization::current_generation();
-                DocumentExternalService::default().refresh_request(request, &grants, current)
-            });
+            let reading = Self::spawn_external_refresh(cx, request, grants);
             cx.spawn(async move |this, cx| {
                 let result = reading.await;
                 let _ = this.update(cx, |root, cx| {
                     root.tasks.complete(task_id);
                     let disk = match result {
-                        Ok(Some(crate::app_shell::document_external::DocumentExternalResult {
+                        Ok(Some(DocumentExternalResult {
                             change:
                                 slterm_document::DocumentExternalChange::Reload {
                                     disk_baseline, ..
                                 },
                             ..
                         })) => Some(disk_baseline),
-                        Ok(Some(crate::app_shell::document_external::DocumentExternalResult {
+                        Ok(Some(DocumentExternalResult {
                             change:
                                 slterm_document::DocumentExternalChange::Conflict { conflict, .. },
                             ..
@@ -291,24 +294,36 @@ impl AppRoot {
                             cx,
                         ),
                         None => {
-                            if let Some(host) = root.save_conflict.as_mut()
-                                && host.document_id == document_id
-                            {
-                                host.snapshot_loading = false;
-                                host.snapshot_failed = true;
-                            }
+                            root.fail_conflict_snapshot(Some(document_id));
                             cx.notify();
                         }
                     }
                 });
             })
         });
-        if registration.is_err()
-            && let Some(host) = self.save_conflict.as_mut()
+        if registration.is_err() {
+            self.fail_conflict_snapshot(None);
+        }
+    }
+
+    fn fail_conflict_snapshot(&mut self, document_id: Option<DocumentId>) {
+        if let Some(host) = self.save_conflict.as_mut()
+            && document_id.is_none_or(|id| host.document_id == id)
         {
             host.snapshot_loading = false;
             host.snapshot_failed = true;
         }
+    }
+
+    fn spawn_external_refresh(
+        cx: &mut Context<'_, Self>,
+        request: slterm_document::DocumentExternalRequest,
+        grants: Vec<slterm_path::PathGrant>,
+    ) -> gpui::Task<std::io::Result<Option<DocumentExternalResult>>> {
+        cx.background_executor().clone().spawn(async move {
+            let current = crate::app_shell::authorization::current_generation();
+            DocumentExternalService::default().refresh_request(request, &grants, current)
+        })
     }
 
     /// 后台计算冲突差分；正文副本与磁盘字节在调用时刻固定。
@@ -351,12 +366,8 @@ impl AppRoot {
                 });
             })
         });
-        if registration.is_err()
-            && let Some(host) = self.save_conflict.as_mut()
-            && host.document_id == document_id
-        {
-            host.snapshot_loading = false;
-            host.snapshot_failed = true;
+        if registration.is_err() {
+            self.fail_conflict_snapshot(Some(document_id));
         }
     }
 
@@ -390,44 +401,10 @@ impl AppRoot {
         let language = LanguageRegistry::new()
             .for_path(location.as_path())
             .unwrap_or(slterm_document::LanguageId::PlainText);
-        let left_syntax = DocumentSyntax::fixed(language, Rope::from_str(&disk_text), 0)
-            .map(|syntax| Rc::new(RefCell::new(syntax)));
-        let right_syntax = DocumentSyntax::fixed(language, Rope::from_str(&buffer), 0)
-            .map(|syntax| Rc::new(RefCell::new(syntax)));
-        let left = cx.new(|cx| {
-            DocumentTextView::fixed(
-                DocumentTextSnapshot {
-                    text: Rope::from_str(&disk_text),
-                    revision: 0,
-                    text_state,
-                    read_only: true,
-                    manual_read_only: false,
-                    inherently_read_only: true,
-                    encoding: slterm_document::TextEncoding::default(),
-                },
-                document_id,
-                language,
-                left_syntax,
-                cx,
-            )
-        });
-        let right = cx.new(|cx| {
-            DocumentTextView::fixed(
-                DocumentTextSnapshot {
-                    text: Rope::from_str(&buffer),
-                    revision: 0,
-                    text_state,
-                    read_only: true,
-                    manual_read_only: false,
-                    inherently_read_only: true,
-                    encoding: slterm_document::TextEncoding::default(),
-                },
-                document_id,
-                language,
-                right_syntax,
-                cx,
-            )
-        });
+        let left =
+            super::git_show::fixed_text_view(cx, &disk_text, document_id, text_state, language);
+        let right =
+            super::git_show::fixed_text_view(cx, &buffer, document_id, text_state, language);
         left.update(cx, |view, cx| {
             view.share_focus(host.focus_handle.clone());
             view.set_diff_line_side(crate::app_shell::text_view::DiffLineSide::Head);
@@ -440,22 +417,15 @@ impl AppRoot {
         });
         // 冲突快照复用 Diff 的占位、行装饰与 HEAD 行标投影。
         if let Ok(diff) = &diff {
-            use super::diff::{
-                DiffPlaceholderSide, head_change_marks, side_decorations, side_placeholders,
-            };
-            let head_marks = head_change_marks(diff)
-                .into_iter()
-                .map(|(line, kind)| crate::app_shell::text_view::GitMark { line, kind })
-                .collect::<Vec<_>>();
-            let head_placeholders = side_placeholders(diff, DiffPlaceholderSide::Head);
-            let head_decorations = side_decorations(diff, true);
+            use super::diff::{head_change_marks, side_decorations, side_placeholders};
+            let head_marks = head_change_marks(diff);
+            let (head_placeholders, worktree_placeholders) = side_placeholders(diff);
+            let (head_decorations, worktree_decorations) = side_decorations(diff);
             left.update(cx, |view, cx| {
                 view.set_git_marks(head_marks, cx);
                 view.set_diff_placeholders(head_placeholders, cx);
                 view.set_diff_decorations(head_decorations, cx);
             });
-            let worktree_placeholders = side_placeholders(diff, DiffPlaceholderSide::Worktree);
-            let worktree_decorations = side_decorations(diff, false);
             right.update(cx, |view, cx| {
                 view.set_diff_placeholders(worktree_placeholders, cx);
                 view.set_diff_decorations(worktree_decorations, cx);
@@ -723,101 +693,24 @@ impl AppRoot {
         let host = self.save_conflict.as_ref()?;
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let mut buttons = div().flex().flex_row().flex_wrap().justify_end().gap_2();
-        let view_diff_focused = host.action_focus.index() == 0;
-        buttons = buttons.child(
-            div()
-                .id("save-conflict-view-diff")
-                .debug_selector(|| "save-conflict-view-diff".to_owned())
-                .px_3()
-                .py_1()
-                .border_1()
-                .border_color(if view_diff_focused {
-                    cx.theme().accent
-                } else {
-                    cx.theme().border
-                })
-                .text_sm()
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|root, _, _, cx| root.toggle_conflict_snapshot(cx)),
-                )
-                .child(language.text(Message::EditorSaveConflictViewDiff))
-                .into_any_element(),
-        );
-        for (action_index, (selector, message, action)) in [
-            (
-                "save-conflict-overwrite",
-                Message::EditorSaveConflictOverwrite,
-                ConflictAction::Overwrite,
-            ),
-            (
-                "save-conflict-save-as",
-                Message::EditorSaveAs,
-                ConflictAction::SaveAs,
-            ),
-            (
-                "save-conflict-reload",
-                Message::EditorSaveConflictReload,
-                ConflictAction::Reload,
-            ),
-            (
-                "save-conflict-keep-local",
-                Message::EditorSaveConflictKeepLocal,
-                ConflictAction::KeepLocal,
-            ),
-            (
-                "save-conflict-cancel",
-                Message::EditorCancel,
-                ConflictAction::Cancel,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let label = language.text(message);
-            let focused = host.action_focus.index() == action_index + 1;
-            buttons = buttons.child(
-                div()
-                    .id(selector)
-                    .debug_selector(move || selector.to_owned())
-                    .px_3()
-                    .py_1()
-                    .border_1()
-                    .border_color(if focused {
-                        cx.theme().accent
-                    } else {
-                        cx.theme().border
-                    })
-                    .text_sm()
-                    .cursor_pointer()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |root, _, window, cx| match action {
-                            ConflictAction::Overwrite => {
-                                root.overwrite_conflicted_document(window, cx)
-                            }
-                            ConflictAction::SaveAs => root.save_as_conflicted_document(window, cx),
-                            ConflictAction::Reload => root.reload_conflicted_document(window, cx),
-                            ConflictAction::KeepLocal => {
-                                root.keep_local_conflicted_document(window, cx)
-                            }
-                            ConflictAction::Cancel => {
-                                if let Err(error) = root.cancel_save_conflict(window, cx) {
-                                    log::warn!("保存冲突决定面取消失败: {error:?}");
-                                }
-                            }
-                        }),
-                    )
-                    .child(label)
-                    .into_any_element(),
-            );
+        for (index, (selector, message)) in CONFLICT_ACTIONS.into_iter().enumerate() {
+            buttons = buttons.child(decision_action(
+                selector,
+                language.text(message),
+                host.action_focus.index() == index,
+                cx,
+                cx.listener(move |root, _, window, cx| {
+                    root.activate_conflict_action(index, window, cx);
+                }),
+            ));
         }
         let snapshot_open = host.snapshot.is_some() || host.snapshot_loading;
-        let mut dialog = div()
-            .debug_selector(|| "save-conflict-dialog".to_owned())
-            .track_focus(&host.focus_handle)
-            .on_key_down(cx.listener(|root, event: &KeyDownEvent, window, cx| {
+        let mut dialog = decision_dialog(
+            "save-conflict-dialog",
+            if snapshot_open { 760.0 } else { 460.0 },
+            &host.focus_handle,
+            cx,
+            cx.listener(|root, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     if let Err(error) = root.cancel_save_conflict(window, cx) {
                         log::warn!("保存冲突决定面取消失败: {error:?}");
@@ -835,27 +728,19 @@ impl AppRoot {
                     }
                     _ => {}
                 }
-            }))
-            .w(ui::px(if snapshot_open { 760.0 } else { 460.0 }))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .text_sm()
-                    .child(language.text(Message::EditorSaveConflictTitle)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::EditorSaveConflictDetail)),
-            );
+            }),
+        )
+        .child(
+            div()
+                .text_sm()
+                .child(language.text(Message::EditorSaveConflictTitle)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(language.text(Message::EditorSaveConflictDetail)),
+        );
         if host.snapshot_loading {
             dialog = dialog.child(
                 div()
@@ -986,13 +871,9 @@ impl AppRoot {
         };
         let target = request.location().canonical_path().clone();
         let grants = self.document_read_grants(document_id);
-        let executor = cx.background_executor().clone();
         let window_handle = window.window_handle();
         let registration = self.tasks.register_with_new(task_id, move || {
-            let reading = executor.spawn(async move {
-                let current = crate::app_shell::authorization::current_generation();
-                DocumentExternalService::default().refresh_request(request, &grants, current)
-            });
+            let reading = Self::spawn_external_refresh(cx, request, grants);
             cx.spawn(async move |this, cx| {
                 let result = reading.await;
                 let _ = window_handle.update(cx, |_, window, cx| {
@@ -1023,13 +904,53 @@ impl AppRoot {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ConflictAction {
-    Overwrite,
-    SaveAs,
-    Reload,
-    KeepLocal,
-    Cancel,
+/// 模态对话框公共骨架：焦点捕获、Escape 监听、固定宽度与语义色容器。
+pub(super) fn decision_dialog(
+    selector: &'static str,
+    width: f32,
+    focus_handle: &FocusHandle,
+    cx: &Context<'_, AppRoot>,
+    on_key_down: impl Fn(&gpui::KeyDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Div {
+    div()
+        .debug_selector(move || selector.to_owned())
+        .track_focus(focus_handle)
+        .on_key_down(on_key_down)
+        .w(ui::px(width))
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .bg(cx.theme().background)
+        .border_1()
+        .border_color(cx.theme().border)
+        .text_color(cx.theme().foreground)
+}
+
+/// 模态决定按钮公共外观：焦点边框高亮，默认沿用语义边框与前景色。
+pub(super) fn decision_action(
+    debug_id: &'static str,
+    label: &'static str,
+    focused: bool,
+    cx: &Context<'_, AppRoot>,
+    on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    div()
+        .id(debug_id)
+        .debug_selector(move || debug_id.to_owned())
+        .px_3()
+        .py_1()
+        .border_1()
+        .border_color(if focused {
+            cx.theme().accent
+        } else {
+            cx.theme().border
+        })
+        .text_sm()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, on_click)
+        .child(label)
+        .into_any_element()
 }
 
 /// 另存为失败：释放保存闸门、暂停自动保存并投递同一保存错误提示。

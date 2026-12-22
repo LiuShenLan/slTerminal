@@ -3,10 +3,8 @@
 //! 自动识别只接受 BOM 或合法 UTF-8；编码歧义时由用户选定编码后复用同一
 //! Document 读取链重开。本模块只持请求与焦点资源，不读盘、不建立面板。
 
-use crate::app_shell::ui_scale as ui;
 use gpui::{
-    AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement as _, Styled as _, Window, div,
+    AnyElement, Context, FocusHandle, KeyDownEvent, ParentElement as _, Styled as _, Window, div,
 };
 use gpui_component::ActiveTheme as _;
 use slterm_document::DocumentEncoding;
@@ -15,6 +13,7 @@ use super::AppRoot;
 use super::commands::AppRootError;
 use super::documents::DocumentOpenRequest;
 use super::focus_manager::FocusRegistration;
+use super::save_conflict::{decision_action, decision_dialog};
 use crate::i18n::Message;
 
 /// 编码选择面：保存待重试的同一打开请求，选择后回到统一读取链。
@@ -106,9 +105,10 @@ impl AppRoot {
         let language = cx.global::<crate::app_shell::config::Settings>().language;
         let mut choices = div().flex().flex_col().gap_1();
         for (encoding, label, selector) in ENCODINGS {
-            choices = choices.child(encoding_choice(
+            choices = choices.child(decision_action(
                 selector,
                 label,
+                false,
                 cx,
                 cx.listener(move |root, _, window, cx| {
                     if let Err(error) = root.resolve_encoding_prompt(encoding, window, cx) {
@@ -117,67 +117,42 @@ impl AppRoot {
                 }),
             ));
         }
-        let dialog = div()
-            .debug_selector(|| "encoding-prompt-dialog".to_owned())
-            .track_focus(&host.focus_handle)
-            .on_key_down(cx.listener(|root, event: &KeyDownEvent, window, cx| {
+        let dialog = decision_dialog(
+            "encoding-prompt-dialog",
+            360.0,
+            &host.focus_handle,
+            cx,
+            cx.listener(|root, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape"
                     && let Err(error) = root.cancel_encoding_prompt(window, cx)
                 {
                     log::warn!("编码选择面取消失败: {error:?}");
                 }
-            }))
-            .w(ui::px(360.0))
-            .p_4()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .text_sm()
-                    .child(language.text(Message::EditorEncodingOpenTitle)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(language.text(Message::EditorEncodingOpenDetail)),
-            )
-            .child(choices)
-            .child(div().flex().flex_row().justify_end().child(encoding_choice(
-                "encoding-prompt-cancel",
-                language.text(Message::EditorCancel),
-                cx,
-                cx.listener(|root, _, window, cx| {
-                    if let Err(error) = root.cancel_encoding_prompt(window, cx) {
-                        log::warn!("编码选择面取消失败: {error:?}");
-                    }
-                }),
-            )));
+            }),
+        )
+        .child(
+            div()
+                .text_sm()
+                .child(language.text(Message::EditorEncodingOpenTitle)),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(language.text(Message::EditorEncodingOpenDetail)),
+        )
+        .child(choices)
+        .child(div().flex().flex_row().justify_end().child(decision_action(
+            "encoding-prompt-cancel",
+            language.text(Message::EditorCancel),
+            false,
+            cx,
+            cx.listener(|root, _, window, cx| {
+                if let Err(error) = root.cancel_encoding_prompt(window, cx) {
+                    log::warn!("编码选择面取消失败: {error:?}");
+                }
+            }),
+        )));
         Some(super::render::modal_backdrop(cx, dialog))
     }
-}
-
-fn encoding_choice(
-    debug_id: &'static str,
-    label: &'static str,
-    cx: &Context<'_, AppRoot>,
-    on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> AnyElement {
-    div()
-        .id(debug_id)
-        .debug_selector(move || debug_id.to_owned())
-        .px_3()
-        .py_1()
-        .border_1()
-        .border_color(cx.theme().border)
-        .text_sm()
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, on_click)
-        .child(label)
-        .into_any_element()
 }

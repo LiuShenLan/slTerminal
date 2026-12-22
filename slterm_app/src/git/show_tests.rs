@@ -1,57 +1,27 @@
 use std::{path::Path, str::FromStr as _};
 
 use slterm_document::{PAGE_SOURCE_BYTES, RepoPath};
-use slterm_path::{CanonicalPath, PathGrant};
+use slterm_path::PathGrant;
 
+use super::test_support::{canonical, committed_repository, git, repository_binding};
 use super::{GitError, GitFacade, GitShowContent, GitShowSnapshot};
 
-fn canonical(path: &Path) -> CanonicalPath {
-    CanonicalPath::new(path).unwrap()
-}
-
-fn git(repository: &Path, args: &[&str]) -> std::process::Output {
-    let output = super::command(repository).args(args).output().unwrap();
-    assert!(output.status.success(), "测试 Git 命令必须成功");
-    output
-}
-
-fn committed_repository(file: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
-    let temp = tempfile::tempdir().unwrap();
-    let repository = temp.path().join("repo");
-    std::fs::create_dir(&repository).unwrap();
-    git(&repository, &["init", "--quiet"]);
-    git(&repository, &["config", "core.autocrlf", "false"]);
-    git(&repository, &["config", "user.name", "slTerminal Test"]);
-    git(
-        &repository,
-        &["config", "user.email", "slterm-test@example.invalid"],
-    );
-    std::fs::write(repository.join("tracked.txt"), file).unwrap();
-    git(&repository, &["add", "--", "tracked.txt"]);
-    git(&repository, &["commit", "--quiet", "-m", "initial"]);
-    (temp, repository)
+fn show_in(repository: &Path, path: &str, generation: u64) -> Result<GitShowSnapshot, GitError> {
+    let grants = vec![PathGrant::repo_root(canonical(repository))];
+    let facade = GitFacade::default();
+    let binding = repository_binding(repository);
+    facade.show(
+        &binding,
+        &RepoPath::from_str(path).unwrap(),
+        &grants,
+        crate::app_shell::authorization::current_generation(),
+        generation,
+    )
 }
 
 fn show_committed(file: &[u8]) -> GitShowSnapshot {
-    let (_temp, repository) = committed_repository(file);
-    let grants = vec![PathGrant::repo_root(canonical(&repository))];
-    let facade = GitFacade::default();
-    let binding = facade
-        .repository_binding(
-            &canonical(&repository),
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-        )
-        .unwrap();
-    facade
-        .show(
-            &binding,
-            &RepoPath::from_str("tracked.txt").unwrap(),
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-            1,
-        )
-        .unwrap()
+    let (_temp, repository) = committed_repository(&[("tracked.txt", file)], "initial");
+    show_in(&repository, "tracked.txt", 1).unwrap()
 }
 
 #[test]
@@ -83,25 +53,8 @@ fn gitshow_large_and_binary_degradation() {
     assert_eq!(restored.len(), 10_000_001);
     assert!(restored.bytes().all(|byte| byte == b'x'));
 
-    let (_temp, repository) = committed_repository(b"before\0after");
-    let grants = vec![PathGrant::repo_root(canonical(&repository))];
-    let facade = GitFacade::default();
-    let binding = facade
-        .repository_binding(
-            &canonical(&repository),
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-        )
-        .unwrap();
-    let binary = facade
-        .show(
-            &binding,
-            &RepoPath::from_str("tracked.txt").unwrap(),
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-            1,
-        )
-        .unwrap();
+    let (_temp, repository) = committed_repository(&[("tracked.txt", b"before\0after")], "initial");
+    let binary = show_in(&repository, "tracked.txt", 1).unwrap();
     assert!(matches!(binary.content(), GitShowContent::Binary));
     let transfer_root = tempfile::tempdir().unwrap();
     let mut transfer_path = None;
@@ -154,17 +107,8 @@ fn gitshow_paging_preserves_unicode_and_crlf() {
 
 #[test]
 fn gitshow_missing_object_preserves_error() {
-    let (_temp, repository) = committed_repository(b"fixed object\n");
-    let grants = vec![PathGrant::repo_root(canonical(&repository))];
-    let facade = GitFacade::default();
-    let binding = facade
-        .repository_binding(
-            &canonical(&repository),
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-        )
-        .unwrap();
-    let path = RepoPath::from_str("tracked.txt").unwrap();
+    let (_temp, repository) =
+        committed_repository(&[("tracked.txt", b"fixed object\n")], "initial");
     let output = git(&repository, &["ls-tree", "HEAD", "--", "tracked.txt"]);
     let metadata = std::str::from_utf8(&output.stdout).unwrap();
     let object = metadata.split_whitespace().nth(2).unwrap();
@@ -177,13 +121,7 @@ fn gitshow_missing_object_preserves_error() {
     std::fs::write(repository.join("tracked.txt"), b"must not fallback\n").unwrap();
 
     assert!(matches!(
-        facade.show(
-            &binding,
-            &path,
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-            13
-        ),
+        show_in(&repository, "tracked.txt", 13),
         Err(GitError::ObjectUnavailable)
     ));
     assert!(preserved.is_file());

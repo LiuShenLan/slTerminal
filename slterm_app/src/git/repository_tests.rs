@@ -1,48 +1,13 @@
 use std::{path::Path, str::FromStr};
 
 use slterm_document::CommitId;
-use slterm_path::{CanonicalPath, PathGrant};
+use slterm_path::PathGrant;
 
+use super::test_support::{canonical, commit_files, git, init_repository};
 use super::{GitError, GitFacade};
 
-fn canonical(path: impl AsRef<Path>) -> CanonicalPath {
-    CanonicalPath::new(path.as_ref()).unwrap()
-}
-
-fn git(repository: &Path, args: &[&str]) -> std::process::Output {
-    super::command(repository).args(args).output().unwrap()
-}
-
-fn init_repository(repository: &Path) {
-    std::fs::create_dir_all(repository).unwrap();
-    assert!(git(repository, &["init", "--quiet"]).status.success());
-    assert!(
-        git(repository, &["config", "user.name", "slTerminal Test"])
-            .status
-            .success()
-    );
-    assert!(
-        git(
-            repository,
-            &["config", "user.email", "slterm-test@example.invalid"]
-        )
-        .status
-        .success()
-    );
-}
-
 fn commit_file(repository: &Path, contents: &[u8]) {
-    std::fs::write(repository.join("tracked.txt"), contents).unwrap();
-    assert!(
-        git(repository, &["add", "--", "tracked.txt"])
-            .status
-            .success()
-    );
-    assert!(
-        git(repository, &["commit", "--quiet", "-m", "test"])
-            .status
-            .success()
-    );
+    commit_files(repository, &[("tracked.txt", contents)], "test");
 }
 
 fn head(repository: &Path) -> CommitId {

@@ -130,13 +130,6 @@ fn resolve_repository_root(cwd: &Path) -> Result<PathBuf, GitError> {
     let mut rev_parse = repository::repository_command(cwd);
     rev_parse.args(["rev-parse", "--show-toplevel"]);
     let output = repository::run_repository(rev_parse)?;
-    classify_repository_root_output(cwd, output)
-}
-
-fn classify_repository_root_output(
-    cwd: &Path,
-    output: crate::platform::process_output::ProcessOutput,
-) -> Result<PathBuf, GitError> {
     let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     if !output.status.success() || root.is_empty() {
         return Err(classify_or(&output.stderr, || {
@@ -243,12 +236,21 @@ pub(crate) struct StatusEntry {
     pub ignored: bool,
 }
 
+/// 统一构造仓库命令并以操作名收口失败分类。
+fn run_git_operation(
+    root: &Path,
+    operation: &str,
+    configure: impl FnOnce(&mut Command),
+) -> Result<crate::platform::process_output::ProcessOutput, GitError> {
+    let mut command = repository::repository_command(root);
+    configure(&mut command);
+    repository::run_repository_checked(command, |stderr| command_failure(root, operation, stderr))
+}
+
 /// 读取索引中某路径的字节内容；用于未暂存 rename 的镜像确认。
 pub(crate) fn index_bytes(root: &Path, repo_relative: &str) -> Result<Vec<u8>, GitError> {
-    let mut command = repository::repository_command(root);
-    command.arg("show").arg(format!(":{repo_relative}"));
-    let output = repository::run_repository_checked(command, |stderr| {
-        command_failure(root, "show", stderr)
+    let output = run_git_operation(root, "show", |command| {
+        command.arg("show").arg(format!(":{repo_relative}"));
     })?;
     Ok(output.stdout)
 }
@@ -257,9 +259,9 @@ pub(crate) fn index_bytes(root: &Path, repo_relative: &str) -> Result<Vec<u8>, G
 ///
 /// 写操作只由 Commit 删除在后台调用，执行前必须由应用层完成状态与授权重检。
 pub(crate) fn unstage_path(root: &Path, repo_relative: &str) -> Result<(), GitError> {
-    let mut command = repository::repository_command(root);
-    command.args(["reset", "--quiet", "--"]).arg(repo_relative);
-    repository::run_repository_checked(command, |stderr| command_failure(root, "reset", stderr))?;
+    run_git_operation(root, "reset", |command| {
+        command.args(["reset", "--quiet", "--"]).arg(repo_relative);
+    })?;
     Ok(())
 }
 
@@ -270,11 +272,8 @@ pub(crate) fn restore_from_index(root: &Path, paths: &[&str]) -> Result<(), GitE
     if paths.is_empty() {
         return Ok(());
     }
-    let mut command = repository::repository_command(root);
-    command.arg("checkout").arg("--");
-    command.args(paths);
-    repository::run_repository_checked(command, |stderr| {
-        command_failure(root, "checkout", stderr)
+    run_git_operation(root, "checkout", |command| {
+        command.arg("checkout").arg("--").args(paths);
     })?;
     Ok(())
 }
@@ -284,17 +283,15 @@ pub(crate) fn restore_from_index(root: &Path, paths: &[&str]) -> Result<(), GitE
 /// `--untracked-files=all`:未跟踪目录展开为单文件条目,单文件状态可从
 /// 共享快照直接派生(不再为路径单独 spawn 一次 status)。
 pub(crate) fn status(root: &Path) -> Result<StatusSnapshot, GitError> {
-    let mut command = repository::repository_command(root);
-    command.args([
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "-z",
-        "--untracked-files=all",
-        "--ignored=matching",
-    ]);
-    let output = repository::run_repository_checked(command, |stderr| {
-        command_failure(root, "status", stderr)
+    let output = run_git_operation(root, "status", |command| {
+        command.args([
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ]);
     })?;
     let raw = String::from_utf8(output.stdout)
         .map_err(|_| GitError::Command("status 输出不是有效 UTF-8".to_owned()))?;
@@ -455,6 +452,75 @@ fn command_failure(root: &Path, operation: &str, stderr: &[u8]) -> GitError {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+
+    use slterm_document::RepositoryBinding;
+    use slterm_path::{CanonicalPath, PathGrant};
+
+    use super::GitFacade;
+
+    pub(crate) fn canonical(path: impl AsRef<Path>) -> CanonicalPath {
+        let path = path.as_ref();
+        CanonicalPath::new(dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+            .unwrap()
+    }
+
+    pub(crate) fn git(repository: &Path, args: &[&str]) -> std::process::Output {
+        let output = super::command(repository).args(args).output().unwrap();
+        assert!(output.status.success(), "测试 Git 命令必须成功");
+        output
+    }
+
+    pub(crate) fn init_repository(repository: &Path) {
+        std::fs::create_dir_all(repository).unwrap();
+        git(repository, &["init", "--quiet"]);
+        git(repository, &["config", "user.name", "slTerminal Test"]);
+        git(
+            repository,
+            &["config", "user.email", "slterm-test@example.invalid"],
+        );
+    }
+
+    pub(crate) fn commit_files(repository: &Path, files: &[(&str, &[u8])], message: &str) {
+        for (name, contents) in files {
+            let path = repository.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).unwrap();
+            }
+            std::fs::write(path, contents).unwrap();
+        }
+        let mut add = vec!["add", "--"];
+        add.extend(files.iter().map(|(name, _)| *name));
+        git(repository, &add);
+        git(repository, &["commit", "--quiet", "-m", message]);
+    }
+
+    pub(crate) fn committed_repository(
+        files: &[(&str, &[u8])],
+        message: &str,
+    ) -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let repository = temp.path().join("repo");
+        init_repository(&repository);
+        commit_files(&repository, files, message);
+        (temp, repository)
+    }
+
+    pub(crate) fn repository_binding(repository: &Path) -> RepositoryBinding {
+        let root = canonical(repository);
+        let grants = vec![PathGrant::repo_root(root.clone())];
+        GitFacade::default()
+            .repository_binding(
+                &root,
+                &grants,
+                crate::app_shell::authorization::current_generation(),
+            )
+            .unwrap()
+    }
+}
+
+#[cfg(test)]
 mod git_tests {
     use super::*;
     use std::cell::Cell;
@@ -544,55 +610,5 @@ mod git_tests {
             "普通失败交给调用方默认臂"
         );
         assert!(classify_git_failure("").is_none(), "空 stderr 不得误分类");
-    }
-
-    fn canonical(path: &Path) -> PathBuf {
-        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-    }
-
-    fn test_repository() -> tempfile::TempDir {
-        let directory = tempfile::tempdir().expect("create repository directory");
-        assert!(
-            git(directory.path(), ["init", "--initial-branch=main"])
-                .status
-                .success()
-        );
-        // 字节级回滚断言依赖仓库自身配置:全局 autocrlf 不得改写检出字节。
-        assert!(
-            git(directory.path(), ["config", "core.autocrlf", "false"])
-                .status
-                .success()
-        );
-        std::fs::write(directory.path().join("tracked.txt"), "tracked\n").expect("write tracked");
-        assert!(
-            git(directory.path(), ["add", "tracked.txt"])
-                .status
-                .success()
-        );
-        let commit = git(
-            directory.path(),
-            [
-                "-c",
-                "user.name=slTerminal Test",
-                "-c",
-                "user.email=slterm@example.invalid",
-                "commit",
-                "-m",
-                "initial",
-            ],
-        );
-        assert!(
-            commit.status.success(),
-            "git commit failed: {}",
-            String::from_utf8_lossy(&commit.stderr)
-        );
-        directory
-    }
-
-    fn git<const N: usize>(cwd: &Path, args: [&str; N]) -> std::process::Output {
-        // 复用生产构造口:测试构建同时隔离用户/系统全局 Git 配置与 hooks。
-        let mut command = super::command(cwd);
-        command.args(["-c", "core.autocrlf=false"]).args(args);
-        command.output().expect("run git")
     }
 }

@@ -72,7 +72,9 @@ impl GitFacade {
             "--",
             path.as_str(),
         ]);
-        let output = run_repository_checked(ls_tree, object_failure)?;
+        let output = run_repository_checked(ls_tree, |stderr| {
+            super::classify_or(stderr, || GitError::ObjectUnavailable)
+        })?;
         let output = String::from_utf8(output.stdout)
             .map_err(|_| GitError::Command("ls-tree 输出不是有效 UTF-8".to_owned()))?;
         let blob = parse_blob(&output, path)?;
@@ -80,7 +82,9 @@ impl GitFacade {
         cat_file.args(["cat-file", "blob", blob.as_str()]);
         let content = run_repository_with_limit(cat_file, SHOW_OUTPUT_LIMIT)?;
         if !content.status.success() {
-            return Err(object_failure(&content.stderr));
+            return Err(super::classify_or(&content.stderr, || {
+                GitError::ObjectUnavailable
+            }));
         }
         let bytes = Arc::from(content.stdout);
         let content = classify_content(&bytes)?;
@@ -180,9 +184,4 @@ fn parse_blob(output: &str, path: &RepoPath) -> Result<CommitId, GitError> {
         return Err(GitError::ObjectUnavailable);
     }
     CommitId::from_str(fields[2]).map_err(|_| GitError::ObjectUnavailable)
-}
-
-fn object_failure(stderr: &[u8]) -> GitError {
-    let stderr = String::from_utf8_lossy(stderr);
-    super::classify_git_failure(&stderr).unwrap_or(GitError::ObjectUnavailable)
 }

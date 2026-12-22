@@ -1,13 +1,9 @@
 use std::path::Path;
 
-use slterm_path::{CanonicalPath, PathGrant};
+use slterm_path::PathGrant;
 
+use super::test_support::{canonical, commit_files, init_repository};
 use super::{GitFacade, parse_status};
-
-fn git(repository: &Path, args: &[&str]) {
-    let output = super::command(repository).args(args).output().unwrap();
-    assert!(output.status.success(), "测试 Git 命令必须成功");
-}
 
 #[test]
 fn status_revision_hashes_the_exact_porcelain_bytes() {
@@ -41,16 +37,8 @@ fn status_parser_preserves_ignored_and_unknown_raw_facts() {
 }
 
 fn repository_with_commit(repository: &Path) {
-    std::fs::create_dir_all(repository).unwrap();
-    git(repository, &["init", "--quiet"]);
-    git(repository, &["config", "user.name", "slTerminal Test"]);
-    git(
-        repository,
-        &["config", "user.email", "slterm-test@example.invalid"],
-    );
-    std::fs::write(repository.join("tracked.txt"), b"initial").unwrap();
-    git(repository, &["add", "--", "tracked.txt"]);
-    git(repository, &["commit", "--quiet", "-m", "initial"]);
+    init_repository(repository);
+    commit_files(repository, &[("tracked.txt", b"initial")], "initial");
 }
 
 #[test]
@@ -61,14 +49,12 @@ fn git_facade_status_binds_repo_root_and_uses_invalidation_generation() {
     let project = repository.join("nested/project");
     std::fs::create_dir_all(&project).unwrap();
     std::fs::write(repository.join("tracked.txt"), b"changed").unwrap();
-    let grants = vec![PathGrant::repo_root(
-        CanonicalPath::new(&repository).unwrap(),
-    )];
+    let grants = vec![PathGrant::repo_root(canonical(&repository))];
     let facade = GitFacade::default();
 
     let first = facade
         .status(
-            &CanonicalPath::new(&project).unwrap(),
+            &canonical(&project),
             &grants,
             crate::app_shell::authorization::current_generation(),
         )
@@ -85,7 +71,7 @@ fn git_facade_status_binds_repo_root_and_uses_invalidation_generation() {
     std::fs::write(repository.join("new.txt"), b"new").unwrap();
     let cached = facade
         .status(
-            &CanonicalPath::new(&project).unwrap(),
+            &canonical(&project),
             &grants,
             crate::app_shell::authorization::current_generation(),
         )
@@ -95,7 +81,7 @@ fn git_facade_status_binds_repo_root_and_uses_invalidation_generation() {
     facade.invalidate();
     let refreshed = facade
         .status(
-            &CanonicalPath::new(&project).unwrap(),
+            &canonical(&project),
             &grants,
             crate::app_shell::authorization::current_generation(),
         )

@@ -61,22 +61,18 @@ impl GitFacade {
         authorization_generation: u64,
     ) -> Result<RepositoryBinding, GitError> {
         authorize(project_path, grants, authorization_generation)?;
-        let mut command = repository_command(project_path.as_path());
-        command.args([
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--absolute-git-dir",
-            "--git-common-dir",
-            "HEAD",
-        ]);
-        let output = run_repository_checked(command, |stderr| {
-            super::classify_or(stderr, || {
-                GitError::NotRepository("路径不在可读取的 Git 仓库内".to_owned())
-            })
-        })?;
-        let stdout = String::from_utf8(output.stdout)
-            .map_err(|_| GitError::Command("Git 仓库信息不是有效 UTF-8".to_owned()))?;
+        let stdout = run_rev_parse(
+            project_path.as_path(),
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--show-toplevel",
+                "--absolute-git-dir",
+                "--git-common-dir",
+                "HEAD",
+            ],
+            "Git 仓库信息不是有效 UTF-8",
+        )?;
         let mut lines = stdout.lines();
         let worktree = lines.next().ok_or_else(invalid_repository_output)?;
         let git_dir = lines.next().ok_or_else(invalid_repository_output)?;
@@ -185,15 +181,11 @@ fn capture_worktree_root(
     grants: &[PathGrant],
     authorization_generation: u64,
 ) -> Result<ResolvedPath, GitError> {
-    let mut command = repository_command(project_path.as_path());
-    command.args(["rev-parse", "--path-format=absolute", "--show-toplevel"]);
-    let output = run_repository_checked(command, |stderr| {
-        super::classify_or(stderr, || {
-            GitError::NotRepository("路径不在可读取的 Git 仓库内".to_owned())
-        })
-    })?;
-    let stdout = String::from_utf8(output.stdout)
-        .map_err(|_| GitError::Command("Git 仓库根不是有效 UTF-8".to_owned()))?;
+    let stdout = run_rev_parse(
+        project_path.as_path(),
+        &["rev-parse", "--path-format=absolute", "--show-toplevel"],
+        "Git 仓库根不是有效 UTF-8",
+    )?;
     let mut lines = stdout.lines();
     let root = lines.next().ok_or_else(invalid_repository_output)?;
     if root.is_empty() || lines.next().is_some() {
@@ -202,12 +194,25 @@ fn capture_worktree_root(
     resolve_authorized(root, grants, authorization_generation)
 }
 
+fn run_rev_parse(
+    root: &Path,
+    args: &[&str],
+    invalid_utf8: &'static str,
+) -> Result<String, GitError> {
+    let mut command = repository_command(root);
+    command.args(args);
+    let output = run_repository_checked(command, |stderr| {
+        super::classify_or(stderr, || {
+            GitError::NotRepository("路径不在可读取的 Git 仓库内".to_owned())
+        })
+    })?;
+    String::from_utf8(output.stdout).map_err(|_| GitError::Command(invalid_utf8.to_owned()))
+}
+
 pub(super) fn repository_command(path: &Path) -> Command {
     let mut command = super::command(path);
     command
         .arg("--literal-pathspecs")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GIT_ALLOW_PROTOCOL", "");
     command
 }

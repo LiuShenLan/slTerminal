@@ -6,13 +6,11 @@ use slterm_document::{DocumentId, RepositoryBinding};
 use super::super::panel_host::PanelContent;
 use super::*;
 
-fn persist_diff_layout(
-    paths: &AppPaths,
+fn diff_project_layout(
     repository: &std::path::Path,
     document: DocumentId,
     location: slterm_path::ResolvedPath,
-    binding: &RepositoryBinding,
-) {
+) -> (ViewKey, ProjectSnapshot) {
     let mut projects = slterm_workspace::ProjectRegistry::new();
     projects
         .add_project(
@@ -31,6 +29,17 @@ fn persist_diff_layout(
         .0
         .with_opened_view(project_id(PROJECT_A), group_id(GROUP_A), key.clone())
         .unwrap();
+    (key, layout)
+}
+
+fn persist_diff_layout(
+    paths: &AppPaths,
+    repository: &std::path::Path,
+    document: DocumentId,
+    location: slterm_path::ResolvedPath,
+    binding: &RepositoryBinding,
+) {
+    let (key, layout) = diff_project_layout(repository, document, location);
     let state = crate::app_shell::text_view::DiffViewState::new(slterm_document::DiffBinding::new(
         binding.clone(),
         "first.txt".parse().unwrap(),

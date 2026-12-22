@@ -16,10 +16,6 @@ fn diff_restore_uses_authorization_placeholder(cx: &mut TestAppContext) {
     assert_diff_recovery_placeholder(&root, &mut window, cx, "document-recovery-authorization");
 }
 
-
-
-
-
 /// 持久布局含 Diff 但 ViewState 缺失或损坏：重授权不得 panic，也不得留下幽灵 Diff。
 fn reauthorize_diff_without_valid_view_state(cx: &mut TestAppContext, corrupt: bool) {
     let (temp, repository, binding) = super::gitshow::repository();
@@ -41,29 +37,7 @@ fn reauthorize_diff_without_valid_view_state(cx: &mut TestAppContext, corrupt: b
             "必须构造损坏的 Diff ViewState 记录"
         );
     } else {
-        let mut projects = slterm_workspace::ProjectRegistry::new();
-        projects
-            .add_project(
-                project_id(PROJECT_A),
-                CanonicalPath::new(dunce::canonicalize(&repository).unwrap()).unwrap(),
-            )
-            .unwrap();
-        let key = ViewKey::Diff {
-            project_id: project_id(PROJECT_A),
-            document_id: document,
-        };
-        let layout = ProjectSnapshot::restore(projects, Vec::new())
-            .unwrap()
-            .with_opened_document(
-                project_id(PROJECT_A),
-                group_id(GROUP_A),
-                document,
-                location,
-            )
-            .unwrap()
-            .0
-            .with_opened_view(project_id(PROJECT_A), group_id(GROUP_A), key)
-            .unwrap();
+        let (_key, layout) = diff_project_layout(&repository, document, location);
         WorkspaceDatabase::open(&paths)
             .unwrap()
             .save_project_snapshot(&layout)

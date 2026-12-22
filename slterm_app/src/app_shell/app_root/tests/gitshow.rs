@@ -3,44 +3,23 @@ use std::str::FromStr as _;
 
 use gpui::{Entity, Focusable as _, Modifiers, TestAppContext};
 use slterm_document::{RepoPath, RepositoryBinding};
-use slterm_path::PathGrant;
 
 use super::super::git_show::{GitShowOpenRequest, GitShowView};
 use super::super::panel_host::PanelContent;
 use super::*;
-
-pub(super) fn git(repository: &Path, args: &[&str]) -> std::process::Output {
-    let output = crate::git::command(repository).args(args).output().unwrap();
-    assert!(output.status.success(), "测试 Git 命令必须成功");
-    output
-}
+pub(super) use crate::git::test_support::git;
+use crate::git::test_support::{committed_repository, repository_binding};
 
 pub(super) fn repository() -> (tempfile::TempDir, PathBuf, RepositoryBinding) {
-    let temp = tempfile::tempdir().unwrap();
-    let repository = temp_project_dir(&temp, "repo");
-    git(&repository, &["init", "--quiet"]);
-    git(&repository, &["config", "core.autocrlf", "false"]);
-    git(&repository, &["config", "user.name", "slTerminal Test"]);
-    git(
-        &repository,
-        &["config", "user.email", "slterm-test@example.invalid"],
+    let (temp, repository) = committed_repository(
+        &[
+            ("first.txt", b"fixed first\n"),
+            ("second.txt", b"fixed second\n"),
+            ("shared.md", b"# Shared\n\nbody\n"),
+        ],
+        "initial",
     );
-    std::fs::write(repository.join("first.txt"), b"fixed first\n").unwrap();
-    std::fs::write(repository.join("second.txt"), b"fixed second\n").unwrap();
-    std::fs::write(repository.join("shared.md"), b"# Shared\n\nbody\n").unwrap();
-    git(
-        &repository,
-        &["add", "--", "first.txt", "second.txt", "shared.md"],
-    );
-    git(&repository, &["commit", "--quiet", "-m", "initial"]);
-    let grants = vec![PathGrant::repo_root(canonical(&repository))];
-    let binding = crate::git::GitFacade::default()
-        .repository_binding(
-            &canonical(&repository),
-            &grants,
-            crate::app_shell::authorization::current_generation(),
-        )
-        .unwrap();
+    let binding = repository_binding(&repository);
     (temp, repository, binding)
 }
 
