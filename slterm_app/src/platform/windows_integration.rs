@@ -372,10 +372,6 @@ struct FakeState {
     window_icon_calls: Vec<Option<isize>>,
     save_target: Option<PathBuf>,
     folder_target: Option<PathBuf>,
-    open_file_target: Option<PathBuf>,
-    revealed: Vec<PathBuf>,
-    reveal_fails: bool,
-    folder_pick_calls: usize,
     tray_wait_delay: Option<std::time::Duration>,
     tray_wait_calls: usize,
 }
@@ -393,10 +389,6 @@ impl Default for FakeState {
             window_icon_calls: Vec::new(),
             save_target: None,
             folder_target: None,
-            open_file_target: None,
-            revealed: Vec::new(),
-            reveal_fails: false,
-            folder_pick_calls: 0,
             tray_wait_delay: None,
             tray_wait_calls: 0,
         }
@@ -426,10 +418,6 @@ impl FakeWindowsIntegration {
     /// 设定目录选择的固定答案；None = 用户取消。
     pub(crate) fn set_folder_target(&self, target: Option<PathBuf>) {
         self.lock().folder_target = target;
-    }
-    #[allow(dead_code)] // 消费点 = gpui-test-support 下的添加项目去重用例。
-    pub(crate) fn folder_pick_calls(&self) -> usize {
-        self.lock().folder_pick_calls
     }
 
     pub(crate) fn set_actual_state(&self, state: LoginStartState) {
@@ -522,9 +510,7 @@ impl WindowsIntegration for FakeWindowsIntegration {
         _owner: Option<isize>,
         _start: Option<&Path>,
     ) -> std::io::Result<Option<PathBuf>> {
-        let mut state = self.lock();
-        state.folder_pick_calls += 1;
-        Ok(state.folder_target.clone())
+        Ok(self.lock().folder_target.clone())
     }
 
     fn pick_open_file(
@@ -532,15 +518,10 @@ impl WindowsIntegration for FakeWindowsIntegration {
         _owner: Option<isize>,
         _start: Option<&Path>,
     ) -> std::io::Result<Option<PathBuf>> {
-        Ok(self.lock().open_file_target.clone())
+        Ok(None)
     }
 
-    fn reveal_in_explorer(&self, path: &Path) -> std::io::Result<()> {
-        let mut state = self.lock();
-        if state.reveal_fails {
-            return Err(std::io::Error::other("reveal failed"));
-        }
-        state.revealed.push(path.to_path_buf());
+    fn reveal_in_explorer(&self, _path: &Path) -> std::io::Result<()> {
         Ok(())
     }
 }

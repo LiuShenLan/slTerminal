@@ -137,13 +137,6 @@ fn ensure_claude_hooks_for_in(
     }
     outcome
 }
-
-/// 显式配置目录的安装入口(设置页联调/测试注入;生产经
-/// [`ensure_claude_hooks`])。审查走自愈形态:命中即审计 + 零写盘。
-pub(super) fn ensure_claude_hooks_at(dir: &Path, command: &str) -> InstallOutcome {
-    ensure_claude_hooks_in(dir, command, review_statusline_command)
-}
-
 /// 参数化目录与命令的本体——测试用 tempdir 假 home,绝不触碰真实用户目录。
 fn ensure_claude_hooks_in(
     dir: &Path,

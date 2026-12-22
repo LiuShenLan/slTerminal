@@ -57,7 +57,7 @@
 | 侧栏 hover／焦点／选中的最终视觉观感与右键菜单像素位置 | `slterm_app/src/app_shell/app_root/explorer` + `slterm_app/src/app_shell/app_root/nav_render.rs` | 虚拟窗口可断言几何锚点与状态存在，真实悬停渲染、焦点环浓淡与主题合成观感依赖 GPU 与桌面会话 | 构建产物人工目测 hover、焦点、菜单锚点与菜单呈现 | 保留；2026-12-04 登记 |
 | 真实 OS 鼠标光标形状（I-beam／pointer／grab／grabbing）与菜单阴影、多显示器边缘避让 | `slterm_app/src/app_shell/text_view/interaction.rs` + `slterm_app/src/app_shell/app_root/sidebar_menu.rs` + `sidebar.rs` | GPUI 测试平台不公开读取 active cursor；阴影与边缘吸附的最终合成依赖真实 GPU 与桌面会话 | `text_surface_cursor_returns_ibeam_inside_and_arrow_outside` 锁定光标解析；构建产物人工确认文本、行与活动栏拖拽的光标形状及菜单观感 | 保留；2026-12-06 修订 |
 | Agent 根与导航根状态约 30 秒低频复核的真实计时 | `slterm_app/src/app_shell/app_root/events.rs` + `agent_files_roots.rs` + `root_status.rs` | 按真实 30 秒等待会超出 UI 用例时限；节拍复用壳事件泵计数，计时器本身不可在虚拟窗口断言 | 根状态投影与可见性节拍逻辑由模块单元测试覆盖；构建产物人工观察约 30 秒内目录恢复后的自动复核 | 保留；2026-12-06 登记 |
-| 资源管理器「显示并选中」的真实桌面交互 | `slterm_app/src/platform/windows_integration.rs` | 依赖 Explorer 进程与桌面会话，测试进程无法断言目标项实际被选中 | `FakeWindowsIntegration::take_revealed` 与 `nav.rs` 用例记录定位请求并覆盖成功/失败文案；真实桌面选中由构建产物人工验收 | 保留；2026-11-29 登记 |
+| 资源管理器「显示并选中」的真实桌面交互 | `slterm_app/src/platform/windows_integration.rs` | 依赖 Explorer 进程与桌面会话，测试进程无法断言目标项实际被选中 | 平台封装单测覆盖目录选择与错误封闭映射；真实桌面选中由构建产物人工验收 | 保留；2026-11-29 登记 |
 
 ## 渲染与系统观感的人工验收面
 
