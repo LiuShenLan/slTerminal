@@ -9,6 +9,7 @@ use windows::Win32::Foundation::{ERROR_CANCELLED, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
+use windows::Win32::UI::Shell::{IShellItem, SIGDN_FILESYSPATH};
 use windows::core::{HRESULT, PWSTR};
 
 /// 后台线程 STA：对话框要求单线程单元；退出时只释放本线程的初始化。
@@ -73,6 +74,23 @@ pub(super) fn is_cancelled(code: HRESULT) -> bool {
 /// 对话框错误只保留操作类别与 HRESULT，不插值路径。
 pub(super) fn com_error(code: HRESULT, operation: &str) -> io::Error {
     io::Error::other(format!("{operation}失败: hresult={:#010x}", code.0))
+}
+
+/// 解析已确认的对话框结果项为文件系统路径。
+///
+/// # Safety
+/// 调用方必须已初始化 COM 单元并确认对话框已成功返回结果项。
+pub(super) unsafe fn dialog_selection_path(
+    item: &IShellItem,
+    operation: &str,
+) -> io::Result<std::path::PathBuf> {
+    // SAFETY: item 来自成功的对话框结果，调用线程已初始化 STA。
+    let name = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
+        .map_err(|error| com_error(error.code(), operation))?;
+    let text = CoTaskString::new(name)
+        .to_string()
+        .map_err(|_| io::Error::other("对话框路径不是有效 Unicode"))?;
+    Ok(std::path::PathBuf::from(text))
 }
 
 #[cfg(test)]

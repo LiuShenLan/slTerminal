@@ -841,6 +841,69 @@ impl<T> Term<T> {
     }
 }
 
+impl<T: EventListener> Term<T> {
+    fn update_private_mode(&mut self, mode: NamedPrivateMode, enabled: bool) {
+        let toggle = |term: &mut Self, flag: TermMode| {
+            if enabled {
+                term.mode.insert(flag);
+            } else {
+                term.mode.remove(flag);
+            }
+        };
+        match mode {
+            NamedPrivateMode::UrgencyHints => toggle(self, TermMode::URGENCY_HINTS),
+            NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
+                if self.mode.contains(TermMode::ALT_SCREEN) != enabled {
+                    self.swap_alt();
+                }
+            }
+            NamedPrivateMode::ShowCursor => toggle(self, TermMode::SHOW_CURSOR),
+            NamedPrivateMode::CursorKeys => toggle(self, TermMode::APP_CURSOR),
+            NamedPrivateMode::ReportMouseClicks
+            | NamedPrivateMode::ReportCellMouseMotion
+            | NamedPrivateMode::ReportAllMouseMotion => {
+                let flag = match mode {
+                    NamedPrivateMode::ReportMouseClicks => TermMode::MOUSE_REPORT_CLICK,
+                    NamedPrivateMode::ReportCellMouseMotion => TermMode::MOUSE_DRAG,
+                    _ => TermMode::MOUSE_MOTION,
+                };
+                if enabled {
+                    self.mode.remove(TermMode::MOUSE_MODE);
+                }
+                toggle(self, flag);
+                self.event_proxy.send_event(Event::MouseCursorDirty);
+            }
+            NamedPrivateMode::ReportFocusInOut => toggle(self, TermMode::FOCUS_IN_OUT),
+            NamedPrivateMode::BracketedPaste => toggle(self, TermMode::BRACKETED_PASTE),
+            NamedPrivateMode::SgrMouse | NamedPrivateMode::Utf8Mouse => {
+                let (flag, other) = if matches!(mode, NamedPrivateMode::SgrMouse) {
+                    (TermMode::SGR_MOUSE, TermMode::UTF8_MOUSE)
+                } else {
+                    (TermMode::UTF8_MOUSE, TermMode::SGR_MOUSE)
+                };
+                if enabled {
+                    self.mode.remove(other);
+                }
+                toggle(self, flag);
+            }
+            NamedPrivateMode::AlternateScroll => toggle(self, TermMode::ALTERNATE_SCROLL),
+            NamedPrivateMode::LineWrap => toggle(self, TermMode::LINE_WRAP),
+            NamedPrivateMode::Origin => {
+                toggle(self, TermMode::ORIGIN);
+                if enabled {
+                    self.goto(0, 0);
+                }
+            }
+            NamedPrivateMode::ColumnMode => self.deccolm(),
+            NamedPrivateMode::BlinkingCursor => {
+                self.cursor_blinking_override = Some(enabled);
+                self.event_proxy.send_event(Event::CursorBlinkingChange);
+            }
+            NamedPrivateMode::SyncUpdate => {}
+        }
+    }
+}
+
 impl<T> Dimensions for Term<T> {
     #[inline]
     fn columns(&self) -> usize {
@@ -1679,55 +1742,7 @@ impl<T: EventListener> Handler for Term<T> {
         };
 
         trace!("Setting private mode: {mode:?}");
-        match mode {
-            NamedPrivateMode::UrgencyHints => self.mode.insert(TermMode::URGENCY_HINTS),
-            NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
-                if !self.mode.contains(TermMode::ALT_SCREEN) {
-                    self.swap_alt();
-                }
-            }
-            NamedPrivateMode::ShowCursor => self.mode.insert(TermMode::SHOW_CURSOR),
-            NamedPrivateMode::CursorKeys => self.mode.insert(TermMode::APP_CURSOR),
-            // Mouse protocols are mutually exclusive.
-            NamedPrivateMode::ReportMouseClicks => {
-                self.mode.remove(TermMode::MOUSE_MODE);
-                self.mode.insert(TermMode::MOUSE_REPORT_CLICK);
-                self.event_proxy.send_event(Event::MouseCursorDirty);
-            }
-            NamedPrivateMode::ReportCellMouseMotion => {
-                self.mode.remove(TermMode::MOUSE_MODE);
-                self.mode.insert(TermMode::MOUSE_DRAG);
-                self.event_proxy.send_event(Event::MouseCursorDirty);
-            }
-            NamedPrivateMode::ReportAllMouseMotion => {
-                self.mode.remove(TermMode::MOUSE_MODE);
-                self.mode.insert(TermMode::MOUSE_MOTION);
-                self.event_proxy.send_event(Event::MouseCursorDirty);
-            }
-            NamedPrivateMode::ReportFocusInOut => self.mode.insert(TermMode::FOCUS_IN_OUT),
-            NamedPrivateMode::BracketedPaste => self.mode.insert(TermMode::BRACKETED_PASTE),
-            // Mouse encodings are mutually exclusive.
-            NamedPrivateMode::SgrMouse => {
-                self.mode.remove(TermMode::UTF8_MOUSE);
-                self.mode.insert(TermMode::SGR_MOUSE);
-            }
-            NamedPrivateMode::Utf8Mouse => {
-                self.mode.remove(TermMode::SGR_MOUSE);
-                self.mode.insert(TermMode::UTF8_MOUSE);
-            }
-            NamedPrivateMode::AlternateScroll => self.mode.insert(TermMode::ALTERNATE_SCROLL),
-            NamedPrivateMode::LineWrap => self.mode.insert(TermMode::LINE_WRAP),
-            NamedPrivateMode::Origin => {
-                self.mode.insert(TermMode::ORIGIN);
-                self.goto(0, 0);
-            }
-            NamedPrivateMode::ColumnMode => self.deccolm(),
-            NamedPrivateMode::BlinkingCursor => {
-                self.cursor_blinking_override = Some(true);
-                self.event_proxy.send_event(Event::CursorBlinkingChange);
-            }
-            NamedPrivateMode::SyncUpdate => {}
-        }
+        self.update_private_mode(mode, true);
     }
 
     #[inline]
@@ -1749,41 +1764,7 @@ impl<T: EventListener> Handler for Term<T> {
         };
 
         trace!("Unsetting private mode: {mode:?}");
-        match mode {
-            NamedPrivateMode::UrgencyHints => self.mode.remove(TermMode::URGENCY_HINTS),
-            NamedPrivateMode::SwapScreenAndSetRestoreCursor => {
-                if self.mode.contains(TermMode::ALT_SCREEN) {
-                    self.swap_alt();
-                }
-            }
-            NamedPrivateMode::ShowCursor => self.mode.remove(TermMode::SHOW_CURSOR),
-            NamedPrivateMode::CursorKeys => self.mode.remove(TermMode::APP_CURSOR),
-            NamedPrivateMode::ReportMouseClicks => {
-                self.mode.remove(TermMode::MOUSE_REPORT_CLICK);
-                self.event_proxy.send_event(Event::MouseCursorDirty);
-            }
-            NamedPrivateMode::ReportCellMouseMotion => {
-                self.mode.remove(TermMode::MOUSE_DRAG);
-                self.event_proxy.send_event(Event::MouseCursorDirty);
-            }
-            NamedPrivateMode::ReportAllMouseMotion => {
-                self.mode.remove(TermMode::MOUSE_MOTION);
-                self.event_proxy.send_event(Event::MouseCursorDirty);
-            }
-            NamedPrivateMode::ReportFocusInOut => self.mode.remove(TermMode::FOCUS_IN_OUT),
-            NamedPrivateMode::BracketedPaste => self.mode.remove(TermMode::BRACKETED_PASTE),
-            NamedPrivateMode::SgrMouse => self.mode.remove(TermMode::SGR_MOUSE),
-            NamedPrivateMode::Utf8Mouse => self.mode.remove(TermMode::UTF8_MOUSE),
-            NamedPrivateMode::AlternateScroll => self.mode.remove(TermMode::ALTERNATE_SCROLL),
-            NamedPrivateMode::LineWrap => self.mode.remove(TermMode::LINE_WRAP),
-            NamedPrivateMode::Origin => self.mode.remove(TermMode::ORIGIN),
-            NamedPrivateMode::ColumnMode => self.deccolm(),
-            NamedPrivateMode::BlinkingCursor => {
-                self.cursor_blinking_override = Some(false);
-                self.event_proxy.send_event(Event::CursorBlinkingChange);
-            }
-            NamedPrivateMode::SyncUpdate => {}
-        }
+        self.update_private_mode(mode, false);
     }
 
     #[inline]

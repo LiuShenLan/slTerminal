@@ -11,11 +11,11 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FileSaveDialog, IFileSaveDialog, IShellItem,
-    SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    SHCreateItemFromParsingName,
 };
 use windows::core::HSTRING;
 
-use super::dialog_com::{CoTaskString, ComApartment, com_error, is_cancelled};
+use super::dialog_com::{ComApartment, com_error, dialog_selection_path, is_cancelled};
 
 /// 用户选定的另存为目标；`None` = 取消。
 pub(crate) fn pick_save_target(
@@ -56,13 +56,7 @@ pub(crate) fn pick_save_target(
         let item = dialog
             .GetResult()
             .map_err(|error| com_error(error.code(), "保存对话框"))?;
-        let name = item
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .map_err(|error| com_error(error.code(), "保存对话框"))?;
-        let text = CoTaskString::new(name)
-            .to_string()
-            .map_err(|_| io::Error::other("保存目标路径不是有效 Unicode"))?;
-        Ok(Some(PathBuf::from(text)))
+        dialog_selection_path(&item, "保存对话框").map(Some)
     }
 }
 
